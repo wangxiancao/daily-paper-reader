@@ -13,8 +13,13 @@
   };
   const FORCE_GUEST_MODE = isForceGuestDomain(window && window.location && window.location.hostname);
   const isLocalDebugHost = () => {
+    if (window.DPR_LOCAL_API_BASE) return true;
     const host = String((window.location && window.location.hostname) || '').toLowerCase();
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0') return true;
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    return false;
   };
 
   const getCurrentDirectoryUrl = () => {
@@ -112,6 +117,19 @@
     if (staticPayload) return staticPayload;
     if (!isLocalDebugHost()) return null;
     return loadLocalSecretPayload();
+  }
+
+  async function loadLocalPlainSecret() {
+    if (!isLocalDebugHost()) return null;
+    const res = await fetch(getLocalApiUrl('/api/local/secret/plain'), {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !data.secret || typeof data.secret !== 'object') {
+      throw new Error((data && data.error) || `读取本地 DeepSeek 配置失败：HTTP ${res.status}`);
+    }
+    return data.secret;
   }
 
   const setAccessMode = (mode, detail) => {
@@ -885,6 +903,14 @@
     );
   }
 
+  function formatUnlockError(error) {
+    const message = String((error && error.message) || error || '');
+    if (/Web Crypto|AES-GCM|https|localhost|crypto\.subtle/i.test(message)) {
+      return `${message} 当前访问地址如为局域网 HTTP IP，请改用 HTTPS，或在客户端通过 localhost 访问。`;
+    }
+    return '解锁失败，请检查密码是否正确，或稍后重试。';
+  }
+
   // 约定 secret.private 的结构为：
   // {
   //   "version": 1,
@@ -1069,8 +1095,7 @@
         } catch (e) {
           console.error(e);
           if (errorEl) {
-            errorEl.textContent =
-              '解锁失败，请检查密码是否正确，或稍后重试。';
+            errorEl.textContent = formatUnlockError(e);
             errorEl.style.color = '#c00';
           }
         } finally {
@@ -1101,10 +1126,11 @@
           ? currentSecret.chatLLMs[0] || {}
           : {};
       const currentReranker = resolveRerankerConfig(currentSecret);
+      const localSetupMode = isLocalDebugHost();
 
       const initialGithubToken = normalizeText(
         currentSecret.github && currentSecret.github.token,
-      );
+      ) || (localSetupMode ? 'local-fake-github-token' : '');
       const initialApiKey = normalizeText(currentSummaryLLM.apiKey || '');
       const initialDeepSeekModel =
         normalizeText(currentSummaryLLM.model || '') || 'deepseek-v4-flash';
@@ -1122,24 +1148,28 @@
         <div class="secret-setup-step2-grid" style="font-size:13px;">
           <div class="secret-setup-step2-col">
             <div class="secret-setup-step2-block">
-              <div class="secret-setup-step2-title">GitHub Token（必填）</div>
+              <div class="secret-setup-step2-title">${localSetupMode ? 'GitHub Token（本地 fake）' : 'GitHub Token（必填）'}</div>
               <p class="secret-setup-step2-note">
-                需要使用 <code>Classic PAT</code>，并同时具备 <code>repo</code>、<code>workflow</code> 和 <code>gist</code> 权限。
+                ${localSetupMode
+                  ? '本地部署不调用 GitHub Actions；这里使用 fake token 维持 GitHub 部署形态配置。'
+                  : '需要使用 <code>Classic PAT</code>，并同时具备 <code>repo</code>、<code>workflow</code> 和 <code>gist</code> 权限。'}
               </p>
               <div class="secret-setup-input-row">
                 <input
                   id="secret-setup-github-token"
                   type="password"
                   autocomplete="off"
-                  placeholder="用于读写 config.yaml 与触发 workflow 的 GitHub PAT"
+                  placeholder="${localSetupMode ? '本地 fake token，无需真实 PAT' : '用于读写 config.yaml 与触发 workflow 的 GitHub PAT'}"
                   style="width:100%; box-sizing:border-box; padding:6px 8px; font-size:13px;"
                 />
                 <button id="secret-setup-github-verify" type="button" class="secret-gate-btn secondary">
-                  验证
+                  ${localSetupMode ? '本地已跳过' : '验证'}
                 </button>
               </div>
               <div id="secret-setup-github-status" style="min-height:18px; font-size:12px; color:#999;">
-                需要使用 <code>Classic PAT</code>，并同时具备 <code>repo</code>、<code>workflow</code> 和 <code>gist</code> 权限。
+                ${localSetupMode
+                  ? '本地部署模式：DeepSeek Key 从 .env.deepseek-key 读取，不会写入 GitHub Secrets。'
+                  : '需要使用 <code>Classic PAT</code>，并同时具备 <code>repo</code>、<code>workflow</code> 和 <code>gist</code> 权限。'}
               </div>
             </div>
 
@@ -1232,7 +1262,9 @@
         </div>
 
         <div id="secret-setup-error" style="min-height:18px; font-size:12px; color:#999; margin-top:10px; margin-bottom:8px;">
-          所有密钥信息将加密写入 GitHub Secrets（用于 GitHub Actions），并同步生成本地 <code>secret.private</code> 备份，原文不会直接存入仓库。
+          ${localSetupMode
+            ? '本地部署模式：默认从本机 <code>.env.deepseek-key</code> 读取 DeepSeek Key，并使用本地后端执行任务。'
+            : '所有密钥信息将加密写入 GitHub Secrets（用于 GitHub Actions），并同步生成本地 <code>secret.private</code> 备份，原文不会直接存入仓库。'}
         </div>
         <div class="secret-gate-actions">
           <button id="secret-setup-back" type="button" class="secret-gate-btn secondary">
@@ -1317,6 +1349,10 @@
 
       githubInput.value = initialGithubToken;
       deepseekInput.value = initialApiKey;
+      if (localSetupMode) {
+        githubInput.disabled = true;
+        githubVerifyBtn.disabled = true;
+      }
 
       providerInputs.forEach((input) => {
         input.checked = input.value === 'deepseek';
@@ -1340,6 +1376,9 @@
 
       let githubOk = !!initialGithubToken;
       let deepseekOk = !!initialApiKey;
+      if (localSetupMode) {
+        githubOk = true;
+      }
 
       const setErrorText = (text, color) => {
         if (!errorEl) return;
@@ -1952,7 +1991,9 @@
         const savedPwd = loadSavedPassword();
         openSecretOverlay(overlay);
         // 确保浮层可见
-        if (hasSecretFile && !savedPwd) {
+        if (window.DPR_LOCAL_PLAIN_SECRET_MODE) {
+          renderInitStep2('local-plain-secret');
+        } else if (hasSecretFile && !savedPwd) {
           // 已有 secret.private 但浏览器没有保存密码时，必须先解锁，不能回到初始化向导。
           renderUnlockUI();
         } else if (!savedPwd) {
@@ -2015,6 +2056,19 @@
     // 检查是否已经存在 secret.private（用于区分“解锁”与“初始化”）
     (async () => {
       try {
+        if (isLocalDebugHost()) {
+          try {
+            const plainSecret = await loadLocalPlainSecret();
+            window.decoded_secret_private = plainSecret;
+            window.DPR_LOCAL_PLAIN_SECRET_MODE = true;
+            setAccessMode('full', { mode: 'full', reason: 'local_plain_secret' });
+            setupOverlay(true);
+            closeSecretOverlay(overlay);
+            return;
+          } catch (e) {
+            console.warn('[SECRET] 本地免解锁配置不可用，将回退到 secret.private 流程：', e);
+          }
+        }
         const staticPayload = await fetchStaticSecretPayload();
         let hasSecret = Boolean(staticPayload);
         const localPayload = await loadLocalSecretPayloadPreferred(staticPayload);

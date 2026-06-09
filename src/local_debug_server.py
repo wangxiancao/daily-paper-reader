@@ -28,6 +28,7 @@ RUNS_DIR = ROOT_DIR / ".local-runs"
 CONFIG_PATH = ROOT_DIR / "config.yaml"
 SECRET_PATH = ROOT_DIR / "secret.private"
 ENV_PATH = ROOT_DIR / ".env"
+DEEPSEEK_KEY_PATH = ROOT_DIR / ".env.deepseek-key"
 
 
 def utc_now() -> str:
@@ -36,6 +37,81 @@ def utc_now() -> str:
 
 def norm_text(value: Any) -> str:
     return str(value or "").strip()
+
+
+def parse_env_like_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.exists():
+        return values
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            values.setdefault("DEEPSEEK_API_KEY", line.strip())
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+def read_deepseek_key_file() -> str:
+    values = parse_env_like_file(DEEPSEEK_KEY_PATH)
+    return norm_text(values.get("DEEPSEEK_API_KEY") or values.get("SUMMARY_API_KEY"))
+
+
+def build_local_plain_secret() -> dict[str, Any]:
+    api_key = read_deepseek_key_file()
+    if not api_key:
+        raise RuntimeError("未找到 .env.deepseek-key，或文件中缺少 DeepSeek API Key。")
+    env_values = parse_env_like_file(ENV_PATH)
+    base_url = norm_text(
+        env_values.get("SUMMARY_BASE_URL")
+        or env_values.get("DEEPSEEK_BASE_URL")
+        or "https://api.deepseek.com"
+    )
+    model = norm_text(
+        env_values.get("SUMMARY_MODEL")
+        or env_values.get("DEEPSEEK_MODEL")
+        or "deepseek-v4-flash"
+    )
+    rerank_profile = norm_text(env_values.get("RERANK_PROFILE") or "public-zwwen-rerank")
+    rerank_provider = norm_text(env_values.get("RERANK_PROVIDER") or "public_zwwen")
+    rerank_model = norm_text(env_values.get("RERANK_MODEL") or "Qwen/Qwen3-Reranker-0.6B")
+    rerank_base = norm_text(env_values.get("RERANK_API_BASE_URL") or "https://zwwen.online/rerank")
+    now = utc_now()
+    return {
+        "createdAt": now,
+        "updatedAt": now,
+        "github": {"token": "local-fake-github-token"},
+        "llmProvider": {"type": "deepseek", "skipRerank": False},
+        "summarizedLLM": {
+            "apiKey": api_key,
+            "baseUrl": base_url,
+            "model": model,
+        },
+        "rerankerLLM": {
+            "profile": rerank_profile,
+            "provider": rerank_provider,
+            "type": rerank_provider,
+            "apiKey": norm_text(env_values.get("RERANK_API_KEY") or ""),
+            "baseUrl": rerank_base,
+            "model": rerank_model,
+        },
+        "chatLLMs": [
+            {
+                "apiKey": api_key,
+                "baseUrl": base_url,
+                "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+            }
+        ],
+    }
 
 
 def build_secret_env(secret: dict[str, Any] | None) -> dict[str, str]:
@@ -385,6 +461,16 @@ class Handler(SimpleHTTPRequestHandler):
                 "path": str(SECRET_PATH),
                 "payload": json.loads(SECRET_PATH.read_text(encoding="utf-8")) if SECRET_PATH.exists() else None,
             })
+        if parsed.path == "/api/local/secret/plain":
+            try:
+                return self._json({
+                    "ok": True,
+                    "mode": "local-plain-secret",
+                    "source": str(DEEPSEEK_KEY_PATH),
+                    "secret": build_local_plain_secret(),
+                })
+            except Exception as exc:
+                return self._json({"ok": False, "error": str(exc)}, status=404)
         if parsed.path == "/api/local/runs":
             return self._json({"ok": True, "runs": RUN_STORE.list()})
         if parsed.path.startswith("/api/local/runs/"):
