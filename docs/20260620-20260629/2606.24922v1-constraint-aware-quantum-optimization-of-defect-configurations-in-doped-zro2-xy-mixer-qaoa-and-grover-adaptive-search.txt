@@ -1,0 +1,544 @@
+Title: Constraint-Aware Quantum Optimization of Defect Configurations in Doped ZrO2: XY-Mixer QAOA and Grover Adaptive Search
+
+URL Source: https://arxiv.org/pdf/2606.24922v1
+
+Published Time: Thu, 25 Jun 2026 00:01:21 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# Constraint-Aware Quantum Optimization of Defect Configurations in Doped ZrO 2: XY-Mixer QAOA and Grover Adaptive Search 
+
+Huajing Song ∗
+
+Materials & Process Engineering Division, Pratt & Whitney, An RTX Business, East Hartford, CT, USA June 25, 2026 
+
+Abstract 
+
+Quantum optimization offers a route to searching the large defect-configuration spaces that arise in materials design. We develop an end-to-end, constraint-aware quantum optimization workflow for composition-defect search in a Gd-doped ZrO 2 thermal-barrier-coating (TBC) ma-terial system, using a MACE-MPA-0 energy dataset to fit a 24-variable QUBO over 8 cation-occupation and 16 oxygen-vacancy variables with exactly two rare-earth substitutions and one oxygen vacancy, yielding 448 feasible configurations. The QUBO surrogate reproduces the MACE energies with held-out R2 = 0 .997 (full-data R2 = 0 .999 , RMSE = 17 meV ). We vali-date two complementary quantum pathways against exact enumeration: a constraint-preserving XY-mixer QAOA that confines sampling to the feasible subspace and places 86 % of probability mass within 1 meV of the MACE optimum at depth p = 3 , and a fault-tolerant constrained Grover Adaptive Search oracle with explicit fixed-point arithmetic, branch-safe comparison, feasibility checking, and phase kickback. Across threshold cases, the validated oracle uses 324 high-level logical qubits, or 352–358 with conservative clean-ancilla v-chain accounting, and requires 3.6–4.3 × 10 4 Toffoli gates per Grover/GAS iteration. An idealized feasible-space am-plification estimate suggests up to a ∼ 240 × reduction in total Toffoli cost relative to the full 
+
+224 occupation space, providing a resource-estimation bridge between materials-informed QUBO modeling, constraint-aware QAOA, and fault-tolerant threshold search. 
+
+# 1 Introduction 
+
+Defect-configuration optimization is a central challenge in materials design: the number of substitu-tional and vacancy arrangements grows combinatorially with supercell size and chemical complexity. This challenge is especially important in zirconia-based thermal barrier materials, where aliovalent rare-earth (RE) doping stabilizes high-temperature phases, introduces oxygen vacancies, and mod-ifies thermal transport, sintering resistance, and mechanical durability [1–3]. Yttria-stabilized zir-conia (YSZ) remains the benchmark thermal-barrier-coating (TBC) topcoat, but next-generation rare-earth-modified zirconia and zirconate chemistries are actively explored because cation size, dopant distribution, and oxygen-vacancy ordering can strongly affect phase stability and thermal 
+
+> ∗
+
+wilsonsong85@gmail.com Huajing.Song@prattwhitney.com 
+
+1
+
+> arXiv:2606.24922v1 [quant-ph] 20 Jun 2026
+
+conductivity [2–4]. In RE -doped ZrO 2, the relative arrangement of cation substitutions and oxygen vacancies therefore defines a discrete, constrained energy landscape whose low-energy configurations are relevant to subsequent transport and stability analysis. Machine-learned interatomic potentials (MLIPs), including MACE and its materials foundation-model variants, make it practical to evaluate large numbers of candidate atomic configurations at substantially lower cost than direct first-principles enumeration [5, 6]. However, converting such energy data into a quantum optimization workflow requires more than an energy predictor: the configurational objective must be encoded as a binary optimization model, its constraints must be handled correctly, and the resulting quantum cost Hamiltonian or oracle must be validated against an exact classical reference. We therefore formulate the fixed-composition defect-search problem as a quadratic unconstrained binary optimization (QUBO) model, a standard representation connecting discrete optimization, Ising Hamiltonians, and quantum optimization algorithms [7–9]. The central message of this work is that constraint awareness is the decisive design choice on both sides of the quantum optimization stack. Using the Gd-doped ZrO 2 TBC material system as an example, we map a fixed-composition Gd-substitution defect problem to a QUBO and study two complementary quantum pathways (Fig. 1): a near-term variational route based on the Quan-tum Approximate Optimization Algorithm (QAOA) [10] and a fault-tolerant threshold-search route based on Grover Adaptive Search (GAS) [11]. On the variational side, we use a constraint-preserving XY mixer within the quantum alternating-operator framework [12, 13], which confines the dynamics to the fixed-composition feasible subspace instead of relying on penalty terms to discourage infeasi-ble samples. On the fault-tolerant side, we explicitly construct and validate the reversible arithmetic required by a constrained GAS oracle and quantify its logical-qubit and Toffoli costs. Exact classical enumeration over the 448 feasible configurations provides the common validation bridge between the surrogate model, the QAOA benchmarks, and the fault-tolerant oracle construction. A central aim of this paper is therefore to go beyond a black-box use of a high-level Grover optimizer. We expose the logical-resource requirements of applying GAS to a materials-informed QUBO by constructing and validating, layer by layer, the fixed-point arithmetic, weighted accumu-lation, branch-safe comparison, feasibility checking, bit-oracle, and phase-oracle stages. The main contributions are: 1. A fixed-composition Gd 3+ defect problem is mapped to a 24-variable QUBO with 448 feasible configurations, fitted to MACE-MPA-0 [6] energies with held-out R2 = 0 .997 and validated by exact enumeration (Sec. 3). 2. A constraint-preserving XY-mixer QAOA is benchmarked against penalty QAOA on the same objective, including logical-resource and first-order noise analysis, demonstrating the value of constraint awareness for near-term optimization (Sec. 4). 3. A constrained GAS phase oracle is constructed from fixed-point reversible arithmetic, vali-dated as reloadable circuit artifacts, and resource-estimated in logical qubits and Toffoli gates (Secs. 5–7). 4. A one-iteration Grover/GAS baseline is reported, and the contrast between the full occupation space and the feasible subspace is used to motivate constraint-aware amplitude amplification as a clearly stated upper bound rather than an achieved implementation (Sec. 8). 2Validated feasible configurations: 448 | Phase-oracle Toffoli: 35,799 43,175 
+
+End-to-end QUBO-to-QAOA/GAS workflow   
+
+> ZrO 2
+> structure
+> Defect config.
+> space
+> MACE energy
+> dataset Fitted QUBO Classical exact
+> benchmark
+> QAOA / NISQ
+> variational pathway
+> GAS / FTQC
+> threshold-oracle pathway
+> Oracle and iteration
+> resource estimates
+
+Figure 1: End-to-end constraint-aware workflow. Starting from a ZrO 2 supercell and its fixed-composition defect-configuration space, MACE-MPA-0 energies are fitted to a QUBO and validated by exact classical enumeration. The same objective is then optimized along two complementary quantum pathways: constraint-preserving XY-mixer QAOA for the near-term variational setting and a constrained Grover Adaptive Search oracle for the fault-tolerant setting. 
+
+# 2 Materials defect-configuration problem 
+
+We consider a 2×2×2 fluorite ZrO 2 supercell containing 32 cation sites and 64 anion sites. The cubic simulation cell has side length L = 10 .180 290 82 Å, corresponding to a conventional fluorite lattice parameter of a0 = L/ 2 = 5 .090 145 41 Å. Within this supercell, we define a local defect block containing 8 cation sites and 16 anion sites and assign binary occupation variables to this block. The cation variables xi ∈ 0, 1 encode rare-earth substitution by Gd on cation site i, with 
+
+xi = 1 indicating Gd and xi = 0 indicating Zr. The anion variables vj ∈ 0, 1 encode oxygen-vacancy placement on anion site j, with vj = 1 indicating a vacancy and vj = 0 indicating an occupied oxygen site. The fixed-composition constraints are 
+
+> 8
+
+X
+
+> i=1
+
+xi = 2 ,
+
+> 16
+
+X
+
+> j=1
+
+vj = 1 , (1) corresponding to exactly two Gd substitutions and one oxygen vacancy in the active block. The number of feasible configurations is therefore 
+
+82
+
+ 16 1
+
+
+
+= 28 × 16 = 448 , (2) embedded in a full 24-bit occupation space of 224 = 16 777 216 bitstrings. This problem size is deliberately chosen: it is small enough to permit exact classical enumeration, while already capturing the essential structure of a materials defect-optimization problem, namely coupled substitution– vacancy energetics, fixed-composition constraints, and a binary occupation representation (Fig. 2) suitable for QUBO and Ising-type quantum optimization formulations [7, 8]. 3Cation occupation variables                        
+
+> Fixed cation composition
+> ixi= 2
+> choose 2 of 8 sites
+> Oxygen-vacancy variables
+> Fixed vacancy composition
+> jvj= 1
+> choose 1 of 16 sites
+> Feasible configurations: C(8, 2) × C(16, 1) = 448
+> Binary defect-variable encoding for fixed-composition ZrO 2search
+> x0x1x2x3
+> x4x5x6x7
+> v0v1v2v3
+> v4v5v6v7
+> v8v9v10 v11
+> v12 v13 v14 v15
+
+Figure 2: Binary occupation encoding for the fixed-composition ZrO 2 defect search. Cation variables represent rare-earth substitution choices; anion variables represent oxygen-vacancy choices. The constraint P 
+
+> i
+
+xi = 2 fixes the number of Gd substitutions, while P 
+
+> j
+
+vj = 1 fixes the number of oxygen vacancies. 
+
+# 3 MACE-derived QUBO and classical benchmark 
+
+Energy data. For each of the 448 feasible configurations, the selected cation sites were assigned as Gd substitutions and the selected anion site was removed to create one oxygen vacancy. En-ergies were evaluated using the MACE-MPA-0 foundation model [6], medium variant, on the Gd-doped ZrO 2 supercell defined above. The calculations used the fixed cubic lattice vectors with 
+
+L = 10 .180 290 82 Å and the corresponding ideal fluorite-site coordinates. No configuration-specific ionic or cell relaxation was performed before fitting the QUBO; the dataset therefore represents MACE single-point configurational energies on a common fixed geometry. This protocol isolates the discrete occupation dependence of the energy and provides a controlled benchmark for quan-tum optimization. In a materials-design workflow, the low-energy configurations sampled by the quantum algorithm can subsequently be re-ranked or refined using relaxed MACE or first-principles calculations. 
+
+QUBO fit. The fitted QUBO can be viewed both as a quantum-optimization objective and as a pair-truncated occupation-variable surrogate for the configurational energy, closely related in spirit to cluster-expansion models used in alloy and defect thermodynamics [14, 15]. We fit a quadratic surrogate of the form 
+
+EQUBO (x, v ) = E0 + X
+
+> i
+
+hci xi + X
+
+> j
+
+hvj vj + X
+
+> i<k
+
+Jcc ik xixk + X
+
+> i,j
+
+Jcv ij xivj , (3) where the linear terms describe site-dependent substitution and vacancy contributions, the cation– cation terms describe pairwise Gd–Gd interactions within the active block, and the cation–vacancy terms describe coupled substitution–vacancy energetics. Vacancy–vacancy terms are omitted be-cause the fixed-vacancy constraint P 
+
+> j
+
+vj = 1 implies that vj vl = 0 for all distinct vacancy sites j̸ = l
+
+4within the feasible subspace. Ridge regression, a standard regularized least-squares method for sta-bilizing fits with correlated or nonorthogonal predictors [16], was used with regularization α = 10 −3
+
+to fit the surrogate over 180 features, consisting of 24 linear terms and 156 quadratic terms. The resulting QUBO reproduces the MACE single-point energies accurately in aggregate. The full-data coefficient of determination is R2 = 0 .9991 , with RMSE = 16 .9 meV , MAE = 11 .5 meV , and max-imum absolute error 71 .9 meV . A held-out test split gives R2 = 0 .9974 and RMSE = 27 .6 meV 
+
+(Table 1, Fig. 3). These results indicate that a quadratic binary model captures the dominant configurational energy variation over the fixed-composition defect space. Table 1: QUBO-to-MACE fit fidelity. Energy regression is excellent in aggregate; top-k ranking overlap improves with k as the near-degenerate low-energy manifold is resolved. Metric Value Features (linear + quadratic) 24 + 156 = 180 
+
+Ridge regularization α 10 −3
+
+Full-data R2 0.9991 
+
+Full-data RMSE / MAE (eV) 0.0169 / 0.0115 
+
+Full-data max. abs. error (eV) 0.0719 
+
+Held-out test R2 0.9974 
+
+Held-out test RMSE (eV) 0.0276 
+
+Top-5 ranking overlap 0.40 
+
+Top-10 ranking overlap 0.50 
+
+Top-20 ranking overlap 0.75 
+
+Top-50 ranking overlap 0.96 
+
+Top-100 ranking overlap 0.90 
+
+Ranking fidelity and low-energy degeneracy. High aggregate regression accuracy does not guarantee perfect ordering of the lowest-energy configurations, because the low-energy manifold is near-degenerate. In this dataset, the QUBO global minimum (configuration 11) is the second-lowest configuration under MACE, while the true MACE minimum (configuration 203) lies only 
+
+4.8 meV above the QUBO minimum in QUBO energy. The top-k overlap between the MACE and QUBO rankings increases from 0.40 at k = 5 to 0.96 at k = 50 (Table 1). We therefore treat the QUBO as a faithful energy-landscape surrogate for quantum-algorithm benchmarking, while explicitly recognizing that exact identification of the MACE ground state may require higher-order terms, local relaxation, or a final MACE re-ranking of quantum-sampled candidates. This hybrid re-ranking step is particularly natural for QAOA, where the output is a distribution over candidate configurations rather than a single deterministic structure. 
+
+Classical benchmark. Exact enumeration over the 448 feasible configurations provides the clas-sical reference for all subsequent quantum-algorithm tests. Enumeration identifies the QUBO and MACE low-energy configurations (Fig. 4), quantifies ranking agreement, and supplies exact marked-state counts for each Grover Adaptive Search threshold case used in Sec. 5. This exact benchmark is essential because it allows the near-term QAOA results and the fault-tolerant GAS oracle validation to be checked against the same discrete objective and feasible subspace. 5903.5 903.0 902.5 902.0 901.5 
+
+## MACE energy (eV) 
+
+903.5 
+
+903.0 
+
+902.5 
+
+902.0 
+
+901.5 
+
+> QUBO predicted energy (eV)
+
+R2 = 0.999 
+
+## MACE-fitted QUBO: actual vs predicted 
+
+ideal (y = x) Figure 3: QUBO-predicted versus MACE single-point energies for all 448 feasible configurations. The fitted quadratic surrogate reproduces the MACE configurational energy landscape with full-data R2 = 0 .9991 .
+
+# 4 Constraint-aware variational optimization (QAOA) 
+
+The fitted QUBO defines a diagonal cost Hamiltonian in the 24-qubit occupation basis and can therefore be used directly as the objective for the Quantum Approximate Optimization Algorithm (QAOA) [10]. At depth p, the variational state has the form 
+
+|ψp(γ, β)⟩ =
+
+> p
+
+Y
+
+> ℓ=1
+
+e−iβ ℓHM e−iγ ℓHC |ψ0⟩, (4) where HC is the QUBO-derived cost Hamiltonian and HM is the mixer. The fixed-composition constraints can be handled in two ways: by adding penalty terms to the cost Hamiltonian and searching the full 224 occupation space, or by choosing a mixer that preserves the feasible subspace by construction. We benchmark both approaches in the occupation representation and validate all sampled configurations against exact enumeration and the underlying MACE energies. 
+
+Penalty QAOA struggles with feasibility. In the penalty formulation, the unconstrained cost is augmented by quadratic constraint penalties, 
+
+Hpen  
+
+> C
+
+= HC + λc
+
+> 8
+
+X
+
+> i=1
+
+xi − 2
+
+!2
+
++ λv
+
+
+
+> 16
+
+X
+
+> j=1
+
+vj − 1
+
+
+
+> 2
+
+, (5) 60 100 200 300 400 
+
+Feasible configuration rank 
+
+> 903.5
+> 903.0
+> 902.5
+> 902.0
+> 901.5
+> Corrected QUBO energy (eV)
+
+## Corrected QUBO energy landscape and GAS threshold ladder 
+
+> Ranked feasible QUBO energies
+> Global minimum
+> Top 5% threshold (M=23)
+> Top 10% threshold (M=45)
+> Median threshold (M=224)
+
+Figure 4: Ranked corrected-QUBO energies over the 448 feasible configurations, annotated with the threshold cases used as adaptive-GAS snapshots (Sec. 5). and the standard transverse-field mixer explores the full Hilbert space. This approach is simple, but fragile for the present fixed-composition problem: penalties must be large enough to sup-press infeasible states, yet not so large that they dominate the energy landscape and degrade op-timization. Across 12 tested settings, corresponding to depths p ∈ { 1, 2, 3} and penalty strengths 
+
+λ ∈ { 50 , 100 , 200 , 500 }, only 6 produced any feasible sample. The best feasible probability was 7 % ,and stronger penalties drove the feasible probability to zero (Table 2, Fig. 5). The best penalty case that was both feasible and low in energy reached the QUBO ground-state energy to within 
+
+0.1 meV , but assigned only 3.8 % probability to feasible samples. Thus, the penalty encoding does not provide reliable feasible-state preparation for this materials QUBO. 
+
+XY-mixer QAOA enforces constraints by construction. The constraint-preserving alterna-tive follows the quantum alternating-operator framework [12] and replaces the transverse-field mixer with fixed-Hamming-weight XY mixers acting separately on the cation and vacancy sectors [13]. The mixer has the form 
+
+HXY  
+
+> M
+
+= X
+
+> (i,k )∈E c
+
+(XiXk + YiYk) + X
+
+> (j,l )∈E v
+
+(Xj Xl + Yj Yl) , (6) where Ec and Ev are mixer graphs over the 8 cation and 16 vacancy variables, respectively. Because XY exchange conserves Hamming weight within each sector, initializing the circuit in any feasible state with P 
+
+> i
+
+xi = 2 and P 
+
+> j
+
+vj = 1 confines the entire QAOA evolution to the 448-dimensional feasible subspace. Feasibility is therefore exactly one by construction, independent of depth or variational parameters. The concentration of probability on low-energy states improves with depth. The probability of sampling within 1 meV of the MACE optimum increases from 0.596 at p = 1 to 0.797 at p = 2 and 
+
+0.859 at p = 3 . Likewise, the probability mass assigned to the MACE top-50 configurations reaches 70.861 at p = 3 (Table 2, Fig. 6). This demonstrates the near-term version of the central principle of this paper: when the feasible space is much smaller than the full occupation space, encoding the constraint in the quantum dynamics is more effective than penalizing violations after the fact. The same principle motivates the feasible-space amplification discussion for fault-tolerant Grover Adaptive Search in Sec. 8. Table 2: Constraint-aware versus penalty QAOA on the Gd:ZrO 2 QUBO. The XY mixer guarantees feasibility and concentrates probability on near-optimal states; the penalty encoding does neither reliably. Probabilities are ideal (noiseless) simulation values; “near MACE” means within 1 meV of the MACE optimum. Method Depth p Feasible prob. P (near QUBO ) P (near MACE ) P (MACE top-50 )                              
+
+> Penalty QAOA (best feasible) 10.070 ———Penalty QAOA (6/12 cases) —0.000 ———XY-mixer QAOA 11.000 0.053 0.596 0.602
+> XY-mixer QAOA 21.000 0.084 0.797 0.802
+> XY-mixer QAOA 31.000 0.094 0.859 0.861 50 100 200 300 400 500
+
+Penalty strength 
+
+> 0.00
+> 0.01
+> 0.02
+> 0.03
+> 0.04
+> 0.05
+> 0.06
+> 0.07
+> Feasible probability
+
+Penalty-QAOA feasible probability vs penalty strength 
+
+> QAOA depth
+> p = 1
+> p = 2
+> p = 3
+
+Figure 5: Penalty QAOA feasible probability as a function of penalty strength. Feasibility is low and collapses to zero for strong penalties, motivating a constraint-preserving mixer. 
+
+Logical resources and noise sensitivity. In the 24-qubit occupation encoding, one XY-QAOA layer contains 156 two-qubit cost-phase gates from the quadratic QUBO terms and 148 two-qubit mixer interactions from the complete cation and vacancy XY-mixer graphs, for a total of 304 two-qubit gates per layer. Under all-to-all connectivity, the compiled two-qubit depth is 38 per layer and scales linearly with p; for example, the p = 3 circuit uses 912 two-qubit gates and has two-qubit depth 114. To estimate near-term noise sensitivity, we use a first-order survival-factor screen, 
+
+η = F N1q 
+
+> 1q
+
+F N2q 
+
+> 2q
+
+F Nq 
+
+> ro
+
+, (7) 8p = 1 p = 2 p = 3 
+
+QAOA depth    
+
+> 0.0
+> 0.2
+> 0.4
+> 0.6
+> 0.8
+> 1.0
+> Probability
+> 0.05
+> 0.60 0.60
+> 0.08
+> 0.80 0.80
+> 0.09
+> 0.86 0.86
+
+Constrained XY-QAOA probability mass in useful regions 
+
+> P(near QUBO, 1 meV)
+> P(near MACE, 1 meV)
+> P(MACE top 50)
+
+Figure 6: Constraint-preserving XY-mixer QAOA: probability mass on useful low-energy regions as a function of circuit depth p. All sampled states are feasible by construction, and the probability within 1 meV of the MACE optimum grows monotonically with depth. where F1q, F2q, and Fro denote the assumed one-qubit, two-qubit, and readout fidelities, and N1q,
+
+N2q, and Nq are the corresponding operation counts. This model is not a full backend simulation; it is a screening estimate intended to identify the dominant error channel and compare depths on equal footing. As expected, the two-qubit gate count is the dominant driver of survival loss. The result is a depth–noise trade-off: deeper circuits concentrate more ideal probability on low-energy configura-tions, but they also accumulate more two-qubit error. At a two-qubit fidelity of 99 .99 % , the p = 2 
+
+circuit retains a noise-screened near-MACE probability of 0.66 (Fig. 7); at 99 .9 % , the shallower 
+
+p = 1 circuit is preferred. These estimates should be interpreted as hardware-planning guidance rather than device-level performance predictions, and should be rerun with backend-specific cali-bration, routing, and noise data before experimental deployment. 
+
+# 5 GAS threshold-oracle formulation 
+
+Grover Adaptive Search (GAS) recasts discrete optimization as a sequence of thresholded search problems, combining Grover amplitude amplification with the minimum-finding strategy of Dürr and Høyer [11, 17–19]. For a threshold T , the oracle marks exactly those occupation bitstrings that are both feasible and lower in energy than the current incumbent, 
+
+χT (z) = 1[feasible( z) ∧ EQUBO (z) < T ] , (8) and the corresponding phase oracle acts as 
+
+OT |z⟩ = ( −1) χT (z)|z⟩. (9) The adaptive loop amplifies states below the current threshold, measures a candidate configuration, and tightens the threshold whenever a lower-energy candidate is found (Algorithm 1). In this work, the central object is not only the abstract oracle OT , but its explicit reversible implementation for the materials-derived QUBO. 91 2 3
+
+QAOA depth p  
+
+> 10 2
+> 10 1
+> 10 0
+> Survival factor
+
+First-order survival factor versus QAOA depth 
+
+> Two-qubit fidelity
+> ideal (no noise)
+> 2Q 99.99%
+> 2Q 99.95%
+> 2Q 99.90%
+> 2Q 99.43%
+
+Figure 7: First-order noise survival factor η versus QAOA depth under several two-qubit-fidelity profiles. The two-qubit gate count dominates the error budget, producing a depth–noise trade-off between ideal concentration and noisy survival. Table 3: Adaptive-GAS threshold ladder. Each case is a controlled snapshot of the threshold-search loop, with exact marked-state counts over the 448 feasible configurations. Threshold case Marked M Marked frac. Role in adaptive search below_global_minimum 0 0.000 Negative control (no state can satisfy T )global_minimum_only 1 0.002 Ideal final threshold (only the optimum) top_5_percent 23 0.051 Late search: small low-energy basin top_10_percent 45 0.100 Intermediate: broader low-energy basin median_threshold 224 0.500 Early broad search (no amplification gain) above_global_maximum 448 1.000 Positive control (all states marked) The threshold cases used in this work are controlled snapshots of the adaptive loop rather than a stochastic run of the full algorithm. They span the relevant search regimes of GAS (Fig. 4, Table 3): a negative-control threshold below the global minimum, the ideal final threshold that marks only the optimum, small and intermediate low-energy basins corresponding to the top 5% and top 10% of feasible configurations, a median threshold representing an early broad-search stage, and a positive control that marks all feasible configurations. The marked-state counts are computed exactly from classical enumeration over the 448 feasible configurations and are used as validation targets for the reversible oracle. 
+
+# 6 Fixed-point encoding and reversible arithmetic oracle 
+
+A reversible threshold oracle cannot compare floating-point energies directly. We therefore convert the QUBO coefficients and thresholds to fixed-point integers before circuit construction, following the standard strategy of implementing classical arithmetic reversibly with quantum networks and 10 Algorithm 1 Adaptive GAS loop for the materials QUBO. 1. Initialize an incumbent threshold T (and E0 for a random feasible z). 2. Build or select the constrained phase oracle OT |z⟩ = ( −1) [feasible( z) ∧ EQUBO (z)<T ] |z⟩.3. Prepare a search state over candidate occupation configurations. 4. Apply amplitude amplification with OT and a reflection operator. 5. Measure a candidate z.6. If z is feasible and EQUBO (z) < T , set T ← EQUBO (z).7. Repeat until the threshold no longer improves or a stopping rule fires. ripple-carry primitives [20–23]. For each real-valued coefficient ar and threshold T , we define 
+
+˜ar = round(2 bar), ˜T = round(2 bT ), (10) with b = 18 fractional bits. The resulting integer-valued QUBO is accumulated in a 29-bit signed range. This precision was chosen empirically to preserve all threshold labels in Table 3: after quantization, the fixed-point oracle classification agrees with exact floating-point enumeration with zero mismatches. ˜EQUBO (z) = ˜E0 + X
+
+> r
+
+˜arfr(z), fr(z) ∈ { 0, 1}, (11) where the feature flags fr(z) include the linear occupation variables and the quadratic products appearing in the fitted QUBO. To avoid signed reversible comparison, the arithmetic separates positive and negative weights: 
+
+P (z) = X 
+
+> ˜ar>0
+
+˜arfr(z), N (z) = X 
+
+> ˜ar<0
+
+|˜ar|fr(z). (12) The threshold test ˜EQUBO (z) < ˜T is then rewritten as an unsigned branch-safe comparison. Defining 
+
+D = ˜T − ˜E0, (13) the marking condition becomes 
+
+P (z) − N (z) < D. (14) If D < 0, this is implemented as 
+
+P (z) + |D| < N (z), (15) whereas if D ≥ 0, it is implemented as 
+
+P (z) < N (z) + D. (16) Thus, every threshold case is reduced to a comparison between two nonnegative integer registers. The comparison is carried out with a ripple-borrow comparator, after which the comparison bit is combined with the feasibility flag to produce the marked-state bit. The full oracle construction consists of six reversible stages. First, the occupation bitstring is mapped to feature flags for the linear and quadratic QUBO terms. Second, positive and negative 11 weighted terms are accumulated into separate integer registers. Third, the appropriate constant offset is added to the positive or negative side according to the sign of D. Fourth, a ripple-borrow comparator evaluates the branch-safe inequality. Fifth, the comparison result is combined with the fixed-composition feasibility check to produce the bit-oracle flag. Sixth, all arithmetic work registers are uncomputed, leaving only the occupation register and the phase kickback. Each sub-component was built, serialized as a reloadable circuit artifact, and validated before assembly of the full constrained phase oracle. 
+
+# 7 Constrained bit oracle, phase oracle, and resource estimate 
+
+The threshold-comparison flag alone is not sufficient for the materials search: the GAS oracle must mark only configurations that are both energetically below threshold and valid under the fixed-composition constraints. The constrained bit oracle therefore computes three Boolean flags, 
+
+xfeas =
+
+" 8X
+
+> i=1
+
+xi = 2 
+
+#
+
+, vfeas =
+
+
+
+> 16
+
+X
+
+> j=1
+
+vj = 1 
+
+ , (17) and 
+
+Elt = [ EQUBO (z) < T ] . (18) These flags are combined into a clean marker qubit according to 
+
+GAS mark ⊕= xfeas ∧ vfeas ∧ Elt . (19) All arithmetic, feasibility-checking, and temporary work registers are then uncomputed, leaving a clean reversible bit oracle. The bit oracle is converted to a phase oracle by preparing the marker in a phase-kickback state, so that marked configurations acquire a sign flip while unmarked configu-rations are unchanged [17, 22, 23]. The resulting constrained phase oracle implements 
+
+OT |z⟩ = ( −1) [xfeas ∧vfeas ∧(EQUBO (z)<T )] |z⟩, (20) as required by the GAS threshold-search step (Fig. 8). 
+
+Headline resources. The final constrained phase oracle requires 324 high-level logical qubits 
+
+across all threshold cases. Under a conservative clean-ancilla v-chain accounting for multi-controlled operations, the logical-qubit count ranges from 352 to 358 . The Toffoli cost ranges from 3.6–4.3 ×
+
+10 4 gates across the threshold ladder (Table 4). These are the validated concrete resources needed to apply constrained GAS to the present materials-informed QUBO, and they form the central fault-tolerant resource estimate of this work. A key lesson is that the oracle cost is not determined by the number of binary variables alone. For this problem, the resource count is governed by the fixed-point precision, the number and signs of the fitted QUBO coefficients, the positive–negative accumulator structure, the branch-safe constant-offset comparison, the ripple-borrow comparator, the feasibility checks, and the multi-controlled marking logic. Thus, a high-level call to a Grover optimizer would hide the dominant implementation costs; explicit oracle construction is needed to obtain an auditable resource estimate [11]. 12 Final phase oracle: 324 high-level qubits; 35,799 43,175 Toffoli gates 
+
+Reversible constrained GAS oracle construction        
+
+> 24 occupation
+> qubits ( x,v)
+> Term-flag mapping
+> (24 lin + 156 quad)
+> Pos./neg. weighted
+> accumulators
+> Branch-safe offset
+> + comparator
+> Energy threshold
+> flag
+> Composition checks
+> x= 2, v= 1
+> Clean bit oracle
+> mark =f(z)
+> Phase kickback
+> (1) f(z)
+> Constrained GAS
+> phase oracle
+
+Figure 8: Construction of the constrained GAS phase oracle from occupation variables: term-flag mapping, weighted fixed-point arithmetic, feasibility checks, clean bit-oracle marking, and phase-kickback conversion. Table 4: Constrained phase-oracle resources by threshold case (selected columns from the master resource table). “High-level” and “v-chain” are two logical-qubit accountings; the Toffoli count is for the phase oracle. Threshold case Marked M Branch High-level qubits v-chain qubits Toffoli below_global_minimum 0 D− 324 358 43 175 
+
+global_minimum_only 1 D− 324 357 41 411 
+
+top_5_percent 23 D− 324 357 39 583 
+
+top_10_percent 45 D− 324 352 35 799 
+
+median_threshold 224 D+ 324 355 38 043 
+
+above_global_maximum 448 D+ 324 358 40 115 
+
+# 8 Grover/GAS iteration baseline and feasible-space motivation 
+
+A one-iteration Grover/GAS baseline combines the constrained phase oracle with a standard full-space diffuser over the 24 occupation qubits (one iteration = constrained phase oracle + 24-bit diffuser). The diffuser adds 43 Toffoli gates, giving a one-iteration range of 3.6–4.3 × 10 4 Toffoli gates. 
+
+Why constraint-aware amplification matters — stated as an upper bound. The full-space diffuser reflects about the uniform superposition over all 224 bitstrings, while the physically relevant feasible subspace holds only 448 configurations. Using the standard near-optimal iteration count r ≈ π
+
+> 4
+
+pN/M [18], the iteration count for a hypothetical feasible-space search ( N = 448 ) is far smaller than for the full space ( N = 2 24 ). Because the per-iteration cost cancels in the ratio, the resulting total-Toffoli reduction is essentially pNfull /N feasible = p224 /448 ≈ 193 , appearing as factors of ∼201 × (global-minimum-only) and ∼240 × (top-10%) once iteration counts are rounded to integers (Fig. 9). We emphasize that this is an idealized upper bound : it reuses the full-space per-13 iteration cost and presumes a constraint-preserving diffuser or feasible-state preparation/reflection that we have not yet implemented. A genuine feasible-space diffuser would in general cost more per iteration, so the realized reduction would be smaller. The figure therefore expresses the target 
+
+benefit of constraint-aware amplification — the same principle the XY-mixer QAOA already realizes on the near-term side — rather than an achieved fault-tolerant speedup. 10 5 10 6 10 7 10 8
+
+> Estimated total Toffoli gates
+> Global minimum
+> Top 5%
+> Top 10%
+> 201.0×
+> 223.3×
+> 239.5×
+> Full-space versus feasible-space GAS resource estimate
+> Full-space baseline
+> Ideal feasible-space estimate
+
+Figure 9: Concrete full-space Grover/GAS baseline versus the idealized feasible-space amplification estimate (log scale). The reduction reflects the √N Grover scaling between a 224 and a 448-state search and presumes a constraint-preserving diffuser not yet implemented. 
+
+# 9 Discussion 
+
+The results cohere around a single theme: for a fixed-composition materials QUBO, constraint awareness is the decisive design choice on both the near-term and fault-tolerant sides. On the near-term side, the constraint-preserving XY mixer turns a feasibility failure—penalty QAOA produces zero feasible samples in half of the tested cases—into a constraint-guaranteed search that places 86 % 
+
+of its probability within 1 meV of the MACE optimum. On the fault-tolerant side, the validated constrained GAS oracle quantifies the cost of marking feasible low-energy configurations, while the full-space versus feasible-space comparison shows why future amplification should be restricted to the 448-state feasible subspace rather than the full 224 occupation space. Exact enumeration ties the two pathways together by providing a common reference for the QUBO fit, the QAOA sampling distributions, the marked-state counts, and the oracle truth tables. Two limitations bound the claims. First, the implemented Grover/GAS iteration uses a full-space diffuser; the feasible-space reduction is therefore an upper bound until a constraint-preserving diffuser or feasible-state preparation/reflection is built. Second, the QUBO is an energy-landscape surrogate. Its aggregate fidelity is high ( R2 = 0 .999 ), but the near-degenerate low-energy manifold means that exact identification of the MACE ground state should rely on a final MACE re-ranking of quantum-sampled candidates. This hybrid refinement is inexpensive for the present XY-QAOA results because 86 % of the p = 3 probability mass already lies in the MACE top-50 configurations. 14 Scaling outlook. The single 448-state instance is classically trivial by design; its value is as a fully validated calibration point for a materials-informed quantum optimization workflow. The oracle cost is dominated by fixed-point arithmetic rather than by the 24 occupation qubits themselves. More generally, and consistent with prior GAS/QUBO oracle analyses, let n be the number of binary occupation variables, m the number of nonzero linear and quadratic QUBO features that must be evaluated, and b the accumulator width needed to represent the fixed-point energy range and threshold resolution [11, 24]. In a straightforward term-flag and ripple-arithmetic implementation, each nonzero weighted feature contributes a controlled fixed-point addition whose Toffoli cost is linear in b. Because the arithmetic must be uncomputed after marking, the leading oracle cost scales as 
+
+Coracle Toffoli = O(mb ) + O(b) + Cfeas (n), (21) where the O(mb ) term comes from weighted accumulation, the O(b) term from threshold compar-ison and offset handling, and Cfeas (n) from the fixed-composition checks and final multi-controlled marking logic. In the present implementation, n = 24 , m = 180 , and b = 29 , giving validated constrained-phase-oracle costs of 3.6–4.3 × 10 4 Toffoli gates. This implies a calibration scale of roughly 
+
+Coracle Toffoli 
+
+mb ≈ 7–8 (22) Toffoli gates per QUBO-feature bit after including compute, comparison, feasibility checking, mark-ing, phase kickback, and uncomputation. The logical-qubit scaling depends on whether QUBO feature flags are stored simultaneously or generated and uncomputed in a streaming fashion. The present artifact stores explicit feature and work registers, so a conservative scaling model is 
+
+Qlogical = O(n + m + b + amcx + afeas ), (23) where amcx denotes ancillae used for multi-controlled operations and afeas denotes registers used by the feasibility checks. This explains why the present 24-variable instance requires 324 high-level logical qubits: the dominant footprint is not the occupation register but the materialized QUBO-term flags, fixed-point accumulators, comparator workspace, and clean-ancilla accounting. A more space-efficient oracle could reduce the m-dependent qubit footprint by recomputing or streaming term flags, but this would generally trade qubits for additional depth or Toffoli count. These scaling relations clarify how larger materials instances should be interpreted. For a dense QUBO, m = O(n2), so the leading Toffoli cost scales as O(n2b); for a sparse or locality-truncated QUBO, m = O(n), so the leading arithmetic cost scales only as O(nb ). If the fixed-point width grows only logarithmically with the energy range and target resolution, the arithmetic overhead remains moderate compared with the growth in the number of retained QUBO terms. Thus, the present instance should be viewed as a calibration anchor: it gives a validated constant-factor estimate for one concrete materials QUBO, while the dominant route to scaling is to preserve locality or sparsity in the fitted objective, avoid unnecessary stored term flags, and implement a constraint-preserving diffuser so that Grover/GAS amplification acts directly within the feasible subspace. Future directions therefore include variable-composition QUBOs, multi-element rare-earth screen-ing, higher-order or sparse-local surrogate models, constraint-preserving GAS diffusers, and multi-objective materials design incorporating thermal conductivity, diffusivity, phase stability, and frac-ture toughness. In the longer term, the same workflow can support a hybrid design loop in which quantum optimization proposes low-energy defect configurations, machine-learned interatomic po-tentials rapidly re-rank and relax the sampled candidates, and selected structures are refined with first-principles or property-specific simulations. 15 10 Conclusion 
+
+We have presented an end-to-end, constraint-aware quantum optimization workflow for fixed-composition defect-configuration search in Gd-doped ZrO 2, a representative thermal-barrier-coating material sys-tem, and have used exact classical enumeration over the 448 feasible configurations as a common validation reference throughout. From a MACE-MPA-0 energy dataset we fitted a 24-variable QUBO over eight cation-occupation and sixteen oxygen-vacancy variables. The surrogate repro-duces the MACE single-point energies with full-data R2 = 0 .999 and held-out R2 = 0 .997 , and we showed that its aggregate accuracy must be read alongside the near-degeneracy of the low-energy manifold: a final MACE re-ranking of quantum-sampled candidates, not the raw QUBO minimum, is the reliable route to the true ground state. The central finding is that constraint awareness is the decisive design choice on both sides of the quantum optimization stack. On the near-term side, a penalty encoding fails to prepare feasible states reliably—producing no feasible samples in half of the tested settings—whereas a constraint-preserving XY-mixer QAOA confines the evolution to the feasible subspace by construction and concentrates 86 % of its probability within 1 meV of the MACE optimum at depth p = 3 , with a first-order noise screen identifying the two-qubit gate count as the dominant error channel. On the fault-tolerant side, we did not treat Grover Adaptive Search as a black box: we constructed and validated, layer by layer, the fixed-point arithmetic, branch-safe comparison, feasibility checks, and phase kickback of a constrained GAS oracle, and resource-estimated it at 324 high-level logical qubits (352–358 under conservative clean-ancilla v-chain accounting) and 3.6–4.3 × 10 4 Toffoli gates per iteration. This explicit accounting shows that the oracle cost is governed by fixed-point precision and QUBO-term structure rather than by the bare variable count, and it yields a calibration estimate of roughly seven to eight Toffoli gates per QUBO-feature bit. The contrast between the 224 occupation space and the 448-state feasible subspace motivates— strictly as an upper bound—a √N feasible-space amplification benefit of up to ∼240 ×, which would become operational only once a constraint-preserving diffuser or feasible-state preparation is implemented. Closing that gap, alongside variable-composition and sparse-local surrogate mod-els, multi-element rare-earth screening, and multi-objective materials design, is the natural next step. More broadly, the workflow establishes a validated resource-estimation bridge from materials-informed QUBO modeling to both variational and fault-tolerant quantum optimization, and points toward a hybrid design loop in which quantum sampling proposes low-energy defect configurations and machine-learned interatomic potentials rapidly re-rank and relax the resulting candidates. 
+
+# Data and code availability 
+
+Upon request, the authors will gladly provide the MACE energy dataset, fitted QUBO coefficients, QAOA result tables, validated oracle circuit artifacts, and the master resource table. 
+
+# Acknowledgments 
+
+The author H.S. thanks Prof. Sanjubala Sahoo (Materials Science & Engineering, University of Connecticut), Prof. Sanguthevar Rajasekaran (School of Computing, University of Connecticut), and Dr. Sanjeev K. Nayak (Materials Science & Engineering, University of Connecticut) for valuable discussions during the proposal stage of this project. This work was support by internal Strategy Initiative funding and computing resources provided by P&W, RTX. 16 References 
+
+[1] Nitin P. Padture, Maurice Gell, and Eric H. Jordan. Thermal barrier coatings for gas-turbine engine applications. Science , 296(5566):280–284, 2002. doi: 10.1126/science.1068609. [2] David R. Clarke and Carlos G. Levi. Materials design for the next generation thermal barrier coatings. Annual Review of Materials Research , 33:383–417, 2003. doi: 10.1146/annurev. matsci.33.011403.113718. [3] Jie Wu, Xuezheng Wei, Nitin P. Padture, Paul G. Klemens, Maurice Gell, Eugenio García, Pilar Miranzo, and Maria I. Osendi. Low-thermal-conductivity rare-earth zirconates for potential thermal-barrier-coating applications. Journal of the American Ceramic Society , 85(12):3031– 3035, 2002. doi: 10.1111/j.1151-2916.2002.tb00574.x. [4] Yanhao Dong, Liang Qi, Ju Li, and I-Wei Chen. A computational study of yttria-stabilized zirconia: I. using crystal chemistry to search for the ground state on a glassy energy landscape. 
+
+Acta Materialia , 127:73–84, 2017. doi: 10.1016/j.actamat.2017.01.006. arXiv:1701.05089. [5] Ilyes Batatia, Dávid P. Kovács, Gregor N. C. Simm, Christoph Ortner, and Gábor Csányi. MACE: Higher order equivariant message passing neural networks for fast and accurate force fields. In Advances in Neural Information Processing Systems (NeurIPS) , 2022. arXiv:2206.07697. [6] Ilyes Batatia, Philipp Benner, Yuan Chiang, Alin M. Elena, Dávid P. Kovács, Janosh Riebesell, et al. A foundation model for atomistic materials chemistry. The Journal of Chemical Physics ,163(18):184110, 2025. doi: 10.1063/5.0297006. MACE-MPA-0; arXiv:2401.00096. [7] Andrew Lucas. Ising formulations of many np problems. Frontiers in Physics , 2:5, 2014. doi: 10.3389/fphy.2014.00005. [8] Fred Glover, Gary Kochenberger, Rick Hennig, and Yu Du. Quantum bridge analytics I: A tutorial on formulating and using QUBO models. Annals of Operations Research , 314(1):141– 183, 2022. doi: 10.1007/s10479-022-04634-2. Extended version of arXiv:1811.11538. [9] Alfred Hucht, Sanjubala Sahoo, Shreekantha Sil, and Peter Entel. Effect of anisotropy on small magnetic clusters. Phys. Rev. B , 84:104438, 2011. doi: 10.1103/PhysRevB.84.104438. [10] Edward Farhi, Jeffrey Goldstone, and Sam Gutmann. A quantum approximate optimization algorithm. arXiv preprint , 2014. arXiv:1411.4028. [11] Austin Gilliam, Stefan Woerner, and Constantin Gonciulea. Grover adaptive search for constrained polynomial binary optimization. Quantum , 5:428, 2021. doi: 10.22331/ q-2021-04-08-428. arXiv:1912.04088. [12] Stuart Hadfield, Zhihui Wang, Bryan O’Gorman, Eleanor G. Rieffel, Davide Venturelli, and Ru-pak Biswas. From the quantum approximate optimization algorithm to a quantum alternating operator ansatz. Algorithms , 12(2):34, 2019. doi: 10.3390/a12020034. [13] Franz G. Fuchs, Kjetil Olsen Lye, Halvor Møll Nilsen, Alexander J. Stasik, and Giorgio Sartor. Constraint preserving mixers for the quantum approximate optimization algorithm. Algorithms ,15(6):202, 2022. doi: 10.3390/a15060202. arXiv:2203.06095. 17 [14] J. M. Sanchez, F. Ducastelle, and D. Gratias. Generalized cluster description of multicomponent systems. Physica A: Statistical Mechanics and its Applications , 128(1):334–350, 1984. doi: 10.1016/0378-4371(84)90096-7. [15] Axel van de Walle and Gerbrand Ceder. Automating first-principles phase diagram calculations. 
+
+Journal of Phase Equilibria , 23:348–359, 2002. doi: 10.1361/105497102770331596. [16] Arthur E. Hoerl and Robert W. Kennard. Ridge regression: Biased estimation for nonorthog-onal problems. Technometrics , 12(1):55–67, 1970. doi: 10.1080/00401706.1970.10488634. [17] Lov K. Grover. A fast quantum mechanical algorithm for database search. In Proceedings of the 28th Annual ACM Symposium on Theory of Computing (STOC) , pages 212–219, 1996. doi: 10.1145/237814.237866. [18] Michel Boyer, Gilles Brassard, Peter Høyer, and Alain Tapp. Tight bounds on quantum search-ing. Fortschritte der Physik , 46(4-5):493–505, 1998. arXiv:quant-ph/9605034. [19] Christoph Dürr and Peter Høyer. A quantum algorithm for finding the minimum. arXiv preprint , 1996. arXiv:quant-ph/9607014. [20] Vlatko Vedral, Adriano Barenco, and Artur Ekert. Quantum networks for elementary arith-metic operations. Physical Review A , 54(1):147–153, 1996. doi: 10.1103/PhysRevA.54.147. arXiv:quant-ph/9511018. [21] Steven A. Cuccaro, Thomas G. Draper, Samuel A. Kutin, and David Petrie Moulton. A new quantum ripple-carry addition circuit. arXiv preprint , 2004. arXiv:quant-ph/0410184. [22] Adriano Barenco, Charles H. Bennett, Richard Cleve, David P. DiVincenzo, Norman Margolus, Peter Shor, Tycho Sleator, John A. Smolin, and Harald Weinfurter. Elementary gates for quantum computation. Physical Review A , 52(5):3457–3467, 1995. doi: 10.1103/PhysRevA.52. 3457. arXiv:quant-ph/9503016. [23] Michael A. Nielsen and Isaac L. Chuang. Quantum Computation and Quantum Information .Cambridge University Press, 10th anniversary edition, 2010. [24] Ákos Nagy, Jaime Park, Cindy Zhang, Atithi Acharya, and Alex Khan. Fixed-point grover adaptive search for quadratic binary optimization problems. IEEE Transactions on Quantum Engineering , 5, 2024. arXiv:2311.05592. 18
