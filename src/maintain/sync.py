@@ -167,6 +167,10 @@ def resolve_default_raw_path(date_str: str, backend_key: str) -> str:
         prefix = "ieee_sp_papers"
     elif safe_backend == "ndss":
         prefix = "ndss_papers"
+    elif safe_backend == "crossref":
+        prefix = "crossref_papers"
+    elif safe_backend == "semanticscholar":
+        prefix = "semanticscholar_papers"
     return os.path.join(ROOT_DIR, "archive", date_str, "raw", f"{prefix}_{date_str}.json")
 
 
@@ -426,6 +430,12 @@ def normalize_paper(x: Dict[str, Any]) -> Dict[str, Any] | None:
         "source": _norm(x.get("source") or "supabase"),
         "updated_at": _now_iso(),
     }
+    doi = _norm(x.get("doi"))
+    if doi:
+        row["doi"] = doi
+    source_paper_id = _norm(x.get("source_paper_id"))
+    if source_paper_id:
+        row["source_paper_id"] = source_paper_id
     pdf_url = _norm(x.get("pdf_url"))
     if pdf_url:
         row["pdf_url"] = pdf_url

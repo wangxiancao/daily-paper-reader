@@ -40,6 +40,8 @@ DEFAULT_SUPPORTED_SOURCES = (
     "sosp",
     "ieee_sp",
     "ndss",
+    "crossref",
+    "semanticscholar",
 )
 
 
@@ -398,6 +400,42 @@ def build_env_source_backend_overrides() -> Dict[str, Dict[str, Any]]:
             default_exact_rpc="match_ndss_papers_exact",
             default_bm25_rpc="match_ndss_papers_bm25",
         )
+
+    if _env_bool("DPR_ENABLE_CROSSREF_BACKEND", False):
+        backend: Dict[str, Any] = {
+            "enabled": _env_bool("DPR_CROSSREF_ENABLED", True),
+            "papers_table": _norm(os.getenv("DPR_CROSSREF_PAPERS_TABLE") or "crossref_papers"),
+            "use_vector_rpc": _env_bool("DPR_CROSSREF_USE_VECTOR_RPC", True),
+            "vector_rpc": _norm(os.getenv("DPR_CROSSREF_VECTOR_RPC") or "match_crossref_papers_exact"),
+            "vector_rpc_exact": _norm(os.getenv("DPR_CROSSREF_VECTOR_RPC_EXACT") or "match_crossref_papers_exact"),
+            "use_bm25_rpc": _env_bool("DPR_CROSSREF_USE_BM25_RPC", True),
+            "bm25_rpc": _norm(os.getenv("DPR_CROSSREF_BM25_RPC") or "match_crossref_papers_bm25"),
+        }
+        if _norm(os.getenv("DPR_CROSSREF_URL")):
+            backend["url"] = _norm(os.getenv("DPR_CROSSREF_URL"))
+        if _norm(os.getenv("DPR_CROSSREF_ANON_KEY")):
+            backend["anon_key"] = _norm(os.getenv("DPR_CROSSREF_ANON_KEY"))
+        if _norm(os.getenv("DPR_CROSSREF_SCHEMA")):
+            backend["schema"] = _norm(os.getenv("DPR_CROSSREF_SCHEMA"))
+        out["crossref"] = backend
+
+    if _env_bool("DPR_ENABLE_SEMANTICSCHOLAR_BACKEND", False):
+        backend: Dict[str, Any] = {
+            "enabled": _env_bool("DPR_SEMANTICSCHOLAR_ENABLED", True),
+            "papers_table": _norm(os.getenv("DPR_SEMANTICSCHOLAR_PAPERS_TABLE") or "semanticscholar_papers"),
+            "use_vector_rpc": _env_bool("DPR_SEMANTICSCHOLAR_USE_VECTOR_RPC", True),
+            "vector_rpc": _norm(os.getenv("DPR_SEMANTICSCHOLAR_VECTOR_RPC") or "match_semanticscholar_papers_exact"),
+            "vector_rpc_exact": _norm(os.getenv("DPR_SEMANTICSCHOLAR_VECTOR_RPC_EXACT") or "match_semanticscholar_papers_exact"),
+            "use_bm25_rpc": _env_bool("DPR_SEMANTICSCHOLAR_USE_BM25_RPC", True),
+            "bm25_rpc": _norm(os.getenv("DPR_SEMANTICSCHOLAR_BM25_RPC") or "match_semanticscholar_papers_bm25"),
+        }
+        if _norm(os.getenv("DPR_SEMANTICSCHOLAR_URL")):
+            backend["url"] = _norm(os.getenv("DPR_SEMANTICSCHOLAR_URL"))
+        if _norm(os.getenv("DPR_SEMANTICSCHOLAR_ANON_KEY")):
+            backend["anon_key"] = _norm(os.getenv("DPR_SEMANTICSCHOLAR_ANON_KEY"))
+        if _norm(os.getenv("DPR_SEMANTICSCHOLAR_SCHEMA")):
+            backend["schema"] = _norm(os.getenv("DPR_SEMANTICSCHOLAR_SCHEMA"))
+        out["semanticscholar"] = backend
 
     return out
 
