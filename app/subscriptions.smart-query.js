@@ -93,8 +93,10 @@ window.SubscriptionsSmartQuery = (function () {
     'acl',
     'emnlp',
     'aaai',
+    'crossref',
+    'semanticscholar',
   ];
-  const VISIBLE_PAPER_SOURCES = ['arxiv', 'biorxiv'];
+  const VISIBLE_PAPER_SOURCES = ['arxiv', 'biorxiv', 'crossref', 'semanticscholar'];
   const PAPER_SOURCE_LABELS = {
     arxiv: 'arXiv',
     biorxiv: 'bioRxiv',
@@ -106,6 +108,8 @@ window.SubscriptionsSmartQuery = (function () {
     acl: 'ACL',
     emnlp: 'EMNLP',
     aaai: 'AAAI',
+    crossref: 'Crossref',
+    semanticscholar: 'Semantic Scholar',
   };
   const getSelectionLimit = (kind) => (
     normalizeCandidateKind(kind) === 'intent'
@@ -2914,6 +2918,8 @@ window.SubscriptionsSmartQuery = (function () {
       isEnglishRetrievalText,
       normalizeGenerated,
       sanitizeAutoTag,
+      PAPER_SOURCE_ORDER,
+      VISIBLE_PAPER_SOURCES,
     },
   };
 })();

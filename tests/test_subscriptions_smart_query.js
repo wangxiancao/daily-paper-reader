@@ -16,6 +16,8 @@ const {
   isEnglishRetrievalText,
   normalizeGenerated,
   sanitizeAutoTag,
+  PAPER_SOURCE_ORDER,
+  VISIBLE_PAPER_SOURCES,
 } = global.window.SubscriptionsSmartQuery.__test;
 
 function testPromptRequiresEnglishRetrievalFieldsAndChineseCnFields() {
@@ -178,11 +180,19 @@ function testProfileSelectionPersistsAcrossRerender() {
   );
 }
 
+function testPaperSourceArraysIncludeCrossrefAndSemanticScholar() {
+  assert.ok(PAPER_SOURCE_ORDER.includes('crossref'), 'PAPER_SOURCE_ORDER should include crossref');
+  assert.ok(PAPER_SOURCE_ORDER.includes('semanticscholar'), 'PAPER_SOURCE_ORDER should include semanticscholar');
+  assert.ok(VISIBLE_PAPER_SOURCES.includes('crossref'), 'VISIBLE_PAPER_SOURCES should include crossref');
+  assert.ok(VISIBLE_PAPER_SOURCES.includes('semanticscholar'), 'VISIBLE_PAPER_SOURCES should include semanticscholar');
+}
+
 testPromptRequiresEnglishRetrievalFieldsAndChineseCnFields();
 testSuggestedTagIsEnglishAndAtMostTwelveChars();
 testGeneratedCandidatesKeepChineseOutOfRetrievalFields();
 testGeneratedCandidatesDropWeakAcronymKeywords();
 testGeneratedCandidatesDoNotCollapseConceptToSingleModifier();
 testProfileSelectionPersistsAcrossRerender();
+testPaperSourceArraysIncludeCrossrefAndSemanticScholar();
 
 console.log('subscriptions smart query tests passed');

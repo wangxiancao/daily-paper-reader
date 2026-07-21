@@ -414,8 +414,10 @@ window.SubscriptionsManager = (function () {
     'acl',
     'emnlp',
     'aaai',
+    'crossref',
+    'semanticscholar',
   ];
-  const VISIBLE_PAPER_SOURCES = ['arxiv', 'biorxiv'];
+  const VISIBLE_PAPER_SOURCES = ['arxiv', 'biorxiv', 'crossref', 'semanticscholar'];
   const SOURCE_BACKEND_DEFAULTS = {
     arxiv: {
       papers_table: 'arxiv_papers',
