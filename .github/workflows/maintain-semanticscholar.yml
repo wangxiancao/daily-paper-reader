@@ -1,0 +1,91 @@
+name: maintain-semanticscholar
+
+on:
+  schedule:
+    - cron: "15 2 * * *" # 北京时间 10:15（UTC 02:15）
+    - cron: "15 10 * * *" # 北京时间 18:15（UTC 10:15）
+    - cron: "15 18 * * *" # 北京时间 02:15（UTC 18:15）
+  workflow_dispatch:
+    inputs:
+      fetch_days:
+        description: "回溯抓取天数（默认 30）"
+        required: false
+        default: "30"
+      force_full_window:
+        description: "是否忽略 seen 状态并全量回补当前窗口（true/false）"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-paper-reader-maintain-semanticscholar
+  cancel-in-progress: false
+
+jobs:
+  maintain_semanticscholar:
+    if: github.repository == 'ziwenhahaha/daily-paper-reader' || github.repository == '5-xj/daily-paper-reader'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      SUPABASE_URL: https://lyucdwgefyfbmaiopjbk.supabase.co
+      SUPABASE_SCHEMA: public
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      SUPABASE_BACKEND_KEY: semanticscholar
+      SUPABASE_PAPERS_TABLE: semanticscholar_papers
+      SUPABASE_RETENTION_DAYS: "45"
+      DPR_ENABLE_SEMANTICSCHOLAR_BACKEND: "1"
+      DPR_SEMANTICSCHOLAR_ENABLED: "1"
+      DPR_SEMANTICSCHOLAR_PAPERS_TABLE: semanticscholar_papers
+      DPR_SEMANTICSCHOLAR_VECTOR_RPC_EXACT: match_semanticscholar_papers_exact
+      DPR_SEMANTICSCHOLAR_BM25_RPC: match_semanticscholar_papers_bm25
+      SEMANTIC_SCHOLAR_API_KEY: ${{ secrets.SEMANTIC_SCHOLAR_API_KEY }}
+      UNPAYWALL_EMAIL: ${{ secrets.UNPAYWALL_EMAIL }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Cache pip + torch
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/torch
+          key: ${{ runner.os }}-dpr-semanticscholar-hf-v1-${{ hashFiles('requirements.txt') }}
+
+      - name: Install deps (skip sqlite3)
+        run: |
+          python - <<'PY'
+          import re
+          lines = open("requirements.txt", "r", encoding="utf-8").read().splitlines()
+          lines = [l for l in lines if l.strip() and not re.match(r"^sqlite3\\b", l)]
+          open("/tmp/req.txt", "w", encoding="utf-8").write("\n".join(lines))
+          PY
+          python -m pip install --upgrade pip
+          python -m pip install uv
+          uv pip install --system -r /tmp/req.txt
+
+      - name: Run Semantic Scholar Maintain Pipeline
+        run: |
+          set -euo pipefail
+          set -x
+
+          if [ -z "${SUPABASE_SERVICE_KEY}" ]; then
+            echo "[WARN] 未配置 SUPABASE_SERVICE_KEY，已跳过 Semantic Scholar 维护同步。"
+            exit 0
+          fi
+
+          FETCH_DAYS="${{ github.event.inputs.fetch_days }}"
+          if [ -z "$FETCH_DAYS" ]; then
+            FETCH_DAYS="30"
+          fi
+
+          python src/maintain/semanticscholar.py --days "$FETCH_DAYS"

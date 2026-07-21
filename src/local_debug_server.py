@@ -436,6 +436,12 @@ def build_command(workflow_key: str, workflow_file: str, inputs: dict[str, str])
     if workflow_file == "sync.yml" or workflow_key == "sync":
         return ["git", "status", "--short"]
 
+    if workflow_file == "maintain-crossref.yml" or workflow_key == "maintain-crossref":
+        return [python, "src/maintain/crossref.py", "--fetch-days", str(inputs.get("fetch_days", "30"))]
+
+    if workflow_file == "maintain-semanticscholar.yml" or workflow_key == "maintain-semanticscholar":
+        return [python, "src/maintain/semanticscholar.py", "--days", str(inputs.get("fetch_days", "30"))]
+
     raise ValueError(f"本地调试后端暂不支持 workflow: {workflow_key or workflow_file}")
 
 
