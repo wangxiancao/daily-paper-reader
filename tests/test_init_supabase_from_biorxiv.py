@@ -18,8 +18,10 @@ class InitSupabaseFromBioRxivTest(unittest.TestCase):
     def setUpClass(cls):
         root = pathlib.Path(__file__).resolve().parents[1]
         src_dir = root / "src"
-        if str(src_dir) not in sys.path:
-            sys.path.insert(0, str(src_dir))
+        # NOTE: src/ is deliberately NOT added to sys.path here.
+        # init_biorxiv.py handles its own sys.path internally; adding src/
+        # would pollute other tests that depend on bare "source_config"
+        # import failing (like cross_source_dedup mock tests).
         cls.mod = _load_module(
             "init_biorxiv_supabase_mod",
             src_dir / "maintain" / "init_biorxiv.py",

@@ -144,7 +144,9 @@
                                                → sync.py (向量编码 + upsert)
 ```
 
-- **支持的数据源**：arXiv, bioRxiv, medRxiv, ChemRxiv, NeurIPS, ICLR, ICML, ACL, EMNLP, AAAI
+- **支持的数据源**：arXiv, bioRxiv, medRxiv, ChemRxiv, NeurIPS, ICLR, ICML, ACL, EMNLP, AAAI；新增期刊发现源 Crossref、Semantic Scholar（独立 Supabase 表 + 维护链路，复用 sync.py）
+- **PDF 富化层（非发现源）**：Unpaywall 在 Crossref/S2 抓取后补 `pdf_url`，配合 `CROSSREF_MAILTO` / `SEMANTIC_SCHOLAR_API_KEY` / `UNPAYWALL_EMAIL` 使用；不创建独立 Supabase 表
+- **additive `normalize_paper`**：sync.py 入库时 additively 保留 `doi` + `source_paper_id`（不破坏旧字段），支撑 cross-source dedup 与跨源 DOI 匹配
 - **向量编码统一在 sync.py**：`sentence-transformers` 编码 `'passage: Title:...\n\nAbstract:...'`，384 维
 - **增量同步**：`seen.json` 状态文件 + PostgREST upsert `on_conflict=id`
 - **保留期清理**：`cleanup.py` 删 `published < now - retention_days`
@@ -225,14 +227,17 @@
 ## 六、外部依赖
 
 ```
-DeepSeek API ←── Step 4 精炼 + Step 6 摘要 + Step 0 查询扩充 + 前端 AI 问答
-Supabase     ←── 全链路存储与召回（PostgREST + pgvector + FTS）
-zwwen.online ←── 公益 embedding / rerank 服务
-SiliconFlow  ←── 可选 rerank API
-arXiv API    ←── 论文抓取（维护层）
-OpenReview   ←── 会议论文抓取（需账号密码）
-GitHub API   ←── 前端读写 config / 触发 Actions / 管理 Secrets / Gist 分享
-Zotero       ←── 浏览器 Connector 抓取 citation meta
+DeepSeek API      ←── Step 4 精炼 + Step 6 摘要 + Step 0 查询扩充 + 前端 AI 问答
+Supabase          ←── 全链路存储与召回（PostgREST + pgvector + FTS）
+zwwen.online      ←── 公益 embedding / rerank 服务
+SiliconFlow       ←── 可选 rerank API
+arXiv API         ←── 论文抓取（维护层）
+Crossref          ←── Crossref API（REST，polite pool，cursor 分页，期刊论文发现源）
+Semantic Scholar  ←── S2 bulk search API（REST，token 分页，可选 API key 提升速率）
+Unpaywall         ←── Unpaywall REST API（PDF 富化层，非发现源；配合 CROSSREF/SEMANTIC_SCHOLAR）
+OpenReview        ←── 会议论文抓取（需账号密码）
+GitHub API        ←── 前端读写 config / 触发 Actions / 管理 Secrets / Gist 分享
+Zotero            ←── 浏览器 Connector 抓取 citation meta
 ```
 
 ## 七、值得注意的设计与已知问题
