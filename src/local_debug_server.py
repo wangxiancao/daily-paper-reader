@@ -63,7 +63,12 @@ def parse_env_like_file(path: Path) -> dict[str, str]:
 
 def read_deepseek_key_file() -> str:
     values = parse_env_like_file(DEEPSEEK_KEY_PATH)
-    return norm_text(values.get("DEEPSEEK_API_KEY") or values.get("SUMMARY_API_KEY"))
+    api_key = norm_text(values.get("DEEPSEEK_API_KEY") or values.get("SUMMARY_API_KEY"))
+    if api_key:
+        return api_key
+    # Fallback: read from .env when .env.deepseek-key is absent
+    env_values = parse_env_like_file(ENV_PATH)
+    return norm_text(env_values.get("DEEPSEEK_API_KEY") or env_values.get("SUMMARY_API_KEY"))
 
 
 def build_local_plain_secret() -> dict[str, Any]:
