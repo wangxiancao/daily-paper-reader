@@ -91,8 +91,14 @@ def _merge_dicts(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, An
 def get_supabase_shared_config(config: Dict[str, Any]) -> Dict[str, Any]:
     cfg = config if isinstance(config, dict) else {}
     shared = cfg.get("supabase_shared")
-    if isinstance(shared, dict):
+    if isinstance(shared, dict) and shared:
         return copy.deepcopy(shared)
+    # Fallback: inherit from legacy "supabase" block for shared url / anon_key.
+    # This allows new source_backends entries (crossref, semanticscholar, etc.)
+    # to omit url/anon_key and pick up the global Supabase connection.
+    legacy = cfg.get("supabase")
+    if isinstance(legacy, dict):
+        return {"url": _norm(legacy.get("url")), "anon_key": _norm(legacy.get("anon_key"))}
     return {}
 
 
@@ -447,6 +453,12 @@ def _normalize_backend_entry(
     shared: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     entry = _merge_dicts(shared or {}, raw if isinstance(raw, dict) else {})
+    # When per-backend entry has empty url/anon_key, inherit from shared (global Supabase block).
+    # This prevents config.yaml entries that omit url/anon_key from breaking resolution.
+    if not _norm(entry.get("url")):
+        entry["url"] = _norm((shared or {}).get("url"))
+    if not _norm(entry.get("anon_key")):
+        entry["anon_key"] = _norm((shared or {}).get("anon_key"))
     vector_rpc_exact = _norm(entry.get("vector_rpc_exact") or "")
     vector_rpc = _norm(entry.get("vector_rpc") or "")
     return {
