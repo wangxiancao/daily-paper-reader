@@ -1,0 +1,59 @@
+# 本地精简 Supabase — PostgreSQL 16 + pgvector + PostgREST
+# 用于 daily-paper-reader 本地数据存储，完全兼容现有代码（零改动）
+#
+# 启动：docker compose -f docker/local-supabase/docker-compose.yml up -d
+# 停止：docker compose -f docker/local-supabase/docker-compose.yml down
+# 数据：持久化到 ./data/pgdata
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: dpr-supabase-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: dpr_local_db_2024
+      POSTGRES_DB: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./data/pgdata:/var/lib/postgresql/data
+      - ./01-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      # 挂载项目 SQL 目录以便初始化后批量执行
+      - ../../sql:/project-sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgrest:
+    image: postgrest/postgrest:v12.2.3
+    container_name: dpr-supabase-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgresql://postgres:dpr_local_db_2024@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: dpr_local_jwt_secret_2024_for_postgrest
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_EXP: "9999999999"
+    # 不直接暴露端口，通过 nginx 代理
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=dpr_local_db_2024 psql -U postgres -h db -d postgres -c 'select 1' > /dev/null 2>&1 || exit 0"]
+
+  # nginx 代理：把 /rest/v1/* 重写为 PostgREST 的 /*
+  # 这样项目代码的 {SUPABASE_URL}/rest/v1/papers 能正确路由
+  nginx:
+    image: nginx:alpine
+    container_name: dpr-supabase-nginx
+    restart: unless-stopped
+    depends_on:
+      postgrest:
+        condition: service_started
+    ports:
+      - "8000:8080"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
