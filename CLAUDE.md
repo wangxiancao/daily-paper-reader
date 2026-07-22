@@ -285,6 +285,69 @@ Co-Authored-By: xixi <3495302215@qq.com>
 
 以上规则仅用于 Git commit message，不代表需要修改 `CITATION.cff`、`README.md` 或其它项目作者元数据。
 
+## 本地部署与 systemd 服务
+
+- 当前本机已使用 systemd 托管本地调试服务：
+
+```text
+daily-paper-reader-local.service
+```
+
+- 服务启动命令等价于：
+
+```bash
+/root/soft/gitlab_repository/daily-paper-reader/.venv/bin/python /root/soft/gitlab_repository/daily-paper-reader/src/local_debug_server.py --host 0.0.0.0 --port 8567
+```
+
+- 局域网访问地址：
+
+```text
+http://10.24.3.10:8567
+```
+
+- 常用维护命令：
+
+```bash
+systemctl status daily-paper-reader-local.service
+systemctl restart daily-paper-reader-local.service
+journalctl -u daily-paper-reader-local.service -f
+```
+
+- 前端静态文件和文档改动通常刷新浏览器即可看到；修改 Python 后端或任务逻辑后，需要执行：
+
+```bash
+systemctl restart daily-paper-reader-local.service
+```
+
+### 本地 Supabase 部署（Docker）
+
+当前本机已部署精简版本地 Supabase（PostgreSQL 16 + pgvector + PostgREST + nginx），替代云端 Supabase，**项目代码零改动**。
+
+- Docker Compose 配置：`docker/local-supabase/docker-compose.yml`
+- 容器与端口：
+
+```text
+dpr-supabase-db     PostgreSQL 16 + pgvector     端口 5432    restart: unless-stopped
+dpr-supabase-api    PostgREST v12.2.3            端口 3000    restart: unless-stopped（内部）
+dpr-supabase-nginx  nginx 路径重写               端口 8000    restart: unless-stopped
+```
+
+- 架构：`localhost:8000` → nginx（`/rest/v1/*` → `/*` 路径重写）→ PostgREST → PostgreSQL
+- 数据持久化：`docker/local-supabase/data/pgdata/`
+- JWT 密钥：`docker/local-supabase/keys.env`（`ANON_KEY` / `SERVICE_KEY` / `JWT_SECRET`）
+- 容器已设 `restart: unless-stopped`，Docker daemon 已 `enabled`，**开机自动启动**。
+
+常用命令：
+
+```bash
+docker compose -f docker/local-supabase/docker-compose.yml up -d      # 启动
+docker compose -f docker/local-supabase/docker-compose.yml down       # 停止
+docker logs dpr-supabase-db                                           # 数据库日志
+docker exec -it dpr-supabase-db psql -U postgres                      # 连数据库
+```
+
+- 切回云端 Supabase：恢复 `.env` 中 `SUPABASE_URL` 为云端地址即可，代码无需改动。
+
 ### 合并主分支规则
 
 将工作分支合并到 `main` / `origin/main` 前，必须先确认本次提交只包含可上游同步的代码、模板与测试改动，避免破坏用户通过 GitHub 网页 `Sync fork` 的既有使用习惯。

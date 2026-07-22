@@ -248,6 +248,88 @@ DPR_LOCAL_HOST=0.0.0.0 DPR_LOCAL_PORT=8567 scripts/local_debug.sh
 
 然后访问 `http://<服务器地址>:8567`。这样页面和后端同源，点击触发按钮会在服务器本机执行工作流命令，而不是调用 GitHub Actions。
 
+## 🗄️ 数据存储：云端 Supabase 或本地 Supabase
+
+本项目依赖 Supabase（PostgreSQL + pgvector + PostgREST）做论文存储与向量/全文检索。有两种部署方式：
+
+### 方式一：云端 Supabase（默认，Fork 用户推荐）
+
+1. 注册 [Supabase](https://supabase.com/)（免费额度足够个人使用）
+2. 在 `Dashboard → SQL Editor` 中依次执行 `sql/` 目录下的建表 SQL
+3. 在 `.env` 中填写 `SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_KEY`
+
+### 方式二：本地 Supabase（内网 / 离线 / 本地部署）
+
+项目内置了一套精简的本地 Supabase 方案（PostgreSQL 16 + pgvector + PostgREST + nginx），无需注册云端服务，**项目代码零改动**。
+
+**前置要求：** Docker + Docker Compose
+
+**一键启动：**
+
+```bash
+docker compose -f docker/local-supabase/docker-compose.yml up -d
+```
+
+**执行建表 SQL（首次部署）：**
+
+```bash
+for f in sql/create_*.sql sql/match_*.sql; do
+  docker exec -i dpr-supabase-db psql -U postgres -d postgres -f "/project-sql/$(basename $f)"
+done
+
+# 创建 arxiv RPC 别名（papers 表兼容）
+docker exec dpr-supabase-db psql -U postgres -d postgres -c \
+  "CREATE OR REPLACE FUNCTION match_arxiv_papers_bm25(query_text text, match_count int, filter_published_start timestamptz default null, filter_published_end timestamptz default null) RETURNS TABLE(id text, title text, abstract text, authors jsonb, primary_category text, categories jsonb, published timestamptz, link text, pdf_url text, source text, similarity float8, score float8) LANGUAGE sql STABLE AS \$\$ SELECT * FROM match_papers_bm25(query_text, match_count, filter_published_start, filter_published_end) \$\$;"
+
+docker exec dpr-supabase-db psql -U postgres -d postgres -c \
+  "CREATE OR REPLACE FUNCTION match_arxiv_papers_exact(query_embedding vector, match_count int, filter_published_start timestamptz default null, filter_published_end timestamptz default null) RETURNS TABLE(id text, title text, abstract text, authors jsonb, primary_category text, categories jsonb, published timestamptz, link text, pdf_url text, source text, similarity float8) LANGUAGE sql STABLE AS \$\$ SELECT * FROM match_papers_exact(query_embedding, match_count, filter_published_start, filter_published_end) \$\$;"
+
+docker exec dpr-supabase-db psql -U postgres -d postgres -c \
+  "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO anon;"
+```
+
+**配置 `.env` 指向本地：**
+
+```bash
+# 从生成的密钥文件读取
+source docker/local-supabase/keys.env
+
+# 更新 .env
+sed -i "s|^SUPABASE_URL=.*|SUPABASE_URL=http://localhost:8000|" .env
+sed -i "s|^SUPABASE_ANON_KEY=.*|SUPABASE_ANON_KEY=$ANON_KEY|" .env
+sed -i "s|^SUPABASE_SERVICE_KEY=.*|SUPABASE_SERVICE_KEY=$SERVICE_KEY|" .env
+```
+
+**启动后架构：**
+
+```text
+浏览器 → localhost:8567  (docsify 前端 + 本地调试服务)
+            ↓
+本地 Supabase → localhost:8000  (nginx → PostgREST → PostgreSQL 16 + pgvector)
+                ├── dpr-supabase-db      PostgreSQL 16 + pgvector   端口 5432
+                ├── dpr-supabase-api     PostgREST v12              端口 3000（内部）
+                └── dpr-supabase-nginx   nginx 路径重写             端口 8000
+```
+
+数据持久化到 `docker/local-supabase/data/pgdata/`，容器设置 `restart: unless-stopped`（开机自启）。
+
+**常用命令：**
+
+```bash
+# 启动 / 停止
+docker compose -f docker/local-supabase/docker-compose.yml up -d
+docker compose -f docker/local-supabase/docker-compose.yml down
+
+# 查看日志
+docker logs dpr-supabase-db
+docker logs dpr-supabase-api
+
+# 直接连数据库
+docker exec -it dpr-supabase-db psql -U postgres
+
+# 切回云端 Supabase：恢复 .env 中的 SUPABASE_URL 为云端地址即可
+```
+
 ## 🙏 致谢
 
 Daily Paper Reader 的论文发现、重排与阅读增强链路受益于以下开源项目、模型与服务：
