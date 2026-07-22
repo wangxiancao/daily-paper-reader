@@ -13,11 +13,15 @@ try:
 except ModuleNotFoundError:
     torch = None
 
-# Add src/maintain/ to sys.path temporarily so imports from common and siblings
-# resolve.  Removed after the module-level imports to avoid cross-test pollution.
+# Add src/maintain/ and src/ to sys.path temporarily so imports from common,
+# siblings, and source_config resolve.  Removed after the module-level imports
+# to avoid cross-test pollution.
 _SCRIPT_DIR = os.path.dirname(__file__)
+_SRC_DIR = os.path.dirname(_SCRIPT_DIR)  # src/
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 
 from common import ROOT_DIR, TODAY_STR, count_raw_rows, ensure_parent_dir, log, run_step
 from cross_source_dedup import fetch_existing_keys, filter_duplicates
@@ -25,6 +29,10 @@ from unpaywall_enrich import enrich_rows
 
 try:
     sys.path.remove(_SCRIPT_DIR)
+except ValueError:
+    pass
+try:
+    sys.path.remove(_SRC_DIR)
 except ValueError:
     pass
 

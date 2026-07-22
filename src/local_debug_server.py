@@ -90,6 +90,24 @@ def build_local_plain_secret() -> dict[str, Any]:
     rerank_provider = norm_text(env_values.get("RERANK_PROVIDER") or "public_zwwen")
     rerank_model = norm_text(env_values.get("RERANK_MODEL") or "Qwen/Qwen3-Reranker-0.6B")
     rerank_base = norm_text(env_values.get("RERANK_API_BASE_URL") or "https://zwwen.online/rerank")
+    openai_key = norm_text(env_values.get("OPENAI_API_KEY") or "")
+    openai_base = norm_text(env_values.get("OPENAI_BASE_URL") or "https://api.openai.com/v1")
+    chat_llms: list[dict[str, Any]] = [
+        {
+            "name": "DeepSeek",
+            "apiKey": api_key,
+            "baseUrl": base_url,
+            "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+        }
+    ]
+    if openai_key:
+        chat_llms.append({
+            "name": "OpenAI (ChatGPT)",
+            "apiKey": openai_key,
+            "baseUrl": openai_base,
+            "models": ["gpt-4o", "gpt-4o-mini", "gpt-4.1"],
+        })
+
     now = utc_now()
     return {
         "createdAt": now,
@@ -109,13 +127,7 @@ def build_local_plain_secret() -> dict[str, Any]:
             "baseUrl": rerank_base,
             "model": rerank_model,
         },
-        "chatLLMs": [
-            {
-                "apiKey": api_key,
-                "baseUrl": base_url,
-                "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
-            }
-        ],
+        "chatLLMs": chat_llms,
     }
 
 
