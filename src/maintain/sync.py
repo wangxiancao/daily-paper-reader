@@ -124,12 +124,15 @@ def resolve_supabase_url(args_url: str, backend_key: str = "arxiv") -> str:
 
 def resolve_papers_table(args_table: str, backend_key: str = "arxiv") -> str:
     direct = _norm(args_table)
-    if direct:
-        return direct
     cfg = load_config()
     backend = get_source_backend(cfg, backend_key)
-    if backend:
-        return _norm((backend or {}).get("papers_table") or "")
+    # per-source config（source_backends.<key>.papers_table）是权威来源，
+    # 优先于全局 env 默认（SUPABASE_PAPERS_TABLE），避免非 arxiv 源错入 papers 表。
+    backend_table = _norm((backend or {}).get("papers_table") or "")
+    if backend_table:
+        return backend_table
+    if direct:
+        return direct
     sb = (cfg.get("supabase") or {}) if isinstance(cfg, dict) else {}
     return _norm((sb or {}).get("papers_table") or "")
 

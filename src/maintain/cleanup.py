@@ -74,9 +74,12 @@ def resolve_supabase_config(
 ) -> Dict[str, str]:
     cfg = load_config()
     backend = get_source_backend(cfg, backend_key)
+    # per-source config 的 papers_table 优先于全局 env 默认（SUPABASE_PAPERS_TABLE），
+    # 避免非 arxiv 源的 cleanup 误删 papers 表数据。
+    backend_table = _norm(backend.get("papers_table"))
     return {
         "url": _norm(url) or _norm(backend.get("url")),
-        "papers_table": _norm(papers_table) or _norm(backend.get("papers_table")) or "arxiv_papers",
+        "papers_table": backend_table or _norm(papers_table) or "arxiv_papers",
         "schema": _norm(schema) or _norm(backend.get("schema")) or "public",
     }
 

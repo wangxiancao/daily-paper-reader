@@ -319,6 +319,39 @@ journalctl -u daily-paper-reader-local.service -f
 systemctl restart daily-paper-reader-local.service
 ```
 
+### systemd 定时任务全景（数据抓取 + 日报生成）
+
+本机除常驻的 `daily-paper-reader-local.service`（前端/后端调试服务）外，还部署了 4 个 oneshot service + timer，实现「数据抓取 → 日报生成」每日自动闭环：
+
+| systemd timer | 触发时间 (CST) | service 作用 |
+|---|---|---|
+| `dpr-maintain-arxiv.timer` | 00:30 / 08:30 / 16:30 | 抓 arxiv 入库（`--fetch-days 9 --retention-days 180`）|
+| `dpr-maintain-chemrxiv.timer` | 01:30 | 抓 chemrxiv 入库（CrossRef DOI 前缀路线）|
+| `dpr-maintain-crossref.timer` | 01:45 / 09:45 / 17:45 | 抓 crossref 入库（期刊 ISSN 路线）|
+| `dpr-daily.timer` | 02:30 | 生成日报（`main.py`：召回 → rerank → LLM 精炼 → `docs/<日期>/`）|
+
+时序设计：凌晨三源 maintain（00:30→01:45）依次抓完最新数据 → 02:30 生成日报。所有 service 都设 `Environment=PYTHONPATH=src`（依赖 `src/sitecustomize.py` 自动加载 `.env`）、`--retention-days 180`（防回填数据被 cleanup 删除）。timer 都设 `Persistent=true`（错过后开机补跑）。
+
+常用命令：
+
+```bash
+systemctl list-timers dpr-*                          # 所有定时任务 + 下次触发
+systemctl start dpr-maintain-arxiv.service           # 手动立即抓一次
+systemctl start dpr-daily.service                    # 手动立即生成日报
+journalctl -u dpr-daily.service -f                   # 日报生成实时日志
+```
+
+> S2（Semantic Scholar）的 timer 已禁用（bulk API 被 Cloudflare 限速/不稳定），`semanticscholar` 已从订阅 `paper_sources` 移除。
+
+### 多源数据配置（收窄召回，避免噪声）
+
+召回质量高度依赖「抓什么数据」。以下配置按订阅方向收窄，避免全库噪声污染召回池：
+
+- **arXiv 类目**（`config.yaml` 的 `arxiv_paper_setting.categories`）：`fetch_arxiv.py` 的 `resolve_categories()` 优先读此配置，留空则回退到硬编码全类目（cs/math/physics 等 13 大类，噪声大）。建议设订阅相关子类目，如化学物理：`physics.chem-ph` / `physics.comp-ph` / `cond-mat.mtrl-sci` / `quant-ph` / `cs.LG`。
+- **Crossref 期刊 ISSN**（`.env` 的 `CROSSREF_JOURNAL_ISSNS`，逗号分隔）：`fetch_crossref.py` 设置后走 `fetch_window_records_by_issn()` 精准抓指定期刊；留空则回退 broad 全库 query（硬编码 CS/AI/ML 词，噪声极大）。ISSN 查询：https://portal.issn.org
+- **ChemRxiv**（无需配置）：`fetch_chemrxiv.py` 因 dashboard 镜像过期（数据停留 2019-2021）+ Open Engage API 被 Cloudflare 403，已改走 CrossRef DOI 前缀 `10.26434` 实时抓取（`fetch_chemrxiv_dataset()` + `_crossref_to_chemrxiv_raw()` 字段转换）。
+- **days_window**（`config.yaml` 的 `arxiv_paper_setting.days_window`）：日常召回窗口天数，决定 `main.py` 召回的时间范围。
+
 ### 本地 Supabase 部署（Docker）
 
 当前本机已部署精简版本地 Supabase（PostgreSQL 16 + pgvector + PostgREST + nginx），替代云端 Supabase，**项目代码零改动**。

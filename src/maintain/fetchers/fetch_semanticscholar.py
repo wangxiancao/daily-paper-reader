@@ -280,7 +280,8 @@ def fetch_window_records(
 
     Uses the ``year=<start>-<end>`` query (year-level granularity).
     Paginates via the ``token`` field from the response.
-    Client-side rate-limited to 1 req / 3s (unauth tier).
+    Client-side rate-limited to 1 req / 2s (S2 官方限速 1 req/sec，保守取 2s)，
+    每页 limit<100 以匹配 S2 unauth tier 配额。
     """
     start_year = start_dt.year
     end_year = end_dt.year
@@ -295,7 +296,8 @@ def fetch_window_records(
         headers["x-api-key"] = api_key
 
     fields = "title,abstract,authors,year,externalIds,publicationDate,openAccessPdf,venue,fieldsOfStudy,url"
-    params = f"fields={fields}&limit=1000&year={year_param}"
+    # S2 官方限速 1 req/sec；每页 <100 篇以遵守 unauth tier 配额并降低 429 概率
+    params = f"fields={fields}&limit=99&year={year_param}"
 
     out: List[Dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -325,8 +327,8 @@ def fetch_window_records(
         if not token:
             break
 
-        # Unauth rate tier: ~100 req / 5 min shared pool; 1 req / 3s min
-        time.sleep(3)
+        # S2 官方限速 1 req/sec；保守取 2s/req，匹配 limit<100 的分页节奏
+        time.sleep(2)
 
     return out
 

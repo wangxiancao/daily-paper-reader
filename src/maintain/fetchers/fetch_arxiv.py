@@ -33,6 +33,23 @@ CATEGORIES_TO_FETCH = [
     "cs", "math", "stat", "q-bio", "q-fin", "eess", "econ",
     "physics", "cond-mat", "hep-ph", "hep-th", "gr-qc", "astro-ph",
 ]
+
+
+def resolve_categories() -> list:
+    """从 config.yaml 的 arxiv_paper_setting.categories 读取，覆盖默认类目列表。
+
+    支持子类目（如 physics.chem-ph），留空或读取失败则回退到 CATEGORIES_TO_FETCH。
+    """
+    try:
+        config = load_config()
+        cats = (config.get("arxiv_paper_setting") or {}).get("categories")
+        if cats and isinstance(cats, list):
+            resolved = [str(c).strip() for c in cats if str(c).strip()]
+            if resolved:
+                return resolved
+    except Exception:
+        pass
+    return CATEGORIES_TO_FETCH
 RANGE_TOKEN_RE = re.compile(r"^\d{8}-\d{8}$")
 
 
@@ -521,7 +538,7 @@ def fetch_all_domains_metadata_robust(
     )
 
     # 2. 遍历分类进行抓取
-    for category in CATEGORIES_TO_FETCH:
+    for category in resolve_categories():
         cat_max = fetch_category_in_windows(
             client=client,
             category=category,

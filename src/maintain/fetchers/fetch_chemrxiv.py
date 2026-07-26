@@ -256,25 +256,131 @@ def normalize_chemrxiv_record(raw: Dict[str, Any]) -> Dict[str, Any] | None:
     }
 
 
-def fetch_chemrxiv_dataset(*, timeout: int = 120, retries: int = 3) -> Dict[str, Dict[str, Any]]:
-    last_error: Exception | None = None
-    for attempt in range(1, max(int(retries or 1), 1) + 1):
+# ChemRxiv 论文 DOI 前缀（Cambridge Open Engage 平台的 ChemRxiv 论文 DOI 都以此开头）。
+# chemrxiv-dashboard 数据镜像已停止更新（数据停留在 2019-2021），Open Engage API 被 Cloudflare
+# 严格保护（服务器直连 403）。改用 CrossRef 按 DOI 前缀 10.26434 查询——无 Cloudflare、实时数据。
+CHEMRXIV_DOI_PREFIX = "10.26434"
+CROSSREF_API_BASE = "https://api.crossref.org/works"
+
+
+def _crossref_to_chemrxiv_raw(item: Dict[str, Any]) -> Dict[str, Any] | None:
+    """把 CrossRef item 转成 normalize_chemrxiv_record 期望的 chemrxiv 格式 dict。"""
+    doi = _norm(item.get("DOI"))
+    if not doi:
+        return None
+    # item_id：从 DOI 提取 chemrxiv 内部 id（如 10.26434/chemrxiv.15002696/v1 → 15002696）
+    m = re.search(r"chemrxiv\.([A-Za-z0-9]+)", doi, flags=re.IGNORECASE)
+    item_id = m.group(1) if m else doi
+    title_list = item.get("title") or []
+    title = _norm(title_list[0]) if title_list else ""
+    if not title:
+        return None
+    # publishedDate：CrossRef date-parts [Y,M,D,...] → ISO 字符串
+    pub = item.get("published") or item.get("published-online") or item.get("published-print") or {}
+    parts = (pub.get("date-parts") or [[None]])[0]
+    published_date = None
+    if parts and parts[0]:
         try:
-            resp = requests.get(CHEMRXIV_DASHBOARD_DATA_URL, timeout=max(int(timeout or 1), 1))
-            resp.raise_for_status()
-            payload = json.loads(bz2.decompress(resp.content))
-            if not isinstance(payload, dict):
-                raise RuntimeError("ChemRxiv dashboard payload 不是 dict")
-            return payload
-        except Exception as exc:
-            last_error = exc
-            if attempt >= max(int(retries or 1), 1):
+            y = int(parts[0])
+            mo = int(parts[1]) if len(parts) > 1 and parts[1] else 1
+            d = int(parts[2]) if len(parts) > 2 and parts[2] else 1
+            published_date = f"{y:04d}-{mo:02d}-{d:02d}T00:00:00.000Z"
+        except Exception:
+            published_date = None
+    # authors：CrossRef {given,family} → chemrxiv {firstName,lastName}
+    authors = []
+    for a in (item.get("author") or []):
+        if isinstance(a, dict):
+            authors.append({"firstName": _norm(a.get("given")), "lastName": _norm(a.get("family"))})
+    # version：从 DOI 的 /vN 提取
+    vm = re.search(r"/v(\d+)$", doi, flags=re.IGNORECASE)
+    version = vm.group(1) if vm else None
+    subjects = item.get("subject") or []
+    return {
+        "id": item_id,
+        "doi": doi,
+        "title": title,
+        "abstract": _norm(item.get("abstract")) or "",
+        "authors": authors,
+        "publishedDate": published_date,
+        "approvedDate": published_date,
+        "subject": _norm(subjects[0]) if subjects else None,
+        "categories": subjects,  # list of str，parse_categories 能处理
+        "version": version,
+    }
+
+
+def fetch_chemrxiv_dataset(
+    *,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    timeout: int = 60,
+    retries: int = 4,
+) -> Dict[str, Dict[str, Any]]:
+    """从 CrossRef 按 ChemRxiv DOI 前缀 10.26434 抓取。
+
+    返回 {item_id: chemrxiv格式dict}，与原镜像格式兼容，供 normalize_chemrxiv_record 处理。
+    支持 start_date/end_date 时间窗口过滤（按 published 日期）。
+    """
+    mailto = _norm(os.environ.get("CROSSREF_MAILTO"))
+    filter_parts = [f"prefix:{CHEMRXIV_DOI_PREFIX}"]
+    if start_date:
+        filter_parts.append(f"from-pub-date:{start_date.date().isoformat()}")
+    if end_date:
+        filter_parts.append(f"until-pub-date:{end_date.date().isoformat()}")
+    base_params: Dict[str, str] = {
+        "filter": ",".join(filter_parts),
+        "select": "DOI,title,abstract,author,published,published-online,published-print,type,subject,link",
+        "rows": "200",
+    }
+    if mailto:
+        base_params["mailto"] = mailto
+
+    dataset: Dict[str, Dict[str, Any]] = {}
+    cursor = "*"
+    page = 0
+    while cursor:
+        params = dict(base_params)
+        params["cursor"] = cursor
+        resp = None
+        for attempt in range(1, max(int(retries), 1) + 1):
+            try:
+                resp = requests.get(CROSSREF_API_BASE, params=params, timeout=max(int(timeout), 1))
+                if resp.status_code in (429, 502, 503, 504):
+                    wait = float(attempt)
+                    log(f"[ChemRxiv] CrossRef HTTP {resp.status_code} (attempt {attempt}/{retries}), retry in {wait:.1f}s")
+                    time.sleep(wait)
+                    resp = None
+                    continue
+                resp.raise_for_status()
                 break
-            log(f"[ChemRxiv] dataset retry {attempt}/{retries} error={exc}")
-            time.sleep(float(attempt))
-    if last_error is not None:
-        raise last_error
-    raise RuntimeError("ChemRxiv dataset 下载失败")
+            except Exception as exc:
+                resp = None
+                if attempt >= max(int(retries), 1):
+                    log(f"[ChemRxiv] CrossRef 请求失败（已重试 {attempt} 次）：{exc}")
+                    break
+                time.sleep(float(attempt))
+        if resp is None:
+            break
+        data = resp.json() if resp.text else {}
+        message = data.get("message") or {}
+        items = message.get("items") or []
+        if not items:
+            break
+        for raw in items:
+            converted = _crossref_to_chemrxiv_raw(raw)
+            if not converted:
+                continue
+            cid = _norm(converted.get("id"))
+            if cid and cid not in dataset:
+                dataset[cid] = converted
+        page += 1
+        if page % 5 == 0:
+            log(f"[ChemRxiv] CrossRef 分页 {page}，累计 {len(dataset)} 篇")
+        cursor = _norm(message.get("next-cursor"))
+        time.sleep(1.0)  # polite pool throttle
+    log(f"[ChemRxiv] CrossRef 抓取完成：{len(dataset)} 篇（prefix={CHEMRXIV_DOI_PREFIX}）")
+    return dataset
 
 
 def fetch_chemrxiv_metadata(
@@ -316,7 +422,7 @@ def fetch_chemrxiv_metadata(
         f"{start_date.strftime('%Y%m%d%H%M')} TO {end_date.strftime('%Y%m%d%H%M')} "
         f"({source_desc})"
     )
-    dataset = fetch_chemrxiv_dataset()
+    dataset = fetch_chemrxiv_dataset(start_date=start_date, end_date=end_date)
 
     unique_papers: Dict[str, Dict[str, Any]] = {}
     max_published_new: datetime | None = None

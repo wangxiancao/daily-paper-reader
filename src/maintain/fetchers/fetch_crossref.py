@@ -431,6 +431,92 @@ def normalize_crossref_record(raw: Dict[str, Any]) -> Dict[str, Any] | None:
 def fetch_window_records(
     start_dt: datetime, end_dt: datetime, *, timeout: int = 60
 ) -> List[Dict[str, Any]]:
+    """Fetch records for a date window from Crossref.
+
+    If CROSSREF_JOURNAL_ISSNS env var is set, fetches only from the
+    specified journals (per-ISSN requests merged + deduped).
+    Otherwise, falls back to broad CS keyword query (original behavior).
+    """
+    issns_raw = str(os.environ.get("CROSSREF_JOURNAL_ISSNS") or "").strip()
+    if issns_raw:
+        issns = [s.strip() for s in issns_raw.split(",") if s.strip()]
+        if issns:
+            return fetch_window_records_by_issn(start_dt, end_dt, issns, timeout=timeout)
+    return fetch_window_records_broad(start_dt, end_dt, timeout=timeout)
+
+
+def fetch_window_records_by_issn(
+    start_dt: datetime, end_dt: datetime, issns: List[str], *, timeout: int = 60
+) -> List[Dict[str, Any]]:
+    """Fetch records from specific journals by ISSN.
+
+    Makes one request per ISSN to /journals/{ISSN}/works, paginates
+    via cursor, and merges + dedupes results across journals.
+    """
+    mailto = str(os.environ.get("CROSSREF_MAILTO") or "").strip()
+    if not mailto:
+        raise RuntimeError(
+            "CROSSREF_MAILTO environment variable is required "
+            "(set to your email for Crossref polite pool access)"
+        )
+
+    start_text = start_dt.date().isoformat()
+    end_text = (end_dt - timedelta(seconds=1)).date().isoformat()
+
+    out: List[Dict[str, Any]] = []
+    seen_ids: set = set()
+
+    journal_base = "https://api.crossref.org/journals"
+
+    for idx, issn in enumerate(issns, start=1):
+        log(f"[Crossref] 期刊 {idx}/{len(issns)}: ISSN {issn}")
+        cursor = "*"
+
+        while cursor:
+            url = f"{journal_base}/{issn}/works"
+            params: Dict[str, str] = {
+                "filter": (
+                    f"from-pub-date:{start_text},"
+                    f"until-pub-date:{end_text}"
+                ),
+                "select": "DOI,title,abstract,author,published,type,subject,link,container-title",
+                "rows": "200",
+                "cursor": cursor,
+                "mailto": mailto,
+            }
+
+            resp = _retry_request(url, params=params, timeout=timeout)
+            data = resp.json() if resp.text else {}
+            message = data.get("message") or {}
+
+            items = message.get("items") or []
+            if not isinstance(items, list) or not items:
+                break
+
+            for raw in items:
+                normalized = normalize_crossref_record(raw)
+                if not normalized:
+                    continue
+                pid = _norm(normalized.get("id"))
+                if not pid or pid in seen_ids:
+                    continue
+                seen_ids.add(pid)
+                out.append(normalized)
+
+            cursor = str(message.get("next-cursor") or "").strip()
+            time.sleep(0.15)
+
+        # Polite rate-limit between journals
+        if idx < len(issns):
+            time.sleep(1)
+
+    log(f"[Crossref] 期刊抓取完成：{len(issns)} 个 ISSN，去重后 {len(out)} 篇")
+    return out
+
+
+def fetch_window_records_broad(
+    start_dt: datetime, end_dt: datetime, *, timeout: int = 60
+) -> List[Dict[str, Any]]:
     """Fetch records for a date window from Crossref using cursor pagination.
 
     Uses ``cursor=*`` for the first page and ``cursor=<next-cursor>`` for

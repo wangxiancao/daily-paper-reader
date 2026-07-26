@@ -35,6 +35,8 @@
 
 ## 📰 News
 
+- **2026-07-26** 🏠 **本地优先部署 + 多源召回 + systemd 定时闭环**：本地 Supabase 升为第一优先级部署方式；arXiv 抓取类目配置化（`arxiv_paper_setting.categories`）支持收窄到订阅相关子类目，消除全库噪声；Crossref 支持期刊 ISSN 精准抓取（`CROSSREF_JOURNAL_ISSNS`），告别 broad CS/AI/ML 全库扫；ChemRxiv 因 dashboard 镜像过期 + Open Engage API 被 Cloudflare 拦截，改走 CrossRef DOI 前缀 `10.26434` 实时抓取；修复非 arXiv 源数据错入 `papers` 表的表名解析 bug（`sync.py`/`cleanup.py` 改为 per-source config 优先于全局 env）；新增 systemd 定时任务（`maintain` 抓取 + `daily` 日报生成）实现每日自动闭环；本地 nginx 提升 `client_max_body_size` 修复批量 upsert 的 HTTP 413。
+
 - **2026-07-07** 🎛️ 微调会议与侧边栏显示（`f202c703` / `a12d6d2b`）：ACL 2026 与 ICML 2026 年份按钮右上角增加星标提示，并将新版 sidebar 默认宽度从 373px 收窄到 298px，旧默认宽度会自动迁移到新宽度。
 - **2026-07-07** 🏛️ 接入 ICML 2026 会议论文（`69a55296`）：从 OpenReview 同步 accepted 与公开 reject 共 6,555 篇论文，其中官方录取 6,341 篇，并补齐 PDF 链接、向量索引、统一会议检索与前端年份统计。
 - **2026-07-07** 🏛️ 接入 ACL 2026 会议论文（`89351061`）：从 ACL Anthology 同步 Long / Short / Findings 共 4,459 篇公开论文，补齐 PDF 直链、向量索引与会议年份统计，并开放前端 ACL 2026 年份按钮。
@@ -116,7 +118,7 @@
 - **🎯 Personalized Feed**：基于关键词、研究方向与兴趣生成个性化推荐流。
 - **📖 Read in Context**：支持摘要、原文、速览、长总结在同一页面串联阅读。
 - **💬 Ask While Reading**：支持 AI 论文问答，边读边问，沉淀私人讨论记录。
-- **🚀 Zero-Server Deployment**：依托 GitHub Actions 自动更新、GitHub Pages 部署，无需额外服务器。
+- **🏠 Local-First**：支持本地完整部署（本地 Supabase + systemd 定时闭环），数据抓取、召回、日报生成全自动；也可 Fork 后用 GitHub Actions + Pages 零服务器运行（次优先）。
 - **🛠️ Fork-and-Run**：Fork 后完成少量配置，即可上线自己的论文主页。
 
 ## 🧭 适用场景
@@ -131,7 +133,36 @@
 
 ![Daily Paper Reader 双链路工作流图](others/structure.png)
 
-## 🚀 5 分钟快速启动
+## 🏠 本地完整部署（推荐：systemd 定时闭环）
+
+> [!IMPORTANT]
+> 本项目支持**本地优先部署**：数据抓取、召回、日报生成全部在本机通过 systemd 定时任务自动运行，无需 GitHub Actions。适合数据自主、内网或长期稳定运行。远端 GitHub Pages 部署为次优先方案（见下文）。
+
+### 每日自动闭环
+
+```text
+00:30  arxiv 抓取 ──┐
+01:30  chemrxiv 抓取 ├──→ 02:30  日报生成（main.py：召回 → rerank → LLM 精炼 → docs/<日期>/）
+01:45  crossref 抓取 ─┘         ↑ 三源最新数据
+08:30/09:45/16:30/17:45 ... 白天增量抓取
+```
+
+### 部署步骤
+
+1. **启动本地 Supabase**：见下文「数据存储 → 方式一」（Docker 一键起）
+2. **配置 `.env`**：`DEEPSEEK_API_KEY`、`SUPABASE_*`（用 `docker/local-supabase/keys.env`）、`CROSSREF_MAILTO`
+3. **配置多源数据**（`config.yaml` + `.env`，按订阅方向收窄，避免召回噪声）：
+   - **arXiv 类目收窄**：`arxiv_paper_setting.categories`（设订阅相关子类目，如 `physics.chem-ph` / `cond-mat.mtrl-sci`；留空则抓全库）
+   - **Crossref 期刊 ISSN**：`.env` 的 `CROSSREF_JOURNAL_ISSNS`（逗号分隔，精准抓核心期刊；留空则 broad 全库扫）
+   - **ChemRxiv**：已内置 CrossRef DOI 前缀 `10.26434` 路线（无需配置，自动绕过 Cloudflare）
+4. **安装 systemd 定时任务**（详见 [AGENTS.md](AGENTS.md) 的「本地部署与 systemd 服务」段）：
+   - `dpr-maintain-{arxiv,crossref,chemrxiv}.{service,timer}`：定时抓取三源入库（`--retention-days 180`）
+   - `dpr-daily.{service,timer}`：每日 02:30 CST 触发 `main.py` 生成日报
+5. **访问**：`http://<本机IP>:8567` 查看每日推荐日报
+
+> 本地模式默认不自动 git push，日报生成在 `docs/<日期>/`。如需公网访问可额外配 GitHub Pages 或反向代理。
+
+## 🚀 5 分钟快速启动（远端部署：GitHub Pages）
 
 > [!TIP]
 > 先准备一个大模型 API Key 和一个 GitHub PAT，然后依次完成 Fork、开启 Actions、开启 Pages，即可跑通完整流程。
@@ -248,17 +279,14 @@ DPR_LOCAL_HOST=0.0.0.0 DPR_LOCAL_PORT=8567 scripts/local_debug.sh
 
 然后访问 `http://<服务器地址>:8567`。这样页面和后端同源，点击触发按钮会在服务器本机执行工作流命令，而不是调用 GitHub Actions。
 
-## 🗄️ 数据存储：云端 Supabase 或本地 Supabase
+## 🗄️ 数据存储：本地 Supabase 或云端 Supabase
 
 本项目依赖 Supabase（PostgreSQL + pgvector + PostgREST）做论文存储与向量/全文检索。有两种部署方式：
 
-### 方式一：云端 Supabase（默认，Fork 用户推荐）
+> [!TIP]
+> **本地部署推荐使用本地 Supabase**（方式一）：数据完全在本地、无需注册云端服务、内网友好。fork 用户或需要公网访问的可选云端（方式二）。
 
-1. 注册 [Supabase](https://supabase.com/)（免费额度足够个人使用）
-2. 在 `Dashboard → SQL Editor` 中依次执行 `sql/` 目录下的建表 SQL
-3. 在 `.env` 中填写 `SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_KEY`
-
-### 方式二：本地 Supabase（内网 / 离线 / 本地部署）
+### 方式一：本地 Supabase（本地部署推荐，内网 / 离线 / 数据自主）
 
 项目内置了一套精简的本地 Supabase 方案（PostgreSQL 16 + pgvector + PostgREST + nginx），无需注册云端服务，**项目代码零改动**。
 
@@ -330,6 +358,12 @@ docker exec -it dpr-supabase-db psql -U postgres
 # 切回云端 Supabase：恢复 .env 中的 SUPABASE_URL 为云端地址即可
 ```
 
+### 方式二：云端 Supabase（fork 用户 / 公网访问）
+
+1. 注册 [Supabase](https://supabase.com/)（免费额度足够个人使用）
+2. 在 `Dashboard → SQL Editor` 中依次执行 `sql/` 目录下的建表 SQL
+3. 在 `.env` 中填写 `SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_KEY`
+
 ## 🙏 致谢
 
 Daily Paper Reader 的论文发现、重排与阅读增强链路受益于以下开源项目、模型与服务：
@@ -345,7 +379,7 @@ Daily Paper Reader 的论文发现、重排与阅读增强链路受益于以下�
 
 ### 💻 需要服务器吗？
 
-不需要。项目基于 **GitHub Actions + GitHub Pages** 运行和部署。
+两种方式：**本地部署**（推荐）在本机用 Docker 跑 Supabase + systemd 定时任务，数据抓取/召回/日报全自动，无需服务器；**远端部署**基于 GitHub Actions + Pages，零服务器运行。
 
 ### 🎛️ 可以做哪些个性化配置？
 
