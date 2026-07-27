@@ -35,7 +35,7 @@
 
 ## 📰 News
 
-- **2026-07-26** 🏠 **本地优先部署 + 多源召回 + systemd 定时闭环**：本地 Supabase 升为第一优先级部署方式；arXiv 抓取类目配置化（`arxiv_paper_setting.categories`）支持收窄到订阅相关子类目，消除全库噪声；Crossref 支持期刊 ISSN 精准抓取（`CROSSREF_JOURNAL_ISSNS`），告别 broad CS/AI/ML 全库扫；ChemRxiv 因 dashboard 镜像过期 + Open Engage API 被 Cloudflare 拦截，改走 CrossRef DOI 前缀 `10.26434` 实时抓取；修复非 arXiv 源数据错入 `papers` 表的表名解析 bug（`sync.py`/`cleanup.py` 改为 per-source config 优先于全局 env）；新增 systemd 定时任务（`maintain` 抓取 + `daily` 日报生成）实现每日自动闭环；本地 nginx 提升 `client_max_body_size` 修复批量 upsert 的 HTTP 413。
+- **2026-07-27** 📄 **论文页支持「下载PDF + 拖入提取正文」**：crossref/chemrxiv 等无正文的论文，点「下载PDF」时展开拖拽区，用户把下载的 PDF 拖入，浏览器内 pdf.js 解析正文存入 `.txt`，AI 问答自动用全文上下文。设计绕过 publisher Cloudflare（后端/JINA 下载都被拦，只有用户浏览器能拿 PDF）；后端新增 `/api/local/paper/save-text` 只存文本不下载；复用现有 `app/vendor/pdfjs/`（PDF 预览功能已有）。
 
 - **2026-07-07** 🎛️ 微调会议与侧边栏显示（`f202c703` / `a12d6d2b`）：ACL 2026 与 ICML 2026 年份按钮右上角增加星标提示，并将新版 sidebar 默认宽度从 373px 收窄到 298px，旧默认宽度会自动迁移到新宽度。
 - **2026-07-07** 🏛️ 接入 ICML 2026 会议论文（`69a55296`）：从 OpenReview 同步 accepted 与公开 reject 共 6,555 篇论文，其中官方录取 6,341 篇，并补齐 PDF 链接、向量索引、统一会议检索与前端年份统计。
@@ -142,7 +142,7 @@
 
 ```text
 00:30  arxiv 抓取 ──┐
-01:30  chemrxiv 抓取 ├──→ 02:30  日报生成（main.py：召回 → rerank → LLM 精炼 → docs/<日期>/）
+01:30  chemrxiv 抓取 ├──→ 08:30  日报生成（main.py：召回 → rerank → LLM 精炼 → docs/<日期>/）
 01:45  crossref 抓取 ─┘         ↑ 三源最新数据
 08:30/09:45/16:30/17:45 ... 白天增量抓取
 ```
@@ -157,7 +157,7 @@
    - **ChemRxiv**：已内置 CrossRef DOI 前缀 `10.26434` 路线（无需配置，自动绕过 Cloudflare）
 4. **安装 systemd 定时任务**（详见 [AGENTS.md](AGENTS.md) 的「本地部署与 systemd 服务」段）：
    - `dpr-maintain-{arxiv,crossref,chemrxiv}.{service,timer}`：定时抓取三源入库（`--retention-days 180`）
-   - `dpr-daily.{service,timer}`：每日 02:30 CST 触发 `main.py` 生成日报
+   - `dpr-daily.{service,timer}`：每日 08:30 CST 触发 `main.py` 生成日报（选 08:30 = UTC 00:30，让 token 对齐当天 CST，避免凌晨跑导致 UTC 落后一天）
 5. **访问**：`http://<本机IP>:8567` 查看每日推荐日报
 
 > 本地模式默认不自动 git push，日报生成在 `docs/<日期>/`。如需公网访问可额外配 GitHub Pages 或反向代理。

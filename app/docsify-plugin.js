@@ -2968,6 +2968,270 @@ window.$docsify = {
         });
       };
 
+      // === PDF 正文按需提取（拖入 PDF → pdf.js 解析 → 存 .txt） ===
+      // 复用已在 PDF 预览里加载的 pdf.js（app/vendor/pdfjs/3.11.174），
+      // 不再额外引入 CDN 依赖。失败/扫描件/非 PDF 等情况给出对应提示。
+      const PAPER_EXTRACT_ZONE_HTML = [
+        '<div class="dpr-pdf-extract-zone" data-pdf-extract-zone>',
+        '<div class="dpr-pdf-extract-inner">',
+        '<button type="button" class="dpr-pdf-extract-close" data-pdf-extract-close aria-label="收起提取区" title="收起">×</button>',
+        '<div class="dpr-pdf-extract-dropzone" data-pdf-extract-dropzone tabindex="0" role="button" aria-label="拖入 PDF 或点击选择文件以提取正文">',
+        '<div class="dpr-pdf-extract-icon">📄</div>',
+        '<div class="dpr-pdf-extract-title">把刚下载的 PDF 拖到此处</div>',
+        '<div class="dpr-pdf-extract-hint">浏览器内解析正文，供深度提问 · 也可点击选择文件</div>',
+        '<input type="file" accept="application/pdf,.pdf" class="dpr-pdf-extract-input" data-pdf-extract-input hidden>',
+        '</div>',
+        '<div class="dpr-pdf-extract-status" data-pdf-extract-status hidden></div>',
+        '<div class="dpr-pdf-extract-progress" data-pdf-extract-progress hidden><div class="dpr-pdf-extract-progress-bar" data-pdf-extract-progress-bar></div></div>',
+        '</div>',
+        '</div>',
+      ].join('');
+
+      // 本地后端 API 地址解析（与 workflows.runner.js 的 getLocalApiUrl 同源约定）。
+      // 本地调试服务（:8567）同源提供前端与 API，留空即走相对路径。
+      const resolveLocalApiUrl = (path) => {
+        const base = String(window.DPR_LOCAL_API_BASE || '').trim().replace(/\/$/, '');
+        return base ? `${base}${path}` : path;
+      };
+
+      // 把 pdf.js 的 TextContent 转成可读纯文本：
+      // 用 transform[4]/[5]（x,y）与上一项的 width/height 判断换行与词间距，
+      // 比简单 join(' ') 更贴合排版，利于 AI 阅读理解。
+      const extractTextContentToString = (textContent) => {
+        if (!textContent || !Array.isArray(textContent.items) || !textContent.items.length) return '';
+        let out = '';
+        let last = null;
+        for (const item of textContent.items) {
+          const s = (item && item.str) || '';
+          if (!s) { last = item || last; continue; }
+          if (last && last.transform && item.transform) {
+            const ay = last.transform[5];
+            const by = item.transform[5];
+            const lastH = typeof last.height === 'number' ? last.height : 0;
+            if (lastH && Math.abs(ay - by) > lastH * 0.5) {
+              // 行间跳跃 → 换行
+              if (!/[\n\s]$/.test(out)) out += '\n';
+            } else {
+              const ax = last.transform[4];
+              const bx = item.transform[4];
+              const lastW = typeof last.width === 'number' ? last.width : 0;
+              const gap = bx - (ax + lastW);
+              if (gap > 0.3 && !/[\s\-]$/.test(out) && !/^\s/.test(s)) out += ' ';
+            }
+          }
+          out += s;
+          last = item;
+        }
+        return out;
+      };
+
+      // 用 pdf.js 逐页抽取文本，onProgress(page, total) 用于进度提示。
+      const extractPdfTextWithPdfjs = async (arrayBuffer, onProgress) => {
+        const pdfjsLib = await loadPdfJs();
+        const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+        const pdf = await loadingTask.promise;
+        const pages = [];
+        for (let i = 1; i <= pdf.numPages; i += 1) {
+          const page = await pdf.getPage(i);
+          const content = await page.getTextContent();
+          pages.push(extractTextContentToString(content));
+          if (onProgress) onProgress(i, pdf.numPages);
+        }
+        try { await pdf.destroy(); } catch (_) { /* ignore */ }
+        return pages.join('\n\n');
+      };
+
+      // POST 提取到的正文到本地后端（后端写 docs/<paperId>.txt）。
+      const postPaperTextToBackend = async (paperId, text) => {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 45000);
+          let ok = false;
+          try {
+            const res = await fetch(resolveLocalApiUrl('/api/local/paper/save-text'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ paperId, text }),
+              signal: controller.signal,
+            });
+            const data = await res.json().catch(() => ({}));
+            ok = !!(res.ok && data && data.ok);
+          } finally {
+            clearTimeout(timer);
+          }
+          return ok;
+        } catch (e) {
+          console.warn('[DPR] save-text failed:', e);
+          return false;
+        }
+      };
+
+      // 幂等检查：进入页面时探测 docs/<paperId>.txt 是否已存在。
+      // 路径必须与 chat.discussion.js 的 fetch(`docs/${paperId}.txt`) 完全一致。
+      const checkPaperTextExists = async (paperId) => {
+        if (!paperId) return false;
+        try {
+          const res = await fetch(`docs/${paperId}.txt`, { method: 'GET', cache: 'no-store' });
+          if (!res.ok) return false;
+          const txt = await res.text();
+          return !!(txt && txt.trim());
+        } catch {
+          return false;
+        }
+      };
+
+      // 绑定下载按钮（展开拖拽区）+ 拖拽区（拖入/点击选文件 + 解析 + 保存）。
+      const bindPdfTextExtractor = () => {
+        // 1) 下载按钮：保留原生 <a download> 下载，同时展开拖拽区
+        document.querySelectorAll('[data-pdf-extract-trigger]').forEach((trigger) => {
+          if (trigger.dataset.bound === '1') return;
+          trigger.dataset.bound = '1';
+          trigger.addEventListener('click', () => {
+            const zone = document.querySelector('[data-pdf-extract-zone]');
+            if (zone) zone.classList.add('is-open');
+          });
+        });
+
+        // 2) 拖拽区（每页只渲染一个，单次绑定）
+        const zone = document.querySelector('[data-pdf-extract-zone]');
+        if (!zone || zone.dataset.bound === '1') return;
+        zone.dataset.bound = '1';
+
+        const dropzone = zone.querySelector('[data-pdf-extract-dropzone]');
+        const input = zone.querySelector('[data-pdf-extract-input]');
+        const statusEl = zone.querySelector('[data-pdf-extract-status]');
+        const progressEl = zone.querySelector('[data-pdf-extract-progress]');
+        const progressBar = zone.querySelector('[data-pdf-extract-progress-bar]');
+        const closeBtn = zone.querySelector('[data-pdf-extract-close]');
+        const badge = document.querySelector('[data-pdf-extract-badge]');
+
+        let extractSeq = 0;
+
+        const setStatus = (text, tone) => {
+          if (!statusEl) return;
+          statusEl.textContent = text || '';
+          statusEl.classList.remove('is-info', 'is-success', 'is-error');
+          if (tone) statusEl.classList.add(`is-${tone}`);
+          statusEl.hidden = !text;
+        };
+        const setProgress = (pct) => {
+          if (!progressEl || !progressBar) return;
+          if (pct == null) { progressEl.hidden = true; return; }
+          progressEl.hidden = false;
+          progressBar.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
+        };
+        const setBusy = (busy) => {
+          zone.classList.toggle('is-busy', !!busy);
+          if (dropzone) dropzone.setAttribute('aria-busy', busy ? 'true' : 'false');
+        };
+        const markReady = () => {
+          if (badge) badge.hidden = false;
+          setStatus('✓ 正文就绪，可深度提问', 'success');
+          setProgress(null);
+        };
+
+        if (closeBtn) {
+          closeBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            zone.classList.remove('is-open');
+          });
+        }
+
+        const handleFile = async (file) => {
+          // 类型校验：允许 file.type 为 application/pdf 或文件名后缀为 .pdf
+          // （部分系统会把 PDF 报成 application/octet-stream）
+          const isPdfType = file.type === 'application/pdf';
+          const isPdfName = /\.pdf$/i.test(file.name || '');
+          if (!isPdfType && !isPdfName) {
+            setStatus('⚠ 请拖入 PDF 文件', 'error');
+            setProgress(null);
+            return;
+          }
+          const paperId = getPaperId();
+          if (!paperId) {
+            setStatus('⚠ 无法识别当前论文 ID', 'error');
+            return;
+          }
+          const seq = ++extractSeq;
+          setBusy(true);
+          setStatus('⏳ 正在读取 PDF…', 'info');
+          setProgress(0);
+          try {
+            const arrayBuffer = await file.arrayBuffer();
+            if (seq !== extractSeq) return;
+            const text = await extractPdfTextWithPdfjs(arrayBuffer, (page, total) => {
+              if (seq !== extractSeq) return;
+              setStatus(`⏳ 正在解析 PDF… 第 ${page}/${total} 页`, 'info');
+              setProgress((page / total) * 100);
+            });
+            if (seq !== extractSeq) return;
+            const trimmed = (text || '').replace(/\s+/g, ' ').trim();
+            if (!trimmed) {
+              setBusy(false);
+              setStatus('⚠ 未提取到文本：该 PDF 可能是扫描件（需 OCR）', 'error');
+              setProgress(null);
+              return;
+            }
+            setStatus('⏳ 正在保存正文…', 'info');
+            const ok = await postPaperTextToBackend(paperId, text);
+            if (seq !== extractSeq) return;
+            setBusy(false);
+            if (ok) {
+              markReady();
+            } else {
+              setStatus('⚠ 保存失败：请确认本地服务运行中', 'error');
+              setProgress(null);
+            }
+          } catch (err) {
+            if (seq !== extractSeq) return;
+            setBusy(false);
+            console.warn('[DPR] PDF text extract failed:', err);
+            setStatus('⚠ PDF 解析失败：文件可能损坏或加密', 'error');
+            setProgress(null);
+          }
+        };
+
+        if (dropzone && input) {
+          dropzone.addEventListener('click', (e) => {
+            if (zone.classList.contains('is-busy')) return;
+            if (e.target === input) return; // 避免 input.click() 冒泡造成的递归
+            input.click();
+          });
+          dropzone.addEventListener('keydown', (e) => {
+            if (zone.classList.contains('is-busy')) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              input.click();
+            }
+          });
+          input.addEventListener('change', () => {
+            const file = input.files && input.files[0];
+            if (file) handleFile(file);
+            input.value = '';
+          });
+          ['dragenter', 'dragover'].forEach((evt) => {
+            dropzone.addEventListener(evt, (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (zone.classList.contains('is-busy')) return;
+              dropzone.classList.add('is-dragover');
+            });
+          });
+          ['dragleave', 'dragend', 'drop'].forEach((evt) => {
+            dropzone.addEventListener(evt, (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              dropzone.classList.remove('is-dragover');
+            });
+          });
+          dropzone.addEventListener('drop', (e) => {
+            if (zone.classList.contains('is-busy')) return;
+            const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+            if (file) handleFile(file);
+          });
+        }
+      };
+
       // 根据 front matter 生成论文页面 HTML
       const renderPaperFromMeta = (meta) => {
         if (!meta) return '';
@@ -3039,12 +3303,15 @@ window.$docsify = {
           lines.push(`<p><strong>Source</strong>: ${renderSourceChips(meta.source)}</p>`);
         }
         lines.push(`<p><strong>Date</strong>: ${escapeHtml(meta.date || 'Unknown')}</p>`);
+        let hasPdf = false;
         if (meta.pdf) {
+          hasPdf = true;
           const safePdf = escapeHtml(meta.pdf);
           lines.push(
             `<p class="paper-meta-link-row paper-meta-pdf-row"><span class="paper-meta-link-label"><strong>PDF</strong>:</span> ` +
             `<button type="button" class="dpr-pdf-preview-toggle paper-meta-pdf-preview" data-pdf-preview-toggle data-pdf-url="${safePdf}" aria-expanded="false">预览 PDF</button>` +
-            `<a class="dpr-pdf-download-link" href="${safePdf}" target="_blank" rel="noopener" download>下载 PDF</a></p>`
+            `<a class="dpr-pdf-download-link" href="${safePdf}" target="_blank" rel="noopener" download data-pdf-extract-trigger>下载 PDF</a>` +
+            `<span class="dpr-pdf-extract-badge" data-pdf-extract-badge hidden>✓ 正文就绪</span></p>`
           );
         }
         if (meta.tags && meta.tags.length) {
@@ -3056,6 +3323,9 @@ window.$docsify = {
         lines.push('</div>');
 
         lines.push('</div>');
+        if (hasPdf) {
+          lines.push(PAPER_EXTRACT_ZONE_HTML);
+        }
         lines.push('');
 
         // 速览区域
@@ -3254,6 +3524,18 @@ window.$docsify = {
         // 论文页标题条排版（只对 docs/YYYYMM/DD/*.md 生效）
         applyPaperTitleBar();
         bindPdfPreviewToggle();
+        bindPdfTextExtractor();
+
+        // PDF 正文幂等检查：若 docs/<paperId>.txt 已存在，给下载按钮挂上「✓ 正文就绪」徽标
+        if (isPaperPage) {
+          const pid = paperId;
+          const extractBadge = document.querySelector('[data-pdf-extract-badge]');
+          if (pid && extractBadge) {
+            checkPaperTextExists(pid).then((exists) => {
+              if (exists) extractBadge.hidden = false;
+            });
+          }
+        }
 
         // 论文页左右切换：更新导航列表并绑定事件（只绑定一次）
         updateNavState();

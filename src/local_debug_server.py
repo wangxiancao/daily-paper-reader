@@ -523,6 +523,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._save_local_config()
         if parsed.path == "/api/local/secret":
             return self._save_local_secret()
+        if parsed.path == "/api/local/paper/save-text":
+            return self._save_paper_text()
         if parsed.path != "/api/local/workflows/dispatch":
             return self._json({"ok": False, "error": "not found"}, status=404)
         try:
@@ -539,6 +541,33 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"ok": True, "run": run})
         except Exception as exc:
             return self._json({"ok": False, "error": str(exc)}, status=400)
+
+    def _save_paper_text(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            paper_id = str(payload.get("paperId") or "")
+            text = str(payload.get("text") or "")
+        except Exception:
+            return self._json({"ok": False, "reason": "invalid request body"}, status=400)
+        if not paper_id:
+            return self._json({"ok": False, "reason": "missing paperId"}, status=400)
+        # Path security: only allow safe characters, deny ".."
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9._\-\/]+", paper_id) or ".." in paper_id:
+            return self._json({"ok": False, "reason": "invalid paperId"})
+        # Security: reject absolute paths or paths that escape docs/
+        abs_path = (ROOT_DIR / "docs" / paper_id).resolve()
+        docs_dir = (ROOT_DIR / "docs").resolve()
+        if not str(abs_path).startswith(str(docs_dir) + os.sep) and abs_path != docs_dir:
+            return self._json({"ok": False, "reason": "invalid paperId"})
+        target = ROOT_DIR / "docs" / f"{paper_id}.txt"
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+            return self._json({"ok": True, "path": f"docs/{paper_id}.txt"})
+        except Exception as exc:
+            return self._json({"ok": False, "reason": str(exc)}, status=500)
 
     def _save_local_secret(self) -> None:
         try:

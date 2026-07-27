@@ -177,6 +177,7 @@
 - **workflow 触发面板**：`workflows.runner.js`，按 hostname 自动切换 GitHub Actions / 本地后端
 - **密钥零服务器**：`secret.session.js`，AES-GCM(PBKDF2) 加密存 `secret.private`，明文只在内存中，三态 `locked/guest/full`
 - **AI 问答**：`chat.discussion.js`，浏览器直连 OpenAI 兼容 API，SSE 流式，对话存 IndexedDB
+- **PDF 正文按需提取**：`docsify-plugin.js` 的「下载PDF」按钮点击时展开拖拽区，用户把下载的 PDF 拖入，复用 `app/vendor/pdfjs/` 在浏览器内解析正文 → POST `/api/local/paper/save-text` 存 `docs/<paperId>.txt`。设计动机：publisher Cloudflare 拦后端/JINA 下载，只有用户浏览器能拿 PDF；AI 问答（`chat.discussion.js`）已 fetch `.txt` 作全文上下文，零改动受益。
 - **Zotero 集成**：注入 `citation_*` meta 标签供 Zotero Connector 抓取；`zotero-meta-utils.js` / `zotero-chat-utils.js` 是纯工具
 - **Gist 分享**：`gist-share-utils.js`，一键发 GitHub Gist
 - **入口**：`index.html` 两阶段资源加载（CDN/本地），splash + secret gate
@@ -330,9 +331,9 @@ systemctl restart daily-paper-reader-local.service
 | `dpr-maintain-arxiv.timer` | 00:30 / 08:30 / 16:30 | 抓 arxiv 入库（`--fetch-days 9 --retention-days 180`）|
 | `dpr-maintain-chemrxiv.timer` | 01:30 | 抓 chemrxiv 入库（CrossRef DOI 前缀路线）|
 | `dpr-maintain-crossref.timer` | 01:45 / 09:45 / 17:45 | 抓 crossref 入库（期刊 ISSN 路线）|
-| `dpr-daily.timer` | 02:30 | 生成日报（`main.py`：召回 → rerank → LLM 精炼 → `docs/<日期>/`）|
+| `dpr-daily.timer` | 08:30 | 生成日报（`main.py`：召回 → rerank → LLM 精炼 → `docs/<日期>/`）|
 
-时序设计：凌晨三源 maintain（00:30→01:45）依次抓完最新数据 → 02:30 生成日报。所有 service 都设 `Environment=PYTHONPATH=src`（依赖 `src/sitecustomize.py` 自动加载 `.env`）、`--retention-days 180`（防回填数据被 cleanup 删除）。timer 都设 `Persistent=true`（错过后开机补跑）。
+时序设计：凌晨三源 maintain（00:30→01:45）依次抓完最新数据 → 08:30 生成日报（选 CST 08:30 = UTC 00:30，让 `main.py` 的 `datetime.now(timezone.utc).date()` 落在当天，token 对齐当天 CST，避免凌晨跑导致 token 落后一天）。所有 service 都设 `Environment=PYTHONPATH=src`（依赖 `src/sitecustomize.py` 自动加载 `.env`）、`--retention-days 180`（防回填数据被 cleanup 删除）。timer 都设 `Persistent=true`（错过后开机补跑）。
 
 常用命令：
 
