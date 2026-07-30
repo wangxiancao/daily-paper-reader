@@ -191,6 +191,11 @@
     if (daily) return daily[1] + daily[2];
     return '';
   }
+  function dailyReportDateKeyFromHref(href) {
+    var normalized = normalizeRouteHref(href);
+    if (!/^#\/(?:\d{6}\/\d{2}|\d{8}-\d{8})\/README\/?$/i.test(normalized)) return '';
+    return dailyDateKeyFromHref(normalized);
+  }
   function paperIdFromHref(href) {
     var s = String(href || '');
     s = s.replace(/^#\//, '').replace(/^\/+/, '');
@@ -251,6 +256,39 @@
   function findCurrentReportHrefFromModel(model, href) {
     var current = normalizeRouteHref(href || currentRouteHref());
     return collectReportHrefsFromModel(model).indexOf(current) >= 0 ? current : '';
+  }
+  function findDailyReportRecordByHref(model, href) {
+    var current = normalizeRouteHref(href);
+    var days = model && model.daily || [];
+    for (var i = 0; i < days.length; i += 1) {
+      var day = days[i];
+      var reportHref = day && (day.reportHref || dayReportHrefFromKey(day.dateKey));
+      if (reportHref && normalizeRouteHref(reportHref) === current) return day;
+    }
+    return null;
+  }
+  function findDailyReportRecordByDate(model, dateKey) {
+    var normalized = normalizeDailyDateKey(dateKey);
+    var anchor = dailyCalendarAnchorDateKey(normalized);
+    if (!anchor) return null;
+    var days = model && model.daily || [];
+    var matches = [];
+    for (var i = 0; i < days.length; i += 1) {
+      var day = days[i];
+      if (day && dailyCalendarAnchorDateKey(day.dateKey) === anchor) matches.push(day);
+    }
+    for (var j = 0; j < matches.length; j += 1) {
+      if (normalizeDailyDateKey(matches[j].dateKey) === normalized) return matches[j];
+    }
+    for (var k = 0; k < matches.length; k += 1) {
+      if (normalizeDailyDateKey(matches[k].dateKey) === anchor) return matches[k];
+    }
+    return matches[0] || null;
+  }
+  function dailyReportHrefForDate(model, dateKey) {
+    var day = findDailyReportRecordByDate(model, dateKey);
+    if (!day) return '';
+    return normalizeRouteHref(day.reportHref || dayReportHrefFromKey(day.dateKey));
   }
   function normalizeReadStatus(value) {
     if (value === true || value === 'read') return 'read';
@@ -1024,6 +1062,16 @@
       }
       return 'daily';
     }
+    var report = findDailyReportRecordByHref(state.model, href);
+    var reportDateKey = report && report.dateKey || dailyReportDateKeyFromHref(href);
+    if (reportDateKey) {
+      var reportDate = dailyCalendarAnchorDateKey(reportDateKey);
+      state.expandedGroups.daily = true;
+      state.activeDailyDate = reportDate;
+      state.activeDailyMonth = monthKeyFromDateKey(reportDate) || state.activeDailyMonth;
+      state.activeDailyTag = '__all__';
+      return 'daily';
+    }
     var conf = findConferenceRecordByHref(state.model, href);
     if (conf) {
       state.expandedGroups.conference = true;
@@ -1084,6 +1132,7 @@
         totalCount: papers.length,
         unreadCount: unread,
         hasPapers: papers.length > 0,
+        hasReport: !!day && !!(day.records || []).length,
         isActive: dateKey === active,
       });
     }
@@ -1908,7 +1957,7 @@
       var activeClass = day.isActive ? ' is-active' : '';
       var paperClass = day.hasPapers ? ' has-papers' : ' is-empty';
       var unreadClass = day.unreadCount > 0 ? ' has-unread' : '';
-      var disabled = day.hasPapers ? '' : ' disabled aria-disabled="true"';
+      var disabled = day.hasReport ? '' : ' disabled aria-disabled="true"';
       var unreadFlag = day.unreadCount > 0 ? '1' : '0';
       html.push('    <button type="button" class="dpr-sidebar-calendar-day' + activeClass + paperClass + unreadClass + '" data-calendar-date="' + safeAttr(day.dateKey) + '" data-unread="' + unreadFlag + '" title="' + safeAttr(day.label) + '"' + disabled + '>');
       html.push('      <span class="dpr-sidebar-calendar-day-number">' + safeText(day.dayNumber) + '</span>');
@@ -2312,6 +2361,7 @@
           expandCurrentDailyAxisSection(ReadState.getAll());
           persistCollapse();
           rerenderSidebarBody(rerenderOptionsForAxisControlClick());
+          navigateToDailyReportDate(calendarDate);
         }
         return;
       }
@@ -2319,6 +2369,7 @@
       if (axisTab) {
         var tabGroup = axisTab.getAttribute('data-axis-tab');
         var tabKey = axisTab.getAttribute('data-axis-key') || '';
+        var dailyReportDateToNavigate = '';
         if (tabGroup === 'daily') {
           var dailyAxisRow = axisTab.closest('.dpr-sidebar-axis-row');
           var dailyAxisMode = dailyAxisRow && dailyAxisRow.getAttribute('data-axis-mode') || '';
@@ -2326,6 +2377,7 @@
           else {
             state.activeDailyDate = tabKey;
             state.activeDailyMonth = monthKeyFromDateKey(tabKey) || state.activeDailyMonth;
+            dailyReportDateToNavigate = tabKey;
           }
           expandCurrentDailyAxisSection(ReadState.getAll());
           persistCollapse();
@@ -2334,6 +2386,7 @@
           else state.activeConference = tabKey;
         }
         rerenderSidebarBody(rerenderOptionsForAxisControlClick());
+        if (dailyReportDateToNavigate) navigateToDailyReportDate(dailyReportDateToNavigate);
         return;
       }
       var statusButton = e.target.closest('.dpr-sidebar-paper-status-btn');
@@ -2509,6 +2562,15 @@
     }, SEARCH_DEBOUNCE_MS));
   }
 
+  function navigateToDailyReportDate(dateKey) {
+    var reportHref = dailyReportHrefForDate(state.model, dateKey);
+    if (!reportHref) return '';
+    if (normalizeRouteHref(window.location.hash) !== reportHref) {
+      window.location.hash = reportHref;
+    }
+    return reportHref;
+  }
+
   function start() {
     state.filter = loadPersistedFilter();
     state.rootEl = ensureRoot();
@@ -2549,6 +2611,9 @@
         collectReportHrefsFromModel: collectReportHrefsFromModel,
         findCurrentPaperHrefFromModel: findCurrentPaperHrefFromModel,
         findCurrentReportHrefFromModel: findCurrentReportHrefFromModel,
+        findDailyReportRecordByDate: findDailyReportRecordByDate,
+        dailyReportHrefForDate: dailyReportHrefForDate,
+        dailyReportDateKeyFromHref: dailyReportDateKeyFromHref,
         collectUnreadPaperIdsForSnapshot: collectUnreadPaperIdsForSnapshot,
         ensureUnreadSessionPaperIds: ensureUnreadSessionPaperIds,
         buildDailyDateView: buildDailyDateView,

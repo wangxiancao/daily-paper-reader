@@ -4,6 +4,21 @@ const fs = require('fs');
 const js = fs.readFileSync('app/docsify-plugin.js', 'utf8');
 const css = fs.readFileSync('app/app.css', 'utf8');
 
+function testDailyReportsUseReportDirectory() {
+  assert.ok(
+    /alias:\s*{[\s\S]*README\$'?:\s*'\.\.\/report\//m.test(js),
+    'Docsify should alias daily report README routes to the root report directory',
+  );
+  const start = js.indexOf('const hrefToMdUrl = (href) => {');
+  const end = js.indexOf('const prefetchHref = async (href) => {', start);
+  assert.ok(start > 0 && end > start, 'hrefToMdUrl should be present');
+  const block = js.slice(start, end);
+  assert.ok(block.includes("'report/'"), 'report prefetches should use report/');
+  assert.ok(block.includes("'docs/'"), 'paper prefetches should remain under docs/');
+}
+
+testDailyReportsUseReportDirectory();
+
 function testPrefetchCachesMissingMarkdown() {
   const start = js.indexOf('const prefetchHref = async (href) => {');
   const end = js.indexOf('const prefetchAdjacent = () => {', start);
@@ -24,7 +39,10 @@ function testPaperPdfRowUsesPreviewAndDownloadActions() {
   assert.ok(js.includes('data-pdf-preview-toggle'), 'paper PDF row should render a preview toggle');
   assert.ok(js.includes('data-pdf-url="${safePdf}"'), 'preview toggle should keep the PDF URL for the preview panel');
   assert.ok(js.includes('class="dpr-pdf-download-link"'), 'paper PDF row should render a separate download link');
-  assert.ok(js.includes('download>下载 PDF</a>'), 'download link should be explicitly labelled');
+  assert.ok(
+    /class="dpr-pdf-download-link"[^>]*\bdownload\b[^>]*>下载 PDF<\/a>/.test(js),
+    'download link should be explicitly labelled',
+  );
   assert.ok(js.includes("const PDFJS_VIEWER_URL = 'https://mozilla.github.io/pdf.js/web/viewer.html'"), 'preview should use PDF.js viewer instead of raw PDF iframe');
   assert.ok(js.includes("const PDFJS_SCRIPT_URL = 'app/vendor/pdfjs/3.11.174/pdf.min.js'"), 'embedded preview should load the local PDF.js bundle');
   assert.ok(js.includes("const PDFJS_WORKER_URL = 'app/vendor/pdfjs/3.11.174/pdf.worker.min.js'"), 'embedded preview should configure the local PDF.js worker');

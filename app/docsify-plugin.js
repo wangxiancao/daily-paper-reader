@@ -3,8 +3,13 @@
 window.$docsify = {
   name: 'Daily Paper Reader',
   repo: '',
-  // 文档内容与侧边栏都存放在 docs/ 下
+  // 论文文档与侧边栏存放在 docs/ 下
   basePath: 'docs/', // 所有 Markdown 路由以 docs/ 为前缀
+  // 日报保存在仓库根目录 report/，仅将日期 README 路由映射到该目录。
+  // 论文页仍由 docs/ 提供，保持既有链接与 Zotero/问答链路不变。
+  alias: {
+    '^/(\\d{6}/\\d{2}|\\d{8}-\\d{8})/README$': '../report/$1/README',
+  },
   loadSidebar: false, // sidebar 由 app/dpr-sidebar.js 接管
   // 只在侧边栏展示论文列表标题，不展示文内小节（例如 Abstract）
   subMaxLevel: 0,
@@ -1553,8 +1558,8 @@ window.$docsify = {
       };
 
       const isReportRouteFile = (file) => {
-        const f = String(file || '');
-        return /^(?:\d{6}\/\d{2}|\d{8}-\d{8})\/README\.md$/i.test(f);
+        const f = String(file || '').replace(/\\/g, '/');
+        return /^(?:(?:\.\.\/)?report\/)?(?:\d{6}\/\d{2}|\d{8}-\d{8})\/README\.md$/i.test(f);
       };
 
       const fitTextToBox = (el, minPx, maxPx) => {
@@ -2075,7 +2080,8 @@ window.$docsify = {
         const m = h.match(/^#\/(.+)$/);
         if (!m) return '';
         const file = m[1].replace(/\/$/, '') + '.md';
-        return 'docs/' + file;
+        const isDailyReportFile = /^(?:\d{6}\/\d{2}|\d{8}-\d{8})\/README\.md$/i.test(file);
+        return (isDailyReportFile ? 'report/' : 'docs/') + file;
       };
 
       const prefetchHref = async (href) => {

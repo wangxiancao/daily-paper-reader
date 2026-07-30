@@ -700,7 +700,7 @@ def main() -> None:
     if trace_ids:
         print_trace_recommend("RECOMMEND", recommend_path, trace_ids)
     run_step(
-        "Step 6 - Generate Docs",
+        "Step 6 - Generate Paper Pages and Daily Report",
         [
             python,
             os.path.join(SRC_DIR, "6.generate_docs.py"),

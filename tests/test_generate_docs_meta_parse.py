@@ -35,6 +35,129 @@ class GenerateDocsMetaParseTest(unittest.TestCase):
         assert spec and spec.loader
         spec.loader.exec_module(cls.mod)
 
+    def test_prepare_day_report_paths_uses_report_root(self):
+        day_dir, readme = self.mod.prepare_day_report_paths("/repo/report", "20260730")
+        self.assertEqual(day_dir, "/repo/report/202607/30")
+        self.assertEqual(readme, "/repo/report/202607/30/README.md")
+
+    def test_prepare_range_report_paths_uses_report_root(self):
+        day_dir, readme = self.mod.prepare_day_report_paths(
+            "/repo/report",
+            "20260701-20260730",
+        )
+        self.assertEqual(day_dir, "/repo/report/20260701-20260730")
+        self.assertEqual(readme, "/repo/report/20260701-20260730/README.md")
+
+    def test_write_day_report_readme_writes_only_under_report_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs_dir = root / "docs"
+            report_dir = root / "report"
+            docs_dir.mkdir()
+
+            path = self.mod.write_day_report_readme(
+                str(report_dir),
+                "20260730",
+                None,
+                [],
+                [],
+                True,
+            )
+
+            self.assertEqual(Path(path), report_dir / "202607" / "30" / "README.md")
+            self.assertTrue(Path(path).read_text(encoding="utf-8").startswith("# 日报 · 2026-07-30"))
+            self.assertFalse((docs_dir / "202607" / "30" / "README.md").exists())
+
+    def test_home_readme_contains_only_report_link_not_report_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docs_dir = Path(tmp) / "docs"
+            docs_dir.mkdir()
+            (docs_dir / "_home_notice.md").write_text("公告", encoding="utf-8")
+            (docs_dir / "_home_promo.md").write_text("宣传", encoding="utf-8")
+
+            content = self.mod.build_home_readme_content(
+                docs_dir=str(docs_dir),
+                date_str="20260730",
+                date_label=None,
+                generated_at="2026-07-30 00:00:00 UTC",
+                recommend_exists=True,
+                deep_entries=[("paper-a", "Paper A", [])],
+                quick_entries=[],
+                paper_evidence_by_id={},
+            )
+
+            self.assertIn("[查看日报 · 2026-07-30](/202607/30/README)", content)
+            self.assertNotIn("# 日报 ·", content)
+            self.assertNotIn("Paper A", content)
+            self.assertNotIn("今日简报", content)
+
+    def test_backfill_moves_legacy_single_and_range_reports_out_of_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs_dir = root / "docs"
+            report_dir = root / "report"
+            single = docs_dir / "202607" / "30" / "README.md"
+            date_range = docs_dir / "20260701-20260730" / "README.md"
+            single.parent.mkdir(parents=True)
+            date_range.parent.mkdir(parents=True)
+            single.write_text("# 日报 · 2026-07-30\n", encoding="utf-8")
+            date_range.write_text("# 日报 · 2026-07-01 ~ 2026-07-30\n", encoding="utf-8")
+
+            migrated = self.mod.backfill_history_day_reports(
+                str(docs_dir),
+                str(report_dir),
+            )
+
+            self.assertEqual(migrated, 2)
+            self.assertFalse(single.exists())
+            self.assertFalse(date_range.exists())
+            self.assertEqual(
+                (report_dir / "202607" / "30" / "README.md").read_text(encoding="utf-8"),
+                "# 日报 · 2026-07-30\n",
+            )
+            self.assertEqual(
+                (report_dir / "20260701-20260730" / "README.md").read_text(encoding="utf-8"),
+                "# 日报 · 2026-07-01 ~ 2026-07-30\n",
+            )
+
+    def test_cleanup_empty_paper_output_removes_zero_count_index_and_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docs_dir = Path(tmp) / "docs"
+            target = docs_dir / "202603" / "06"
+            target.mkdir(parents=True)
+            (target / "papers.meta.json").write_text(
+                '{"count": 0, "papers": [], "errors": []}\n',
+                encoding="utf-8",
+            )
+
+            cleaned = self.mod.cleanup_empty_paper_output(
+                str(docs_dir),
+                "20260306",
+            )
+
+            self.assertTrue(cleaned)
+            self.assertFalse(target.exists())
+            self.assertFalse((docs_dir / "202603").exists())
+
+    def test_cleanup_empty_paper_output_preserves_directory_with_paper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docs_dir = Path(tmp) / "docs"
+            target = docs_dir / "20260701-20260730"
+            target.mkdir(parents=True)
+            paper = target / "paper.md"
+            paper.write_text("# Paper\n", encoding="utf-8")
+            meta = target / "papers.meta.json"
+            meta.write_text('{"count": 0}\n', encoding="utf-8")
+
+            cleaned = self.mod.cleanup_empty_paper_output(
+                str(docs_dir),
+                "20260701-20260730",
+            )
+
+            self.assertFalse(cleaned)
+            self.assertTrue(paper.exists())
+            self.assertTrue(meta.exists())
+
     def test_parse_meta_from_front_matter(self):
         md_path = Path("docs/201706/12/1706.03762v1-attention-is-all-you-need.md")
         item = self.mod._parse_generated_md_to_meta(str(md_path), "pid", "quick")

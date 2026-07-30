@@ -7,7 +7,7 @@ window.DPRWorkflowRunner = (function () {
       key: 'daily-now',
       id: 'daily-paper-reader.yml',
       name: '立即爬取并处理论文',
-      desc: '触发 daily-paper-reader 工作流（抓取→召回→重排→生成 docs）。',
+      desc: '触发 daily-paper-reader 工作流（抓取→召回→重排→生成论文页与 report 日报）。',
       dispatchInputs: {
         run_enrich: 'false',
       },

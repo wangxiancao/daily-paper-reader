@@ -92,6 +92,57 @@ class UpdateSidebarMergeTest(unittest.TestCase):
             # Day marker appears exactly once
             self.assertEqual(after_b.count("<!--dpr-date:20260624-->"), 1)
 
+    def test_empty_report_date_is_still_registered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sidebar = Path(tmp) / "_sidebar.md"
+            sidebar.write_text("* [首页](/)\n", encoding="utf-8")
+
+            self._run_update(
+                str(sidebar),
+                "20260730",
+                deep=[],
+                quick=[],
+            )
+
+            text = sidebar.read_text(encoding="utf-8")
+            self.assertIn("2026-07-30 <!--dpr-date:20260730-->", text)
+            self.assertNotIn("精读区", text)
+            self.assertNotIn("速读区", text)
+
+    def test_sync_report_dates_registers_historical_reports_idempotently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sidebar = root / "docs" / "_sidebar.md"
+            report_dir = root / "report"
+            sidebar.parent.mkdir()
+            sidebar.write_text(
+                "* [首页](/)\n"
+                "* Daily Papers\n"
+                "  * 2026-07-30 <!--dpr-date:20260730-->\n",
+                encoding="utf-8",
+            )
+            single = report_dir / "202603" / "06" / "README.md"
+            date_range = report_dir / "20260701-20260730" / "README.md"
+            single.parent.mkdir(parents=True)
+            date_range.parent.mkdir(parents=True)
+            single.write_text("# 日报 · 2026-03-06\n", encoding="utf-8")
+            date_range.write_text("# 日报 · 2026-07-01 ~ 2026-07-30\n", encoding="utf-8")
+
+            added = self.mod.sync_report_dates_to_sidebar(
+                str(sidebar),
+                str(report_dir),
+            )
+            added_again = self.mod.sync_report_dates_to_sidebar(
+                str(sidebar),
+                str(report_dir),
+            )
+
+            text = sidebar.read_text(encoding="utf-8")
+            self.assertEqual(added, 2)
+            self.assertEqual(added_again, 0)
+            self.assertEqual(text.count("<!--dpr-date:20260306-->"), 1)
+            self.assertEqual(text.count("<!--dpr-date:20260701-20260730-->"), 1)
+
     def test_new_papers_first_existing_appended(self):
         with tempfile.TemporaryDirectory() as tmp:
             sidebar = Path(tmp) / "_sidebar.md"

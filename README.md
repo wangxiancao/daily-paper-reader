@@ -35,6 +35,8 @@
 
 ## 📰 News
 
+- **2026-07-30** 🗂️ **日报与论文文档分离存储**：论文阅读页继续保存在 `docs/`，每日生成的日报迁移到仓库根目录 `report/`；侧栏日历点击日期后直接加载对应日报，并支持单日、区间和零推荐日报。
+
 - **2026-07-27** 📄 **论文页支持「下载PDF + 拖入提取正文」**：crossref/chemrxiv 等无正文的论文，点「下载PDF」时展开拖拽区，用户把下载的 PDF 拖入，浏览器内 pdf.js 解析正文存入 `.txt`，AI 问答自动用全文上下文。设计绕过 publisher Cloudflare（后端/JINA 下载都被拦，只有用户浏览器能拿 PDF）；后端新增 `/api/local/paper/save-text` 只存文本不下载；复用现有 `app/vendor/pdfjs/`（PDF 预览功能已有）。
 
 - **2026-07-07** 🎛️ 微调会议与侧边栏显示（`f202c703` / `a12d6d2b`）：ACL 2026 与 ICML 2026 年份按钮右上角增加星标提示，并将新版 sidebar 默认宽度从 373px 收窄到 298px，旧默认宽度会自动迁移到新宽度。
@@ -142,9 +144,11 @@
 
 ```text
 00:30  arxiv 抓取 ──┐
-01:30  chemrxiv 抓取 ├──→ 08:30  日报生成（main.py：召回 → rerank → LLM 精炼 → docs/<日期>/）
+01:30  chemrxiv 抓取 ├──→ 08:30  日报生成（main.py：召回 → rerank → LLM 精炼）
 01:45  crossref 抓取 ─┘         ↑ 三源最新数据
 08:30/09:45/16:30/17:45 ... 白天增量抓取
+                                      ├─ docs/<日期>/：论文阅读页
+                                      └─ report/<日期>/：独立日报
 ```
 
 ### 部署步骤
@@ -160,7 +164,26 @@
    - `dpr-daily.{service,timer}`：每日 08:30 CST 触发 `main.py` 生成日报（选 08:30 = UTC 00:30，让 token 对齐当天 CST，避免凌晨跑导致 UTC 落后一天）
 5. **访问**：`http://<本机IP>:8567` 查看每日推荐日报
 
-> 本地模式默认不自动 git push，日报生成在 `docs/<日期>/`。如需公网访问可额外配 GitHub Pages 或反向代理。
+> 本地模式默认不自动 git push。论文阅读页生成在 `docs/<日期>/`，日报生成在独立的 `report/<日期>/README.md`。如需公网访问可额外配 GitHub Pages 或反向代理。
+
+### 日报存储与日期路由
+
+- 单日日报：`report/YYYYMM/DD/README.md`
+- 区间日报：`report/YYYYMMDD-YYYYMMDD/README.md`
+- 论文页面：仍保存在 `docs/`，不随日报目录迁移
+- 站点首页：`docs/README.md` 只保留最新日报入口，不再复制日报正文
+- 日报看板：点击任意有日报记录的日期，会加载对应报告，并同步左侧日历月份与选中日期，正文显示 `# 日报 · 日期`
+- 空日报：当天没有推荐论文时仍会登记日期并生成可访问的 `README.md`
+
+默认日报目录是仓库根目录的 `report/`。如需本地覆盖，可设置环境变量：
+
+```bash
+REPORT_DIR=/absolute/path/to/report
+```
+
+对外 URL 保持原有日期路由，例如 `#/202607/30/README`；Docsify 只把日报 README 映射到 `report/`，论文 URL 和 `docs/` 下的其它页面不受影响。
+
+`docs/`、`report/` 和 `archive/` 都是流水线运行产物。提交功能改动时应只提交源码、测试、项目文档和部署模板，不应把本机生成的日报、论文页面或运行配置混入功能提交。
 
 ## 🚀 5 分钟快速启动（远端部署：GitHub Pages）
 

@@ -170,6 +170,21 @@ const rangeDailySidebar = `
       * <a class="dpr-sidebar-item-link" href="#/201706/12/attention" data-sidebar-item="{&quot;title&quot;:&quot;Attention Paper&quot;}">Attention Paper</a>
 `;
 
+const emptyDailySidebar = `
+* Daily Papers
+  * 2026-07-30 <!--dpr-date:20260730-->
+`;
+
+const sameEndDateReportsSidebar = `
+* Daily Papers
+  * 2026-07-06 <!--dpr-date:20260706-->
+    * 精读区
+      * <a class="dpr-sidebar-item-link" href="#/202607/06/single">Single Paper</a>
+  * 2026-06-27 ~ 2026-07-06 <!--dpr-date:20260627-20260706-->
+    * 精读区
+      * <a class="dpr-sidebar-item-link" href="#/20260627-20260706/range">Range Paper</a>
+`;
+
 function testSidebarNavigationContract() {
   const sidebar = loadSidebarForTest('#/202606/24/paper-b?from=test');
   const tools = sidebar.__test;
@@ -196,6 +211,75 @@ function testSidebarNavigationContract() {
     tools.findCurrentReportHrefFromModel(model, '#/202606/24/README'),
     '#/202606/24/README',
   );
+}
+
+function testDailyReportDateResolutionPrefersActualReportRecords() {
+  const sidebar = loadSidebarForTest('#/');
+  const tools = sidebar.__test;
+  const dailyModel = tools.parseSidebar(sampleSidebar);
+  const rangeModel = tools.parseSidebar(rangeDailySidebar);
+  const sameEndModel = tools.parseSidebar(sameEndDateReportsSidebar);
+
+  assert.equal(
+    tools.dailyReportHrefForDate(dailyModel, '20260624'),
+    '#/202606/24/README',
+  );
+  assert.equal(
+    tools.dailyReportHrefForDate(rangeModel, '20260706'),
+    '#/202607/06/README',
+    'an exact single-day report should win over a range ending on the same date',
+  );
+  assert.equal(
+    tools.dailyReportHrefForDate(
+      tools.parseSidebar(rangeDailySidebar.replace(
+        /  \* 2026-07-06[\s\S]*?(?=  \* 2026-06-27)/,
+        '',
+      )),
+      '20260706',
+    ),
+    '#/20260627-20260706/README',
+    'a range report must use its real range route instead of a synthesized single-day route',
+  );
+  assert.equal(
+    tools.dailyReportHrefForDate(sameEndModel, '20260706'),
+    '#/202607/06/README',
+  );
+  assert.equal(
+    tools.dailyReportDateKeyFromHref('#/202603/06/README'),
+    '20260306',
+  );
+  assert.equal(
+    tools.dailyReportDateKeyFromHref('#/20260701-20260730/README'),
+    '20260701-20260730',
+  );
+  assert.equal(
+    tools.dailyReportDateKeyFromHref('#/202603/06/paper-a'),
+    '',
+  );
+}
+
+function testEmptyDailyReportDateRemainsClickable() {
+  const sidebar = loadSidebarForTest('#/');
+  const tools = sidebar.__test;
+  const model = tools.parseSidebar(emptyDailySidebar);
+  const calendar = tools.buildDailyCalendarView(model, '20260730', '202607', {});
+  const day = calendar.days.find((item) => item.dateKey === '20260730');
+  assert.ok(day);
+  assert.equal(day.hasPapers, false);
+  assert.equal(day.hasReport, true);
+
+  const html = tools.renderBodyHtml(model, {
+    expandedGroups: { conference: false, daily: true },
+    dailyViewMode: 'date',
+    activeDailyDate: '20260730',
+    activeDailyMonth: '202607',
+    activeDailyTag: '__all__',
+    readMap: {},
+    expandedAxisSections: new Set(),
+  });
+  const button = html.match(/<button[^>]*data-calendar-date="20260730"[^>]*>/);
+  assert.ok(button, 'empty report calendar button should render');
+  assert.ok(!/\sdisabled(?:\s|>)/.test(button[0]), 'empty report calendar button should stay enabled');
 }
 
 function testAxisViewsForDailyAndConference() {
@@ -563,6 +647,7 @@ function testDailyDateAndTagClicksExpandCurrentSectionOnlyForDaily() {
   assert.ok(calendarStart > 0 && calendarEnd > calendarStart, 'calendar day handler should be present');
   const calendarBlock = js.slice(calendarStart, calendarEnd);
   assert.ok(calendarBlock.includes('expandCurrentDailyAxisSection('));
+  assert.ok(calendarBlock.includes('navigateToDailyReportDate(calendarDate)'));
 
   const tabStart = js.indexOf("if (tabGroup === 'daily') {");
   const tabEnd = js.indexOf('rerenderSidebarBody(rerenderOptionsForAxisControlClick());', tabStart);
@@ -1144,6 +1229,8 @@ function testActivePaperCanForceOpenTopLevelPanel() {
   assert.ok(block.includes('state.expandedGroups.daily = true'));
   assert.ok(block.includes('state.expandedGroups.conference = true'));
   assert.ok(block.includes("state.activeDailyTag = '__all__';"));
+  assert.ok(block.includes('dailyReportDateKeyFromHref(href)'));
+  assert.ok(block.includes('state.activeDailyMonth = monthKeyFromDateKey(reportDate)'));
 }
 
 function testPanelHeaderClickOnlyChangesSidebarViewState() {
@@ -1551,6 +1638,8 @@ function testReadStatusNormalization() {
 }
 
 testSidebarNavigationContract();
+testDailyReportDateResolutionPrefersActualReportRecords();
+testEmptyDailyReportDateRemainsClickable();
 testAxisViewsForDailyAndConference();
 testHyphenatedConferenceMarkerParsing();
 testAxisTabsRenderUnreadCounts();

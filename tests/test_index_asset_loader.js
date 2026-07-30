@@ -2,6 +2,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+function testInitialDocsifyPreloadRoutesReportsOutsideDocs() {
+  const html = fs.readFileSync('index.html', 'utf8');
+  const start = html.indexOf('window.DPRPrefetchDocsifyShell = function () {');
+  const end = html.indexOf('window.DPRPrefetchDocsifyShell();', start);
+  assert.ok(start > 0 && end > start, 'initial Docsify preloader should be present');
+  const block = html.slice(start, end);
+  assert.ok(block.includes("'report/'"), 'daily report preload should use report/');
+  assert.ok(block.includes("'docs/'"), 'paper preload should stay under docs/');
+}
+
 function extractAssetLoaderScript(html) {
   const scripts = [...String(html).matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   const script = scripts.find((body) => body.includes('window.DPRLoadAssets'));
@@ -126,6 +136,7 @@ async function testJsonAssetsArePrefetchedWithAssetBatch() {
 }
 
 Promise.resolve()
+  .then(testInitialDocsifyPreloadRoutesReportsOutsideDocs)
   .then(testProjectAssetsPreferLocalOnCdnHosts)
   .then(testExplicitCdnBaseStillUsesVendorCdnOnly)
   .then(testVersionedAppAssetsUseImmutableCdnPath)
