@@ -4,20 +4,30 @@ const fs = require('fs');
 const js = fs.readFileSync('app/docsify-plugin.js', 'utf8');
 const css = fs.readFileSync('app/app.css', 'utf8');
 
-function testDailyReportsUseReportDirectory() {
+function testDailyArtifactsUseReportDirectory() {
   assert.ok(
-    /alias:\s*{[\s\S]*README\$'?:\s*'\.\.\/report\//m.test(js),
-    'Docsify should alias daily report README routes to the root report directory',
+    js.includes(
+      "'^/(\\\\d{6}/\\\\d{2}|\\\\d{8}-\\\\d{8})/(.*)$': '../report/$1/$2'",
+    ),
+    'Docsify should alias every daily artifact route to the root report directory',
   );
   const start = js.indexOf('const hrefToMdUrl = (href) => {');
   const end = js.indexOf('const prefetchHref = async (href) => {', start);
   assert.ok(start > 0 && end > start, 'hrefToMdUrl should be present');
   const block = js.slice(start, end);
-  assert.ok(block.includes("'report/'"), 'report prefetches should use report/');
-  assert.ok(block.includes("'docs/'"), 'paper prefetches should remain under docs/');
+  assert.ok(block.includes("'report/'"), 'daily artifact prefetches should use report/');
+  assert.ok(block.includes("'docs/'"), 'non-daily prefetches should remain under docs/');
+  assert.ok(
+    js.includes('paperArtifactUrl(paperId, \'.txt\')'),
+    'PDF text readiness checks should resolve daily text under report/',
+  );
+  assert.ok(
+    js.includes('paperArtifactUrl(paperId, \'.md\')'),
+    'paper markdown sharing should resolve daily markdown under report/',
+  );
 }
 
-testDailyReportsUseReportDirectory();
+testDailyArtifactsUseReportDirectory();
 
 function testPrefetchCachesMissingMarkdown() {
   const start = js.indexOf('const prefetchHref = async (href) => {');

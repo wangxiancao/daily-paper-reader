@@ -11,6 +11,12 @@ window.PrivateDiscussionChat = (function () {
   const MAX_RECENT_QUESTIONS = 10; // 展示与保存都只保留最近 10 个（用户诉求）
   const MAX_PINNED_QUESTIONS = 50; // 防止无限增长
 
+  const paperArtifactTextUrl = (paperId) => {
+    const id = String(paperId || '').replace(/^\/+/, '');
+    const isDaily = /^(?:\d{6}\/\d{2}|\d{8}-\d{8})(?:\/|$)/i.test(id);
+    return `${isDaily ? 'report' : 'docs'}/${id}.txt`;
+  };
+
   const resizeChatInput = (input) => {
     if (!input) return;
     const style = window.getComputedStyle ? window.getComputedStyle(input) : null;
@@ -842,10 +848,10 @@ window.PrivateDiscussionChat = (function () {
       return;
     }
 
-    // 优先使用与后端一致的 .txt 抽取全文作为上下文（不截断）
+    // 优先使用与后端一致的 report/docs 全文产物作为上下文（不截断）
     if (paperId) {
       try {
-        const txtUrl = `docs/${paperId}.txt`;
+        const txtUrl = paperArtifactTextUrl(paperId);
         const resp = await fetch(txtUrl);
         if (resp.ok) {
           const txt = await resp.text();

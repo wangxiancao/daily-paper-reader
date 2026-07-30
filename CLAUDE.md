@@ -57,8 +57,8 @@
   │       ↓ archive/<date>/recommend/
   │
   └─ [Step 6] 生成论文页与日报             docsify markdown + 日报 + 图表
-          ↓ docs/<date>/ 论文页 + report/<date>/README.md 日报
-          ↓ docs/_sidebar.md + docs/README.md（仅日报入口）
+          ↓ report/<date>/ 日报 + 论文页 + 全文 + 元数据
+          ↓ docs/assets/ 共享图表 + docs/_sidebar.md + docs/README.md（仅日报入口）
           ↓ git commit + push → GitHub Pages 自动部署
 ```
 
@@ -127,7 +127,7 @@
 - **并发生成**：`ThreadPoolExecutor`，每篇独立 `DeepSeekClient` 避免多线程竞争
 - **图表提取**：PaperCropper + DocLayout-YOLO → PyMuPDF 兜底，全链 `continue-on-error`
 - **幂等可重入**：`upsert_auto_block` / `upsert_front_matter_field` 只改目标段不重写全文
-- **产物路径**：论文页 `docs/<date>/<paper_id>.md`，日报 `report/<date>/README.md`，站点索引 `docs/README.md` / `docs/_sidebar.md`
+- **产物路径**：完整日期批次 `report/<date>/`（日报、论文 `.md/.txt`、元数据），共享图表 `docs/assets/`，站点索引 `docs/README.md` / `docs/_sidebar.md`
 
 ### 8. 多源后端抽象 `src/source_config.py` + `source_backend_router.py` + `supabase_source.py`
 
@@ -330,7 +330,7 @@ systemctl restart daily-paper-reader-local.service
 | `dpr-maintain-arxiv.timer` | 00:30 / 08:30 / 16:30 | 抓 arxiv 入库（`--fetch-days 9 --retention-days 180`）|
 | `dpr-maintain-chemrxiv.timer` | 01:30 | 抓 chemrxiv 入库（CrossRef DOI 前缀路线）|
 | `dpr-maintain-crossref.timer` | 01:45 / 09:45 / 17:45 | 抓 crossref 入库（期刊 ISSN 路线）|
-| `dpr-daily.timer` | 08:30 | 生成论文页与日报（`main.py`：召回 → rerank → LLM 精炼 → `docs/<日期>/` 论文页 + `report/<日期>/README.md` 日报）|
+| `dpr-daily.timer` | 08:30 | 生成完整日报批次（`main.py`：召回 → rerank → LLM 精炼 → `report/<日期>/` 日报、论文页、全文与元数据）|
 
 时序设计：凌晨三源 maintain（00:30→01:45）依次抓完最新数据 → 08:30 生成日报（选 CST 08:30 = UTC 00:30，让 `main.py` 的 `datetime.now(timezone.utc).date()` 落在当天，token 对齐当天 CST，避免凌晨跑导致 token 落后一天）。所有 service 都设 `Environment=PYTHONPATH=src`（依赖 `src/sitecustomize.py` 自动加载 `.env`）、`--retention-days 180`（防回填数据被 cleanup 删除）。timer 都设 `Persistent=true`（错过后开机补跑）。
 

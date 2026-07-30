@@ -3,12 +3,11 @@
 window.$docsify = {
   name: 'Daily Paper Reader',
   repo: '',
-  // 论文文档与侧边栏存放在 docs/ 下
-  basePath: 'docs/', // 所有 Markdown 路由以 docs/ 为前缀
-  // 日报保存在仓库根目录 report/，仅将日期 README 路由映射到该目录。
-  // 论文页仍由 docs/ 提供，保持既有链接与 Zotero/问答链路不变。
+  // 站点入口、侧边栏和共享资源存放在 docs/；每日完整批次存放在 report/。
+  basePath: 'docs/',
+  // URL 保持不变，日期批次的 README、论文 Markdown、全文和元数据统一映射到 report/。
   alias: {
-    '^/(\\d{6}/\\d{2}|\\d{8}-\\d{8})/README$': '../report/$1/README',
+    '^/(\\d{6}/\\d{2}|\\d{8}-\\d{8})/(.*)$': '../report/$1/$2',
   },
   loadSidebar: false, // sidebar 由 app/dpr-sidebar.js 接管
   // 只在侧边栏展示论文列表标题，不展示文内小节（例如 Abstract）
@@ -1270,6 +1269,17 @@ window.$docsify = {
         return String(bp || 'docs/');
       };
 
+      const isDailyArtifactPath = (value) =>
+        /^(?:\d{6}\/\d{2}|\d{8}-\d{8})(?:\/|$)/i.test(
+          String(value || '').replace(/^\/+/, ''),
+        );
+
+      const paperArtifactUrl = (paperId, extension) => {
+        const id = String(paperId || '').replace(/^\/+/, '');
+        const root = isDailyArtifactPath(id) ? 'report/' : getDocsifyBasePath();
+        return joinUrlPath(root, `${id}${extension || ''}`);
+      };
+
       const buildDocsUrl = (rel) => {
         try {
           const baseHref = window.location.href.split('#')[0];
@@ -1280,7 +1290,7 @@ window.$docsify = {
       };
 
       const fetchPaperMarkdownById = async (paperId) => {
-        const rel = joinUrlPath(getDocsifyBasePath(), `${paperId}.md`);
+        const rel = paperArtifactUrl(paperId, '.md');
         const url = buildDocsUrl(rel);
         const res = await fetch(url, { cache: 'no-store' });
         if (!res.ok) throw new Error(`无法读取文章 Markdown（HTTP ${res.status}）`);
@@ -2080,8 +2090,7 @@ window.$docsify = {
         const m = h.match(/^#\/(.+)$/);
         if (!m) return '';
         const file = m[1].replace(/\/$/, '') + '.md';
-        const isDailyReportFile = /^(?:\d{6}\/\d{2}|\d{8}-\d{8})\/README\.md$/i.test(file);
-        return (isDailyReportFile ? 'report/' : 'docs/') + file;
+        return (isDailyArtifactPath(file) ? 'report/' : 'docs/') + file;
       };
 
       const prefetchHref = async (href) => {
@@ -3047,7 +3056,7 @@ window.$docsify = {
         return pages.join('\n\n');
       };
 
-      // POST 提取到的正文到本地后端（后端写 docs/<paperId>.txt）。
+      // POST 提取到的正文到本地后端（日常论文写 report/，其它页面写 docs/）。
       const postPaperTextToBackend = async (paperId, text) => {
         try {
           const controller = new AbortController();
@@ -3072,12 +3081,15 @@ window.$docsify = {
         }
       };
 
-      // 幂等检查：进入页面时探测 docs/<paperId>.txt 是否已存在。
-      // 路径必须与 chat.discussion.js 的 fetch(`docs/${paperId}.txt`) 完全一致。
+      // 幂等检查：进入页面时按论文类型探测 report/ 或 docs/ 下的全文。
+      // 路径必须与 chat.discussion.js 的解析规则完全一致。
       const checkPaperTextExists = async (paperId) => {
         if (!paperId) return false;
         try {
-          const res = await fetch(`docs/${paperId}.txt`, { method: 'GET', cache: 'no-store' });
+          const res = await fetch(paperArtifactUrl(paperId, '.txt'), {
+            method: 'GET',
+            cache: 'no-store',
+          });
           if (!res.ok) return false;
           const txt = await res.text();
           return !!(txt && txt.trim());
@@ -3527,12 +3539,12 @@ window.$docsify = {
           renderMathInEl(root || mainContent);
         }
 
-        // 论文页标题条排版（只对 docs/YYYYMM/DD/*.md 生效）
+        // 论文页标题条排版（对日期批次与会议论文 Markdown 生效）
         applyPaperTitleBar();
         bindPdfPreviewToggle();
         bindPdfTextExtractor();
 
-        // PDF 正文幂等检查：若 docs/<paperId>.txt 已存在，给下载按钮挂上「✓ 正文就绪」徽标
+        // PDF 正文幂等检查：若对应产物目录下的全文已存在，显示「✓ 正文就绪」徽标。
         if (isPaperPage) {
           const pid = paperId;
           const extractBadge = document.querySelector('[data-pdf-extract-badge]');

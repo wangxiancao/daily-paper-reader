@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 class GenerateDocsMetaParseTest(unittest.TestCase):
@@ -91,7 +92,7 @@ class GenerateDocsMetaParseTest(unittest.TestCase):
             self.assertNotIn("Paper A", content)
             self.assertNotIn("今日简报", content)
 
-    def test_backfill_moves_legacy_single_and_range_reports_out_of_docs(self):
+    def test_backfill_moves_complete_single_and_range_outputs_out_of_docs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             docs_dir = root / "docs"
@@ -102,22 +103,83 @@ class GenerateDocsMetaParseTest(unittest.TestCase):
             date_range.parent.mkdir(parents=True)
             single.write_text("# 日报 · 2026-07-30\n", encoding="utf-8")
             date_range.write_text("# 日报 · 2026-07-01 ~ 2026-07-30\n", encoding="utf-8")
+            (single.parent / "paper.md").write_text("# Paper\n", encoding="utf-8")
+            (single.parent / "paper.txt").write_text("full text\n", encoding="utf-8")
+            (single.parent / "papers.meta.json").write_text(
+                '{"count": 1}\n',
+                encoding="utf-8",
+            )
+            (date_range.parent / "range-paper.md").write_text(
+                "# Range Paper\n",
+                encoding="utf-8",
+            )
 
             migrated = self.mod.backfill_history_day_reports(
                 str(docs_dir),
                 str(report_dir),
             )
 
-            self.assertEqual(migrated, 2)
-            self.assertFalse(single.exists())
-            self.assertFalse(date_range.exists())
+            self.assertEqual(migrated, 6)
+            self.assertFalse((docs_dir / "202607").exists())
+            self.assertFalse((docs_dir / "20260701-20260730").exists())
             self.assertEqual(
                 (report_dir / "202607" / "30" / "README.md").read_text(encoding="utf-8"),
                 "# 日报 · 2026-07-30\n",
             )
             self.assertEqual(
+                (report_dir / "202607" / "30" / "paper.txt").read_text(encoding="utf-8"),
+                "full text\n",
+            )
+            self.assertTrue((report_dir / "202607" / "30" / "paper.md").exists())
+            self.assertTrue((report_dir / "202607" / "30" / "papers.meta.json").exists())
+            self.assertEqual(
                 (report_dir / "20260701-20260730" / "README.md").read_text(encoding="utf-8"),
                 "# 日报 · 2026-07-01 ~ 2026-07-30\n",
+            )
+            self.assertTrue(
+                (report_dir / "20260701-20260730" / "range-paper.md").exists()
+            )
+
+    def test_process_paper_writes_daily_files_to_report_and_media_to_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report_dir = root / "report"
+            docs_dir = root / "docs"
+            paper = {
+                "id": "2607.00001v1",
+                "title": "A Report Storage Test",
+                "abstract": "Storage contract.",
+                "authors": ["Test Author"],
+                "published": "2026-07-30",
+                "llm_tags": [],
+            }
+
+            with patch.object(
+                self.mod,
+                "maybe_generate_paper_media",
+                return_value=([], []),
+            ) as media_mock:
+                paper_id, _title = self.mod.process_paper(
+                    paper,
+                    "quick",
+                    "20260730",
+                    str(report_dir),
+                    glance_only=True,
+                    media_docs_dir=str(docs_dir),
+                )
+
+            expected = (
+                report_dir
+                / "202607"
+                / "30"
+                / "2607.00001v1-a-report-storage-test.md"
+            )
+            self.assertTrue(expected.exists())
+            self.assertFalse((docs_dir / "202607").exists())
+            self.assertEqual(paper_id, "202607/30/2607.00001v1-a-report-storage-test")
+            self.assertEqual(
+                media_mock.call_args.kwargs["docs_dir"],
+                str(docs_dir),
             )
 
     def test_cleanup_empty_paper_output_removes_zero_count_index_and_directory(self):
@@ -159,14 +221,33 @@ class GenerateDocsMetaParseTest(unittest.TestCase):
             self.assertTrue(meta.exists())
 
     def test_parse_meta_from_front_matter(self):
-        md_path = Path("docs/201706/12/1706.03762v1-attention-is-all-you-need.md")
-        item = self.mod._parse_generated_md_to_meta(str(md_path), "pid", "quick")
-        self.assertEqual(item["title_en"], "Attention Is All You Need")
-        self.assertTrue(item["authors"].startswith("Ashish Vaswani"))
-        self.assertIn("query:transformer", item["tags"])
-        self.assertEqual(item["date"], "20170612")
-        self.assertIn("https://arxiv.org/pdf", item["pdf"])
-        self.assertEqual(item["selection_source"], "fresh_fetch")
+        with tempfile.TemporaryDirectory() as tmp:
+            md_path = Path(tmp) / "paper.md"
+            md_path.write_text(
+                "\n".join(
+                    [
+                        "---",
+                        'title: "Attention Is All You Need"',
+                        'authors: "Ashish Vaswani, Noam Shazeer"',
+                        "date: 20170612",
+                        "pdf: https://arxiv.org/pdf/1706.03762",
+                        'tags: ["query:transformer"]',
+                        "selection_source: fresh_fetch",
+                        "---",
+                        "",
+                        "## Abstract",
+                        "Transformer abstract.",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            item = self.mod._parse_generated_md_to_meta(str(md_path), "pid", "quick")
+            self.assertEqual(item["title_en"], "Attention Is All You Need")
+            self.assertTrue(item["authors"].startswith("Ashish Vaswani"))
+            self.assertIn("query:transformer", item["tags"])
+            self.assertEqual(item["date"], "20170612")
+            self.assertIn("https://arxiv.org/pdf", item["pdf"])
+            self.assertEqual(item["selection_source"], "fresh_fetch")
 
     def test_parse_fallback_to_legacy_meta_lines(self):
         with tempfile.TemporaryDirectory() as d:

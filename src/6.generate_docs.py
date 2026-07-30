@@ -6,6 +6,7 @@ import html
 import json
 import math
 import os
+import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
@@ -1502,16 +1503,18 @@ def process_paper(
     paper: Dict[str, Any],
     section: str,
     date_str: str,
-    docs_dir: str,
+    output_dir: str,
     glance_only: bool = False,
     force_glance: bool = False,
+    media_docs_dir: str | None = None,
 ) -> Tuple[str, str]:
     title = (paper.get("title") or "").strip()
     arxiv_id = str(paper.get("id") or paper.get("paper_id") or "").strip()
-    md_path, txt_path, paper_id = prepare_paper_paths(docs_dir, date_str, title, arxiv_id)
+    md_path, txt_path, paper_id = prepare_paper_paths(output_dir, date_str, title, arxiv_id)
     abstract_en = (paper.get("abstract") or "").strip()
     pdf_url = str(paper.get("pdf_url") or paper.get("link") or "").strip()
     paper_llm_client = create_llm_client()
+    shared_media_root = media_docs_dir or output_dir
 
     glance = ""
 
@@ -1536,7 +1539,7 @@ def process_paper(
         if not has_figures_json or not has_tables_json:
             figures, tables = maybe_generate_paper_media(
                 paper,
-                docs_dir=docs_dir,
+                docs_dir=shared_media_root,
                 paper_id=paper_id,
                 pdf_url=pdf_url,
             )
@@ -1706,7 +1709,7 @@ def process_paper(
                 pass
         figures, tables = maybe_generate_paper_media(
             paper,
-            docs_dir=docs_dir,
+            docs_dir=shared_media_root,
             paper_id=paper_id,
             pdf_url=pdf_url,
         )
@@ -1729,7 +1732,7 @@ def process_paper(
     ensure_text_content(pdf_url, txt_path)
     figures, tables = maybe_generate_paper_media(
         paper,
-        docs_dir=docs_dir,
+        docs_dir=shared_media_root,
         paper_id=paper_id,
         pdf_url=pdf_url,
     )
@@ -2178,94 +2181,142 @@ def write_run_daily_log(
     return out_path
 
 
-def _move_legacy_report(legacy_readme: str, report_readme: str) -> bool:
-    if not os.path.isfile(legacy_readme):
+def _remove_empty_tree(root_dir: str, stop_dir: str) -> None:
+    root_abs = os.path.abspath(root_dir)
+    stop_abs = os.path.abspath(stop_dir)
+    current = root_abs
+    while current != stop_abs and current.startswith(stop_abs + os.sep):
+        if not os.path.isdir(current) or os.listdir(current):
+            return
+        os.rmdir(current)
+        current = os.path.dirname(current)
+
+
+def _migrate_daily_output_tree(source_dir: str, destination_dir: str) -> int:
+    if not os.path.isdir(source_dir):
+        return 0
+
+    migrated = 0
+    for root, _dirs, files in os.walk(source_dir):
+        relative_root = os.path.relpath(root, source_dir)
+        target_root = (
+            destination_dir
+            if relative_root == "."
+            else os.path.join(destination_dir, relative_root)
+        )
+        for filename in files:
+            source_path = os.path.join(root, filename)
+            target_path = os.path.join(target_root, filename)
+            os.makedirs(os.path.dirname(target_path), exist_ok=True)
+            if os.path.exists(target_path):
+                # report 是迁移后的唯一真源；若已存在同名产物，保留 report 版本并清掉旧副本。
+                os.remove(source_path)
+            else:
+                shutil.move(source_path, target_path)
+            migrated += 1
+
+    for root, _dirs, _files in os.walk(source_dir, topdown=False):
+        if not os.listdir(root):
+            os.rmdir(root)
+    return migrated
+
+
+def migrate_legacy_daily_outputs(docs_dir: str, report_dir: str) -> int:
+    """将 docs 下全部单日/区间日报产物迁移到 report，保留 docs 的共享站点资源。"""
+    if not os.path.isdir(docs_dir):
+        return 0
+
+    migrated = 0
+    for name in sorted(os.listdir(docs_dir)):
+        source_path = os.path.join(docs_dir, name)
+        if RANGE_DATE_RE.fullmatch(name) and os.path.isdir(source_path):
+            migrated += _migrate_daily_output_tree(
+                source_path,
+                os.path.join(report_dir, name),
+            )
+            continue
+        if not re.fullmatch(r"\d{6}", name) or not os.path.isdir(source_path):
+            continue
+        for day in sorted(os.listdir(source_path)):
+            day_path = os.path.join(source_path, day)
+            if not re.fullmatch(r"\d{2}", day) or not os.path.isdir(day_path):
+                continue
+            migrated += _migrate_daily_output_tree(
+                day_path,
+                os.path.join(report_dir, name, day),
+            )
+        _remove_empty_tree(source_path, docs_dir)
+    return migrated
+
+
+def _write_backfilled_report_readme(report_dir: str, date_token: str) -> bool:
+    day_path, report_readme = prepare_day_report_paths(report_dir, date_token)
+    if os.path.exists(report_readme) or not os.path.isdir(day_path):
         return False
-    os.makedirs(os.path.dirname(report_readme), exist_ok=True)
-    if os.path.exists(report_readme):
-        os.remove(legacy_readme)
-        return False
-    os.replace(legacy_readme, report_readme)
+
+    paper_files = sorted(
+        filename
+        for filename in os.listdir(day_path)
+        if filename.lower().endswith(".md")
+        and filename.upper() != "README.MD"
+        and not filename.startswith("_")
+    )
+    if RANGE_DATE_RE.fullmatch(date_token):
+        route_prefix = date_token
+    else:
+        route_prefix = f"{date_token[:6]}/{date_token[6:]}"
+
+    lines = [f"# 日报 · {format_date_str(date_token)}", ""]
+    lines.append("- 该日报为历史补齐版本（由已有文档自动生成）。")
+    lines.append(f"- 论文数量：{len(paper_files)}")
+    lines.append("")
+    lines.append("## 论文列表")
+    if paper_files:
+        for index, filename in enumerate(paper_files, start=1):
+            basename = filename[:-3]
+            title_guess = re.sub(
+                r"^[0-9]{4}\.[0-9]{5}v[0-9]-",
+                "",
+                basename,
+            ).replace("-", " ").strip()
+            title_guess = title_guess or basename
+            paper_id = f"{route_prefix}/{basename}"
+            lines.append(
+                f"{index}. [{title_guess}]({build_docsify_id_href(paper_id)})"
+            )
+    else:
+        lines.append("- 当天目录暂无论文文档。")
+    lines.append("")
+
+    os.makedirs(day_path, exist_ok=True)
+    with open(report_readme, "w", encoding="utf-8") as file:
+        file.write("\n".join(lines))
     return True
 
 
 def backfill_history_day_reports(docs_dir: str, report_dir: str) -> int:
     """
-    将旧的 docs 日期 README 迁移到 report，并为缺失的单日历史报告补齐 README。
-    补齐不依赖 LLM，只基于 docs 中已存在的论文 markdown 文件生成简版日报。
+    将旧的 docs 日期批次完整迁移到 report，并为缺失的历史报告补齐 README。
+    补齐不依赖 LLM，只基于 report 中已迁移的论文 markdown 文件生成简版日报。
     """
-    if not os.path.isdir(docs_dir):
-        return 0
+    changed = migrate_legacy_daily_outputs(docs_dir, report_dir)
+    if not os.path.isdir(report_dir):
+        return changed
 
-    created = 0
-    range_dirs = sorted(
-        [d for d in os.listdir(docs_dir) if RANGE_DATE_RE.fullmatch(d)],
-        reverse=True,
-    )
-    for range_dir in range_dirs:
-        legacy_readme = os.path.join(docs_dir, range_dir, "README.md")
-        _, report_readme = prepare_day_report_paths(report_dir, range_dir)
-        if _move_legacy_report(legacy_readme, report_readme):
-            created += 1
-
-    ym_dirs = sorted(
-        [d for d in os.listdir(docs_dir) if re.fullmatch(r"\d{6}", d)],
-        reverse=True,
-    )
-    for ym in ym_dirs:
-        ym_path = os.path.join(docs_dir, ym)
-        if not os.path.isdir(ym_path):
+    for name in sorted(os.listdir(report_dir)):
+        range_path = os.path.join(report_dir, name)
+        if RANGE_DATE_RE.fullmatch(name) and os.path.isdir(range_path):
+            if _write_backfilled_report_readme(report_dir, name):
+                changed += 1
             continue
-        day_dirs = sorted(
-            [d for d in os.listdir(ym_path) if re.fullmatch(r"\d{2}", d)],
-            reverse=True,
-        )
-        for day in day_dirs:
-            day_path = os.path.join(ym_path, day)
-            if not os.path.isdir(day_path):
-                continue
-            legacy_readme = os.path.join(day_path, "README.md")
-            date8 = f"{ym}{day}"
-            _, report_readme = prepare_day_report_paths(report_dir, date8)
-            if _move_legacy_report(legacy_readme, report_readme):
-                created += 1
-                continue
-            if os.path.exists(report_readme):
-                continue
-
-            paper_files = sorted(
-                [
-                    fn
-                    for fn in os.listdir(day_path)
-                    if fn.lower().endswith(".md")
-                    and fn.upper() != "README.MD"
-                    and not fn.startswith("_")
-                ]
-            )
-
-            date_label = format_date_str(date8)
-            lines = [f"# 日报 · {date_label}", ""]
-            lines.append("- 该日报为历史补齐版本（由已有文档自动生成）。")
-            lines.append(f"- 论文数量：{len(paper_files)}")
-            lines.append("")
-            lines.append("## 论文列表")
-            if paper_files:
-                for idx, fn in enumerate(paper_files, start=1):
-                    base = fn[:-3]
-                    # 尽量从文件名恢复标题（保留 slug，可点击）
-                    title_guess = re.sub(r"^[0-9]{4}\.[0-9]{5}v[0-9]-", "", base).replace("-", " ").strip()
-                    title_guess = title_guess or base
-                    lines.append(f"{idx}. [{title_guess}]({build_docsify_id_href(f'{ym}/{day}/{base}')})")
-            else:
-                lines.append("- 当天目录暂无论文文档。")
-            lines.append("")
-
-            os.makedirs(os.path.dirname(report_readme), exist_ok=True)
-            with open(report_readme, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines))
-            created += 1
-
-    return created
+        if not re.fullmatch(r"\d{6}", name) or not os.path.isdir(range_path):
+            continue
+        for day in sorted(os.listdir(range_path)):
+            day_path = os.path.join(range_path, day)
+            if re.fullmatch(r"\d{2}", day) and os.path.isdir(day_path):
+                if _write_backfilled_report_readme(report_dir, f"{name}{day}"):
+                    changed += 1
+    return changed
 
 
 def _extract_md_section(md_text: str, heading: str) -> str:
@@ -2525,16 +2576,16 @@ def _parse_generated_md_to_meta(
 
 
 def write_day_meta_index_json(
-    docs_dir: str,
+    output_dir: str,
     date_str: str,
     date_label: str | None,
     deep_list: List[Dict[str, Any]],
     quick_list: List[Dict[str, Any]],
 ) -> str:
     """
-    在对应的 docs 日期目录下生成索引 JSON 文件，供前端一键下载。
+    在对应的 report 日期目录下生成索引 JSON 文件，供前端一键下载。
     """
-    target_dir = resolve_paper_output_dir(docs_dir, date_str)
+    target_dir = resolve_paper_output_dir(output_dir, date_str)
     os.makedirs(target_dir, exist_ok=True)
     out_path = os.path.join(target_dir, "papers.meta.json")
 
@@ -2547,7 +2598,7 @@ def write_day_meta_index_json(
             try:
                 title = (paper.get("title") or "").strip()
                 arxiv_id = str(paper.get("id") or paper.get("paper_id") or "").strip()
-                md_path, _, pid = prepare_paper_paths(docs_dir, date_str, title, arxiv_id)
+                md_path, _, pid = prepare_paper_paths(output_dir, date_str, title, arxiv_id)
                 item = _parse_generated_md_to_meta(
                     md_path,
                     pid,
@@ -2657,7 +2708,7 @@ def main() -> None:
     report_dir = args.report_dir or resolve_report_dir()
     created_reports = backfill_history_day_reports(docs_dir, report_dir)
     if created_reports > 0:
-        log(f"[INFO] 已补齐历史日报 README：{created_reports} 个")
+        log(f"[INFO] 已迁移/补齐历史日报产物：{created_reports} 个")
 
     if args.paper_id:
         log_substep("6.p", "单篇论文生成", "START")
@@ -2683,9 +2734,10 @@ def main() -> None:
                 paper,
                 section,
                 single_date,
-                docs_dir,
+                report_dir,
                 glance_only=args.glance_only,
                 force_glance=args.force_glance,
+                media_docs_dir=docs_dir,
             )
             log(f"[OK] 单篇论文已生成：{paper_title}（{paper_id}），date={single_date}，section={section}")
             log_substep("6.p", "单篇论文生成", "END")
@@ -2732,7 +2784,7 @@ def main() -> None:
             for paper in lst:
                 title = (paper.get("title") or "").strip()
                 arxiv_id = str(paper.get("id") or paper.get("paper_id") or "").strip()
-                md_path, _, _ = prepare_paper_paths(docs_dir, date_str, title, arxiv_id)
+                md_path, _, _ = prepare_paper_paths(report_dir, date_str, title, arxiv_id)
                 if not os.path.exists(md_path):
                     continue
                 total_files += 1
@@ -2774,9 +2826,10 @@ def main() -> None:
                     paper,
                     section,
                     date_str,
-                    docs_dir,
+                    report_dir,
                     args.glance_only,
                     args.force_glance,
+                    docs_dir,
                 )
                 futures[future] = (index, paper)
 
@@ -2801,14 +2854,14 @@ def main() -> None:
         for paper in deep_list:
             title = (paper.get("title") or "").strip()
             arxiv_id = str(paper.get("id") or paper.get("paper_id") or "").strip()
-            _, _, pid = prepare_paper_paths(docs_dir, date_str, title, arxiv_id)
+            _, _, pid = prepare_paper_paths(report_dir, date_str, title, arxiv_id)
             sidebar_evidence_by_id[str(pid).strip()] = get_paper_sidebar_evidence(paper)
             deep_entries.append((pid, title, extract_sidebar_tags(paper)))
 
         for paper in quick_list:
             title = (paper.get("title") or "").strip()
             arxiv_id = str(paper.get("id") or paper.get("paper_id") or "").strip()
-            _, _, pid = prepare_paper_paths(docs_dir, date_str, title, arxiv_id)
+            _, _, pid = prepare_paper_paths(report_dir, date_str, title, arxiv_id)
             sidebar_evidence_by_id[str(pid).strip()] = get_paper_sidebar_evidence(paper)
             quick_entries.append((pid, title, extract_sidebar_tags(paper)))
         log_substep("6.3", "跳过生成文章（仅更新侧边栏）", "SKIP")
@@ -2864,15 +2917,15 @@ def main() -> None:
     try:
         if deep_list or quick_list:
             out_path = write_day_meta_index_json(
-                docs_dir,
+                report_dir,
                 date_str,
                 args.sidebar_date_label,
                 deep_list,
                 quick_list,
             )
             log(f"[OK] meta index saved: {out_path}")
-        elif cleanup_empty_paper_output(docs_dir, date_str):
-            log("[INFO] 本次无论文，已清理 docs 中的空论文索引目录。")
+        elif cleanup_empty_paper_output(report_dir, date_str):
+            log("[INFO] 本次无论文，已清理 report 中的空论文索引目录。")
         else:
             log("[INFO] 本次无论文，不生成空 papers.meta.json。")
     except Exception as e:

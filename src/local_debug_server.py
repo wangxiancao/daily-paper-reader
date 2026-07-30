@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -29,6 +30,20 @@ CONFIG_PATH = ROOT_DIR / "config.yaml"
 SECRET_PATH = ROOT_DIR / "secret.private"
 ENV_PATH = ROOT_DIR / ".env"
 DEEPSEEK_KEY_PATH = ROOT_DIR / ".env.deepseek-key"
+DAILY_PAPER_ID_RE = re.compile(
+    r"^(?:\d{6}/\d{2}|\d{8}-\d{8})/.+",
+    re.IGNORECASE,
+)
+
+
+def resolve_paper_text_path(
+    paper_id: str,
+    root_dir: Path = ROOT_DIR,
+) -> tuple[Path, str]:
+    root = Path(root_dir)
+    storage_name = "report" if DAILY_PAPER_ID_RE.fullmatch(paper_id) else "docs"
+    target = root / storage_name / f"{paper_id}.txt"
+    return target, target.relative_to(root).as_posix()
 
 
 def utc_now() -> str:
@@ -553,19 +568,18 @@ class Handler(SimpleHTTPRequestHandler):
         if not paper_id:
             return self._json({"ok": False, "reason": "missing paperId"}, status=400)
         # Path security: only allow safe characters, deny ".."
-        import re
         if not re.fullmatch(r"[A-Za-z0-9._\-\/]+", paper_id) or ".." in paper_id:
             return self._json({"ok": False, "reason": "invalid paperId"})
-        # Security: reject absolute paths or paths that escape docs/
-        abs_path = (ROOT_DIR / "docs" / paper_id).resolve()
-        docs_dir = (ROOT_DIR / "docs").resolve()
-        if not str(abs_path).startswith(str(docs_dir) + os.sep) and abs_path != docs_dir:
+        target, relative_path = resolve_paper_text_path(paper_id)
+        storage_dir = (ROOT_DIR / relative_path.split("/", 1)[0]).resolve()
+        abs_path = target.resolve()
+        # Security: reject absolute paths or paths escaping the selected product root.
+        if abs_path != storage_dir and storage_dir not in abs_path.parents:
             return self._json({"ok": False, "reason": "invalid paperId"})
-        target = ROOT_DIR / "docs" / f"{paper_id}.txt"
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-            return self._json({"ok": True, "path": f"docs/{paper_id}.txt"})
+            return self._json({"ok": True, "path": relative_path})
         except Exception as exc:
             return self._json({"ok": False, "reason": str(exc)}, status=500)
 
