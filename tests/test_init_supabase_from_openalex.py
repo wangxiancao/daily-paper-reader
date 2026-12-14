@@ -23,6 +23,8 @@ class InitSupabaseFromOpenAlexTest(unittest.TestCase):
         src_dir = root / "src"
         if str(src_dir) not in sys.path:
             sys.path.insert(0, str(src_dir))
+        if str(src_dir / "maintain") not in sys.path:
+            sys.path.insert(0, str(src_dir / "maintain"))
         cls.init_mod = _load_module(
             "init_openalex_supabase_mod",
             src_dir / "maintain" / "init_openalex.py",
@@ -48,7 +50,9 @@ class InitSupabaseFromOpenAlexTest(unittest.TestCase):
                 "--skip-fetch",
                 "--no-embeddings",
             ]
-            with patch.object(sys, "argv", argv), patch.object(
+            with patch.dict(os.environ, {"SUPABASE_SERVICE_KEY": "test-service-key"}), patch.object(
+                sys, "argv", argv
+            ), patch.object(
                 self.init_mod, "run_step", side_effect=lambda label, cmd: calls.append((label, cmd))
             ):
                 self.init_mod.main()
@@ -63,7 +67,9 @@ class InitSupabaseFromOpenAlexTest(unittest.TestCase):
             # 0 篇新增时不调用 sync
             raw_path.write_text("[]", encoding="utf-8")
             calls.clear()
-            with patch.object(sys, "argv", argv), patch.object(
+            with patch.dict(os.environ, {"SUPABASE_SERVICE_KEY": "test-service-key"}), patch.object(
+                sys, "argv", argv
+            ), patch.object(
                 self.init_mod, "run_step", side_effect=lambda label, cmd: calls.append((label, cmd))
             ):
                 self.init_mod.main()
@@ -87,6 +93,30 @@ class InitSupabaseFromOpenAlexTest(unittest.TestCase):
         self.assertEqual(events[1][0], "cleanup")
         self.assertEqual(events[1][1]["backend_key"], "openalex")
         self.assertEqual(events[1][1]["retention_days"], 365)
+
+
+    def test_entry_maps_openalex_service_key_env(self):
+        argv = ["openalex.py", "--fetch-days", "3", "--run-date", "20261214"]
+        with patch.dict(os.environ, {"DPR_OPENALEX_SUPABASE_SERVICE_KEY": "sb_secret_test"}, clear=True), patch.object(
+            sys, "argv", argv
+        ), patch.object(self.entry_mod, "run_step"), patch.object(self.entry_mod, "cleanup_backend"):
+            self.entry_mod.main()
+            self.assertEqual(os.environ.get("SUPABASE_SERVICE_KEY"), "sb_secret_test")
+
+    def test_init_fails_loudly_when_rows_exist_without_service_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_path = pathlib.Path(tmp) / "raw.json"
+            raw_path.write_text(
+                json.dumps([{"id": "openalex-W1", "title": "Test"}]),
+                encoding="utf-8",
+            )
+            argv = [
+                "init_openalex.py", "--days", "3", "--date", "20261214",
+                "--raw-input", str(raw_path), "--skip-fetch",
+            ]
+            with patch.dict(os.environ, {}, clear=True), patch.object(sys, "argv", argv):
+                with self.assertRaisesRegex(RuntimeError, "缺少 SUPABASE_SERVICE_KEY"):
+                    self.init_mod.main()
 
 
 if __name__ == "__main__":

@@ -101,6 +101,11 @@ def main() -> None:
     if fetch_count <= 0:
         print("[INFO] 本次 OpenAlex 抓取无新增论文，已跳过 Supabase 同步。", flush=True)
         return
+    if not str(os.getenv("SUPABASE_SERVICE_KEY") or "").strip():
+        raise RuntimeError(
+            f"已抓取 {fetch_count} 篇 OpenAlex 论文，但缺少 SUPABASE_SERVICE_KEY / "
+            "DPR_OPENALEX_SUPABASE_SERVICE_KEY，拒绝静默跳过同步。请先运行 scripts/setup_openalex_supabase.sh。"
+        )
 
     sync_cmd = [
         python,

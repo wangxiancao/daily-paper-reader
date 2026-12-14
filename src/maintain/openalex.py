@@ -28,6 +28,17 @@ def main() -> None:
 
     run_date = str(args.run_date or TODAY_STR).strip() or TODAY_STR
     os.environ["DPR_RUN_DATE"] = run_date
+
+    # 本地运行时兼容 .env 中的 DPR_OPENALEX_* 变量名（GitHub Actions 中已显式映射为 SUPABASE_*）。
+    if not str(os.getenv("SUPABASE_SERVICE_KEY") or "").strip():
+        fallback_service_key = str(os.getenv("DPR_OPENALEX_SUPABASE_SERVICE_KEY") or "").strip()
+        if fallback_service_key:
+            os.environ["SUPABASE_SERVICE_KEY"] = fallback_service_key
+    if not str(os.getenv("SUPABASE_URL") or "").strip():
+        fallback_url = str(os.getenv("DPR_OPENALEX_SUPABASE_URL") or "").strip()
+        if fallback_url:
+            os.environ["SUPABASE_URL"] = fallback_url
+
     raw_path = str(args.raw_input or "").strip() or default_raw_path("openalex_papers", run_date)
     if not os.path.isabs(raw_path):
         raw_path = os.path.abspath(raw_path)
