@@ -1,0 +1,1730 @@
+Title: Co-designing interatomic potentials with molecular dynamics shifts the accuracy-speed Pareto frontier
+
+URL Source: https://arxiv.org/pdf/2612.16718v1
+
+Published Time: Fri, 11 Dec 2026 03:04:51 GMT
+
+Number of Pages: 49
+
+Markdown Content:
+## Co-designing interatomic potentials with molecular dynamics shifts the accuracy–speed Pareto frontier 
+
+Yongchao Wu, 1, ∗ Xiaoya Chang, 2 Tero Mäkinen, 1 Amin Esfandiarpour, 3 Tapio Ala-Nissila, 2, 4 and Mikko Alava 1, †
+
+> 1
+
+CSM group, Department of Applied Physics, Aalto University, P.O. Box 15600, 00076 Aalto, Espoo, Finland 
+
+> 2
+
+MSP group, Department of Applied Physics, Aalto University, P.O. Box 15600, 00076 Aalto, Espoo, Finland 
+
+> 3
+
+NOMATEN Centre of Excellence, National Centre for Nuclear Research, A. Soltana 7 St., 05-400 Otwock, Poland 
+
+> 4
+
+Interdisciplinary Centre for Mathematical Modelling and Department of Mathematical Sciences, Loughborough University, Loughborough, Leicestershire LE11 3TU, United Kingdom 
+
+(Dated: December 11, 2026) Machine-learned interatomic potentials trained across the periodic table approach quantum-mechanical accuracy, yet their computational and memory costs limit simulations to relatively short time and length scales. These costs are often regarded as inherent to high accuracy, but here we show that they partly arise from designing potentials independently of their simulation engines. We introduce MIRAP, a family of universal interatomic potentials co-designed with a GPU-accelerated molecular dynamics engine, combining efficient, memory-saving computational operations with run-time specialisation of trained models. Trained on OMat24, MIRAP runs up to 80 times faster than potentials of the same accuracy on the same GPU and enables simulations of more than ten bil-lion atoms on 128 GPUs. Across diverse datasets, MIRAP matches or surpasses the accuracy of existing models for materials discovery, molecules and alloys. Our results show that model–engine co-design can substantially improve the computational efficiency and scalability of accurate universal interatomic potentials. 
+
+Molecular dynamics (MD) with machine-learned interatomic potentials (MLIPs) offers near-quantum-mechanical accuracy at length and time scales inaccessible to density functional theory (DFT) [1–3]. Universal potentials, trained on millions of DFT calculations, carry this accuracy across the periodic table without additional training data [4–8]. Their accuracy has improved with equivariant message-passing networks [9–12], which combine high-order spherical-harmonic features through tensor products on every edge over several layers. In MD these choices are costly: tensor products can dominate the runtime [13], edge features can take megabytes of memory per atom, and each layer widens the interatomic dependencies and the communication in parallel simulations [14, 15]. Many such models can therefore hold only thousands to tens of thousands of atoms on a GPU, far below the millions to billions needed to study phenomena at larger length scales, such as plasticity, fracture, solidification or radiation damage. Two lines of research have extended MLIP-based MD to larger scales. Potentials built on local descriptors, such as SNAP, ACE and NEP [16–18], have run simulations of tens of billions to more than a trillion atoms [19, 20], but their compact functional forms have generally been less accurate than message-passing architectures [14]. Other studies accelerate more expressive architectures: Allegro removes message passing to reach 10 8 atoms [14], other models reduce the cost of tensor products [21], and fused kernels, compilation and dedicated inference engines speed up existing models several-fold [13, 22, 23]. DPA4C goes further and designs a compact equivariant potential together with its GPU operators, which places it at the high-throughput end of the accuracy–speed frontier [24]. Yet models trained on the same data to comparable accuracy still differ in MD speed by more than an order of magnitude, far more than the several-fold gains from optimising the execution of a fixed architecture. This disparity partly reflects how interatomic potentials are designed. Apart from potentials such as NEP, developed alongside their MD implementation, most models are built in deep-learning frameworks as graphs of generic tensor operations for training on batches of small structures and implemented in MD later. In MD, however, each step evaluates one large configuration whose composition usually stays fixed, and the memory per atom, rather than the arithmetic, sets the largest system that fits. Operations that are efficient in training, such as batched tensor products on every edge, can then become bottlenecks, while fixed contraction patterns and known compositions remain unexploited. In deep learning, algorithms designed around the GPU memory hierarchy have expanded the range of practical models [25, 26]. For MLIPs, model–engine co-design has so far produced compact potentials at the high-throughput end of the frontier. Whether it can also speed up models as accurate as equivariant message-passing networks remains an open question.   
+
+> ∗yongchao.wu@aalto.fi
+> †mikko.alava@aalto.fi arXiv:2612.16718v1 [physics.comp-ph] 10 Dec 2026
+
+2Here we address this problem with MIRAP (moment-invariant radial–angular potential), a family of universal interatomic potentials co-designed with a GPU-resident MD engine in LAMMPS [27] using Kokkos [28]. Fixed patterns of many-body contractions are compiled into straight-line GPU code; a fitting network shared by all elements runs as dense matrix products on tensor cores [29]; composition-gated experts [8] merge into one network for the simulated composition; and chunked evaluation keeps the memory per atom constant. With message-passing layers built on the same descriptor, the family spans five tiers, from MIRAP-S, which runs as fast as local-descriptor potentials, to the equivariant MIRAP-X. Trained on OMat24, the tiers lie on the accuracy–speed frontier, run up to 80 times faster than models of comparable accuracy on the same GPU and simulate more than ten billion atoms on 128 GPUs; on datasets for materials discovery, molecules and alloys, they match or surpass published models trained on the same data. This demonstrates that the cost–accuracy barrier can be substantially lowered by co-designing an MLIP with its simulation engine.   
+
+> I. RESULTS A. A potential designed with its MD engine
+
+MIRAP maps the neighbourhood of each atom to the invariants of its local moments, and these to an atomic energy through a fitting network; the two most accurate tiers insert message layers between the two (Fig. 1a). Each part is designed for its accuracy in training and its cost in MD (Fig. 1e). One pass over the neighbours accumulates the moments of an atom’s neighbour density, the sums of a radial function times a spherical harmonic for every radial channel c and degree l, as in NEP [30, 31] and ACE [17]. The radial functions are expanded in the Chebyshev basis of NEP [18] and modulated by the element of the neighbour as in DPA4C [24], so that their parameters grow linearly rather than quadratically with the number of elements. The modulation keeps every trained radial function a plain Chebyshev expansion, which the MD kernel can tabulate. From these moments alone the invariant readout extracts the many-body information (Fig. 1b): learned linear maps mix the radial channels of each degree and project them onto a few probes [32], and real Gaunt tensors contract them into invariants of correlation order two to four (channel Gram matrices, which generalise the angular descriptors of NEP; bispectrum components, as in GAP and SNAP [2, 16]; and norms of coupled products). This readout replaces the per-edge tensor products of equivariant networks; its cost does not depend on the number of neighbours, and its fixed contractions are compiled by the MD kernel into straight-line code, much as model-specialised code generation does for MACE [23]. A single fitting network serves all elements, which enter through a learned embedding [9, 10] so that its hidden layers do not grow with the number of elements and each of its layers becomes one dense matrix product over all atoms in MD; NEP4, by contrast, gives every element its own network [31]. MIRAP adds capacity instead with hidden layers of linear experts, weighted by the composition of the structure as in UMA [8]; for a given composition, the experts merge into a single network (Fig. 1d). The message layers extend the receptive field (Fig. 1c): MIRAP-XL adds one invariant layer that builds moments of the same kind from the features of the neighbours, much as MACE builds its atomic basis [10], and MIRAP-X adds four equivariant layers that mix features up to degree four in the frame of each edge by SO(2) convolutions [12, 21] with attention [11]. The five tiers differ in the size of the descriptor, the message layers and the fitting network (Fig. 1f). Finally, to hold more atoms per GPU, the kernel evaluates the atoms in chunks of about a million, so that its buffers scale with the chunk rather than with the system.  
+
+> B. What each component contributes
+
+To measure what each component contributes to accuracy and to speed, we trained variants of the model on MatPES [33], about 435,000 PBE structures across the periodic table, mostly MD snapshots, on which one training of MIRAP-M takes 23 minutes on one GH200 instead of 8.3 hours on OMat24 (Supplementary Table S1). Starting from the default architectures of MIRAP-S and MIRAP-M (Supplementary Table S2), we removed one component at a time, trained each variant three times (Supplementary Section S1 H) and timed it with the same MD kernel (Fig. 2a). Every variant was also scored in the diatomics task of Matbench Discovery [34], which rates the energy curves of isolated dimers against PBE, far from the training structures. Two components carry most of the accuracy. Without the composition experts the test energy error rises by 25% (S) and 20% (M), while MD gains nothing, because the experts are merged; their only cost is a diatomics score lower by 0.03 (0.77 against 0.80 for S, 0.79 against 0.82 for M). Without the channel Gram matrices the energy error rises 3a From the structure to the energy 
+
+structure neighbours    
+
+> rij
+> rR
+> rA
+> positions and species; pairs within rRand rA
+
+moments 
+
+> rc
+
+Φtj
+
+> c
+
+(r)    
+
+> l=0 l=1 l=2
+> Ylm (̂ r)Ylm
+> Φcj
+> Σj
+
+Ai     
+
+> Ai,lmc =1
+> si∑
+> j
+> Φtj
+> c(rij )Ylm (̂ rij )radial: per neighbour element; angular: real harmonics
+> mix
+
+invariant readout 
+
+Pl̂
+
+qi
+
+> probes, Gaunt contractions: invariants of order 2, 3, 4
+
+message layers 
+
+XL invariant 
+
+> one layer
+
+X equivariant  
+
+> ×NXlayers S, M, L
+> XL and X only
+
+fitting network 
+
+> α(̄ c)
+
+Ui   
+
+> input ̂ xi,eti;mixture of linear experts
+
+energy 
+
+Σi +
+
+> UZBL
+
+U
+
+> forces, stress from ∂ U/∂ rij
+> derivatives: autograd in training, hand-derived adjoint kernels in MD
+
+b Invariant readout 
+
+Al Pll                     
+
+> 0123
+> Pl=Al(I+Ml)Vl
+> mix, then probes
+> ν= 2 channel Gram
+> Glcc ′= ∑
+> m̃Almc ̃Almc ′
+> ν= 3 bispectrum
+> ∑l1l2l3
+> m1m2m3Pl1m1aPl2m2bPl3m3c
+> ν= 4 coupled norm
+> |∑ l1l2L′Pl1aPl2b|2
+> descriptor ̂ qi(standardised invariants)
+> : real Gaunt tensors; ̂ qiis invariant under O(3)
+
+c Message layers 
+
+XL: invariant, one layer                
+
+> A(1)
+> i
+> invariants ̂
+> mito the network
+> hj= SiLU(̂ qjH1+btj)H2,A(1)
+> i,lmc =1
+> si, M ∑
+> j
+> ΦM
+> c(rij )Ylm (̂ rij )hj,c
+
+X: equivariant, NX layers      
+
+> hli
+> rotate to edge frame SO(2) map per mattention rotate back, Σj
+> Gaunt prod., gate
+> ×NX, then zito the network
+
+d Mixture of linear experts                  
+
+> composition embedding ̄ c
+> gate gα= softmax( g(̄ c)) expert weights of layer nK
+> Wn,k
+> Σk
+> αk
+> Wn(α)
+> Ui
+> layer n
+> Ui=xN⋅wti+̂ xi⋅vti+εti
+> MD: the experts merged once per composition (exact)
+
+e Training and molecular dynamics, designed together 
+
+one model definition 
+
+> descriptor feature program weights model file
+
+Training MD  
+
+> forces, stresses by autograd, compiled graph experts gated per structure data-parallel, large batches message layers trained end to end hand-derived adjoint kernels experts merged per composition GPU-aware MPI, billions of atoms halo exchange of h, ∂ U/∂ h
+> one neighbour pass, radial coefficient tables generated straight-line readout 3×TF32 tensor cores at FP32 accuracy chunked atoms, low memory
+
+f One family of modules   
+
+> radial channels for l= 0, 1, … message layers hidden layers
+
+S 16, 8, 6, 4 – 2 × 128 
+
+M 24, 12, 10, 8, 6 – 2 × 256 
+
+L 32, 16, 12, 8, 6 – 3 × 384 
+
+XL 64, 16, 12, 8, 6 inv. 3 × 384 
+
+X 64, 16, 12, 8, 6 eq. 3 × 384 
+
+> faster more accurate
+> every tier: invariants of order 2–4, ZBL core, 8 experts
+
+FIG. 1. The MIRAP family. a , From the structure to the energy. The neighbours of atom i within the radial and angular cutoffs are summed once into the moments Ai, products of radial functions that depend on the element tj of the neighbour and real spherical harmonics ( Ψ in place of Φ for l ≥ 1, Methods). The invariant readout turns them into the descriptor ˆqi;XL and X add message layers, whose features ( ˆmi for XL, zi for X) join it to give ˆxi; a fitting network with a learned element embedding eti gives the atomic energies, which are summed with a screened nuclear repulsion. Forces and stress are derivatives of the energy (dashed line). b, The invariant readout: the moments of each degree are mixed and projected onto learned probes, and real Gaunt tensors contract them into invariants of order ν = 2 , 3 and 4. c, The message layers: XL builds moments of the neighbours’ features in one invariant layer; X updates equivariant features in NX layers, each in the frame of an edge. d, The composition of a structure, through its embedding ¯c, weights the experts of every hidden layer; for a given composition they merge into one network. e, Each choice of the model with its implementation in training and in the MD kernel. f, The preset architectures of the tiers, from the fastest (S) to the most accurate (X): the radial channels for each degree l (bars, colours as in a and b), the message layers, and the hidden layers of the fitting network (columns, height proportional to the width); the OMat24, fine-tuned and MPtrj XL use one hidden layer of 512 instead (Methods). 
+
+by 22% and 8%, for 7–8% more speed. The highest degree, the neighbour-element modes of the radial functions and the second hidden layer each lower the energy error by 2–5%, and the same-channel triples and the (2 , 1, 1) coupling by at most 1%; only the highest degree costs much speed: without it, MD runs 10% (S) and 19% (M) faster. The probes trade accuracy for speed: without them the descriptor of S grows from 119 to 671 invariants, lowering the energy error by 8% but halving the MD speed, and that of M from 393 to 4,043, beyond the buffers of our kernel (7% lower energy error, unchanged force error). The per-element linear term and the screened nuclear repulsion [35, 36] leave the test errors unchanged, but the repulsion raises the diatomics score from 0.71 to 0.77 (S) and from 0.74 to 0.79 (M). Therefore, the default architectures used by all the models below keep every component tested. The complete tiers (Supplementary Tables S2 and S3) can be compared with the models released with MatPES [4, 5, 37] (Table 1). Each tier was trained once on the PBE data and tested on the official split; the random split behind the published errors is not available, so the comparison is indicative. MIRAP-S has the energy error of CHGNet, the 4−10 0 10 20 30 
+
+change (%)   
+
+> composition experts second hidden layer per-element linear term screened repulsion (ZBL) channel Gram matrices highest degree l
+> neighbour-element modes same-channel triples (2,1,1) coupling probe compression
+> fitting network, short range descriptor
+> energy error
+> +25% +4% +22% +5% +4% -8% +20% +4% +8% +4% -7%
+> 010
+
+change (%)    
+
+> force error
+> +10% +14% +4% +3% -4% +5% +3% +7% +3%
+> −0.10 −0.05 0.00 0.05
+
+change     
+
+> diatomics score
+> +0.03 -0.06 +0.03 -0.05
+> −20 −10 010 20
+
+change (%)       
+
+> MD speed
+> +6% +3% +7% +10% +4%
+> -51%
+> +8% +19% +4% +3% not timed
+> 12510 20 50 100
+
+slower by a factor    
+
+> same weights through ML-IAP
+> compiled uncompiled
+> one decision undone
+> generated readout 3×TF32 matrix products merged experts chunked evaluation
+> MD speed
+> ×33 ×26 ×19 ×14 ×77 ×56 ×41 ×35 ×2.2 ×1.67 ×1.39 ×1.30 ×1.06 ×1.16 ×1.29 ×1.17 ×2.1 ×3.1 ×4.3 ×3.0 ×0.99 ×1.01 ×1.01 ×0.81
+> 110 100 1000
+
+more memory by a factor 
+
+> GPU memory
+> ×65 ×112 ×133 ×129 ×183 ×371 ×611 ×708 ×7.5 ×15 ×27 ×14
+> MIRAP-S MIRAP-M MIRAP-L MIRAP-XL
+
+a Removing a component of the model (the kernel fixed) 
+
+b Undoing a decision of the kernel (the weights fixed)   
+
+> MIRAP-S MIRAP-M mean (dot) and range (line) of three seeds
+
+FIG. 2. What each component and each kernel decision contributes. a , The model varied in a fixed kernel: MIRAP-S and MIRAP-M trained on the PBE data of MatPES (150 epochs) with one component removed, each three times (66 trainings, 39 GPU hours in all). The columns give the change against the full model of the test energy and force mean absolute errors, of the diatomics score of Matbench Discovery, and of the MD speed in mirap/kk (one NVIDIA GH200, random fcc CrCoNi, the better of 10 6 and 2 × 10 6 atoms; changes below 3% are within the spread of repeated timings). M without probes was not timed: its 4,043 invariants exceed the 1,024 for which the buffers of the kernel are sized. Bars and dots: the mean of the three seeds; lines: their range. b, The kernel varied with the weights fixed: the OMat24 models of Fig. 3 on one GH200, with the same weights and merged experts run in PyTorch through LAMMPS’ ML-IAP interface (compiled with Inductor or not; the best system size), or in mirap/kk at 10 6 atoms ( 2 × 10 6 for chunked evaluation) with one decision undone. The GPU memory was measured for the ML-IAP rows and chunked evaluation only (Methods, Supplementary Table S5). 
+
+best of these models, a 7% lower force error and a higher stress error; MIRAP-M has 18% lower energy (25.4 against 31 meV/atom) and 16% lower force errors than CHGNet and a lower stress error, and MIRAP-X less than half its force error. The property benchmarks of the MatPES paper separate the models less, but every tier predicts the bulk moduli better than the three published models, and MIRAP-X relaxes perturbed structures more closely to DFT than any of them and has a 40% lower heat-capacity error than TensorNet. The order is the same on the r 2SCAN data, except for the nearly equal force errors of MIRAP-M and -L (Supplementary Table S4). The kernel can be tested without retraining, since its decisions leave the weights unchanged. mirap/kk tabulates the radial functions, generates the readout code and obtains the forces from hand-derived adjoints (Supplementary Section S3, Algorithm S1). For the OMat24 models S to XL with identical weights and merged experts, mirap/kk 
+
+achieves 14-fold (XL) to 33-fold (S) speedups over Inductor-compiled PyTorch via the LAMMPS ML-IAP interface, while reducing memory consumption per atom by factors of 65–133 (Fig. 2b; Supplementary Table S5). Individual ablations reveal speedups of 1.3 (XL) to 2.2 (S) from the generated readout; of 1.06 (S) to 1.29 (L) over the FP32 products of cuBLAS from tensor-core matrix products, which split each FP32 operand into two TF32 parts to preserve 5                                                                                                  
+
+> TABLE 1. MatPES-PBE. Mean absolute errors of the energy, forces and stress (over the nine tensor components, as the MatGL code computes it), as training / validation / test errors, and the MatCalc-Bench properties of the MatPES paper: the fingerprint distance d(CrystalNN) between the relaxed and the DFT structure and the error of the formation energy Efafter relaxing perturbed WBM [38] structures; the force softening |Fi|, the mean deviation in % of the slope of the predicted against the DFT forces from one, on the 979 WBM high-energy-state materials; the errors of the bulk and shear moduli ( KVRH ,GVRH ,Materials Project binaries) and of the constant-volume heat capacity at 300 K ( CV, Alexandria binaries). The property errors are over the structures that every model completed (825 relaxations, 3,860 elastic and 1,162 phonon calculations). M3GNet, CHGNet and TensorNet: energy, force and stress errors from Table 1 of Ref. [33] (a random 90 / 5 / 5% split; test set of 21,737 structures); properties computed here with the MatPES-PBE models distributed with matgl 1.2.7 (FP32) and the same MatCalc protocol as for MIRAP (Supplementary Section S2). MIRAP: one training of 150 epochs per tier (391,393 / 21,659 / 21,660 structures: the official split of MatPES 2025.2 applied to the 2025.1 data by structure identifier); FP32 for the errors, FP64 for the properties. Smaller numbers in each column indicate better performance. model EFσdEf|Fi|KVRH GVRH CV
+> (meV/atom) (meV/Å) (GPa) (meV/atom) (%) (GPa) (GPa) (J/mol/K) M3GNet 40/45/45 155/177/181 0.73/0.90/0.89 0.34 101 9.7 26.0 25.4 28.0 CHGNet 27/32/31 81/124/136 0.38/0.62/0.64 0.35 71 10.8 23.7 20.7 23.2 TensorNet 33/36/36 121/138/148 0.60/0.70/0.70 0.30 72 10.8 17.9 14.7 13.6 MIRAP-S 28/30/31 111/127/127 0.70/0.74/0.72 0.30 74 10.7 16.8 13.8 14.0 MIRAP-M 19/24/25 76/115/114 0.53/0.61/0.60 0.31 65 8.7 15.1 14.8 13.8 MIRAP-L 14/22/23 45/114/114 0.43/0.59/0.59 0.32 65 10.1 17.3 14.7 13.3 MIRAP-XL 12/20/21 34/101/100 0.37/0.55/0.54 0.29 82 9.1 17.7 17.2 12.9 MIRAP-X 10/15/17 27/65/64 0.27/0.38/0.38 0.21 52 7.0 15.5 14.3 8.1
+
+FP32 accuracy [29]; and of 2.1 to 4.3 from merging the eight experts rather than evaluating them separately. Multiplied together, these three factors come to 4.5–7.6. Chunked evaluation lowers the memory by a factor of 7.5 to 27, at no cost in speed for S, M and L and at 19% for XL above one million atoms.  
+
+> C. Universal models trained on OMat24
+
+We compared the five tiers with the 31 published models of 13 families trained on OMat24, using their errors on the official validation set and their throughput with the same MD protocol on one NVIDIA GH200 (Fig. 3a, Supplementary Table S6, Methods). We added NEP89, a fast universal potential trained on 537,641 structures (0.5% of OMat24) from OMat24 and ten other datasets. Every MIRAP tier lies on the Pareto front of force error against throughput, and the four tiers in mirap/kk form the whole front above 1 Matom ·step/s: each runs at least 13 times faster than any other model with the same or a lower force error. MIRAP-S (22.7 meV/atom, 112 meV/Å) runs at 69 Matom ·step/s, the fastest of all 37 models, at 14 times the throughput of DPA4C-Plus (19.5 meV/atom, 108 meV/Å) and 2.7 times that of NEP89, whose force error is 2.5 times larger. MIRAP-M and MIRAP-L (95 and 89 meV/Å) run about 80 and 60 times faster than the one-layer GRACE models of the same accuracy [39], and MIRAP-XL (15.1 meV/atom, 79.9 meV/Å) is more accurate than MACE-OMAT-0 (18.0 meV/atom, 80.2 meV/Å) at 74 times its throughput. MIRAP-X (11.8 meV/atom, 51.4 meV/Å) approaches the accuracy of the largest equivariant models (PET-OMat [40], eSEN-30M [12] and EquiformerV3 [43], 44–51 meV/Å) and runs faster than all of them, although as a PyTorch model it is two orders of magnitude slower than MIRAP-XL. The energy errors give the same picture (Supplementary Fig. S1). With chunked evaluation the local tiers need about 0.85 kB per atom (XL 1.6 kB), so that one GH200 holds 1.1×10 8
+
+atoms with MIRAP-S and 4.9 × 10 7 with MIRAP-XL, against 10 3–10 5 atoms for most equivariant models (Fig. 3b). Larger systems run on several GPUs, including AMD MI250X GPUs through the HIP backend of Kokkos, where weak scaling from one to 256 graphics compute dies (GCDs) keeps 93–98% of the throughput per die and strong scaling from 8 to 256 GCDs 95–125% parallel efficiency, above 100% once a GCD holds few enough atoms to evaluate them in a single chunk (Fig. 3c,d); the largest run, 1.42 × 10 10 atoms with MIRAP-S on 256 GCDs, advances at 3,350 Matom ·step/s. On one node of four NVIDIA GH200, every tier keeps 97–101% of the single-GPU throughput per GPU (Supplementary Table S7). We then tested the tiers on Matbench Discovery [34], the standard benchmark of universal interatomic potentials, whose combined performance score (CPS) joins stability prediction, structure relaxation and thermal conductivity, with molecular dynamics and isolated dimers scored separately. Fine-tuned on MPtrj and sAlex (Methods), the 650 70 100 150 200 300 400      
+
+> Validation force MAE (meV/Å)
+> MACE-OMAT-0
+> Pareto front
+> X
+> MIRAP (this work), LAMMPS DPA4C, LAMMPS Allegro, LAMMPS GRACE, LAMMPS MACE, LAMMPS NequIP, LAMMPS PET, LAMMPS SevenNet, LAMMPS TACE, LAMMPS ORB, ASE eSEN, ASE MatRIS, ASE EquFlash, ASE EquiformerV3, ASE NEP89, GPUMD
+> S
+> M1L-M 2L-L 2L-M MLMScons-20 cons-inf direct-20 30M L
+> Plus XL Air LNeo Mini MNano
+> L3L-L XL LM29M XL 30M 10M 1L-L XS S
+> 0.001 0.01 0.1 110
+
+Saturated MD throughput on one GH200, 95 GiB (Matom·step/s)              
+
+> 1k 10k 100k 1M 10M 100M
+> Max. number of atoms
+> faster and less memory per atom MACE-OMAT-0
+> X
+> S
+> S1L-M LXL MScons-20 cons-inf direct-20 30M 29M 30M
+> Plus XL Air LNeo Mini MNano
+> 3L-L LLLM2L-L 2L-M MMXL 10M 1L-L XS
+> 124816 32 64 128 256
+
+GCDs (graphics compute dies) 
+
+> 110 100 1,000 10,000
+> MD speed (Matom ⋅step/s)  93% 98% 95% 98%
+> 14.2 billion atoms
+
+Weak scaling          
+
+> atoms per GCD S55.3M M32M L8M XL 4M ideal 816 32 64 128 256
+
+GCDs (graphics compute dies) 
+
+> 10 100 1,000 10,000
+> MD speed (Matom ⋅step/s)  104% 110% 95% 125%
+
+Strong scaling     
+
+> atoms S442M M256M L64M XL 32M ideal
+
+abc d
+
+FIG. 3. Accuracy, speed, memory and parallel scaling. a, Force mean absolute error on all 1,077,382 frames of the OMat24 validation set against the saturated MD throughput on one NVIDIA GH200 (96 GB), for MIRAP, 31 models of 13 other families trained on OMat24 [10, 12, 13, 15, 22, 24, 39–44], and NEP89 [45] (energy errors: Supplementary Fig. S1, in which MIRAP-M has the energy error of MACE-OMAT-0 at 360 times its throughput and MIRAP-XL that of the medium two-layer GRACE model at 74 times). b, The largest system that fits on the GPU. MIRAP-S, M, L and XL run in pair_style mirap/kk ,MIRAP-X and most other models through their LAMMPS interfaces (ORB, eSEN, MatRIS, EquFlash and EquiformerV3, which have none, through ASE; NEP89 in GPUMD); random face-centred cubic CrCoNi, NVE, FP32 arithmetic for every model. The dashed segment joins XL to X, which runs through the ML-IAP interface of LAMMPS. c, d, Weak ( c, a fixed number of atoms per die, legend) and strong ( d, each tier’s 8-GCD system) scaling of mirap/kk on AMD MI250X GPUs (one graphics compute die (GCD) per MPI rank, GPU-aware MPI), random fcc CrCoNi, NVE, 250 steps, timed over steps 50 to 250; dashed lines: ideal scaling from the first point, numbers: the parallel efficiency at the last point. In d the throughput per die of M, L and XL steps up by 9%, 7% and 35% at the point where a die holds less than one chunk of atoms; that of S, which is evaluated in chunks at every point, rises by 4% from 8 to 256 GCDs. The largest run, 1.42 × 10 10 atoms with MIRAP-S on 256 GCDs, conserves the total energy to 10 −6 over its 250 steps. 
+
+tiers can be compared with the 13 leaderboard models trained in the same way, by their scores and measured MD speed rather than by parameter counts, which architectures define differently (Fig. 4). The CPS rises from 0.769 for MIRAP-S to 0.849 for MIRAP-XL, between Allegro-OAM-L (0.840) and NequIP-OAM-L (0.870), and MIRAP-X reaches 0.886, the score of NequIP-OAM-XL and eSEN-30M-OAM (0.886–0.888; Fig. 4a, Supplementary Table S8). In discovery F1 (0.924) and the RMSD of the relaxed structures (0.062 Å), MIRAP-X comes close to the four models of the highest CPS (0.910–0.931 and 0.058–0.061 Å); its gap to them lies mainly in the thermal conductivity ( κSRME 
+
+0.176 against 0.118–0.126). 70.8 0.9           
+
+> F1 ↑
+> XXL LMS
+> EquiformerV3 GRACE-3L-L PET-XL NequIP-XL GRACE-2L-L Allegro-L 0.1 0.2 0.3 0.4
+> κSRME ↓
+> 0.06 0.07 0.08
+> RMSD (Å) ↓
+> 0.8 0.9
+> CPS ↑
+> 0.55 0.60 0.65 0.70 0.75 0.80
+> combined MD score (CMDS)
+> 0.0 0.2 0.4 0.6 0.8
+> combined diatomics score (CDS)
+> * He–He excluded, as on the leaderboard GRACE-2L-L GRACE-1L GRACE-3L-L NequIP-XL TACE-L Allegro-L EquiformerV3 GRACE-2L PET-XL EquFlash MatRIS-10M NequIP-L eSEN-30M
+> SMLXL* X
+
+a b   
+
+> MIRAP-S, -M, -L, -XL MIRAP-X trained like MIRAP (OMat24, then MPtrj + sAlex) other leaderboard models
+
+FIG. 4. Matbench Discovery. a , The combined performance score, CPS = 0 .5 F1+0 .4 (1 −κSRME /2)+0 .1 (1 −RMSD /0.15 Å), and its parts: the discovery F1 on the unique prototypes, the error of the thermal conductivity κSRME and the RMSD of the relaxed structures, for MIRAP fine-tuned on MPtrj and sAlex and six leaderboard models trained the same way (pretrained on OMat24 and fine-tuned on MPtrj and sAlex; names without the suffix OAM), the three with the highest CPS and three faster LAMMPS models. b, Combined molecular dynamics score (CMDS) against combined diatomics score (CDS) for MIRAP, the 13 leaderboard models trained the same way (labelled) and the other leaderboard models with both scores (light grey). ∗The He–He curve is left out of the CDS of MIRAP-XL, as the leaderboard allows (Supplementary Section S5). The scores follow the leaderboard’s formulas, from the leaderboard’s results and, for MIRAP, from our runs of the benchmark’s code; all components are in Supplementary Tables S8–S11 (leaderboard of 31 October 2026, Methods). 
+
+In the two tasks away from equilibrium the tiers stand out (Fig. 4b). In molecular dynamics, MIRAP-M, -L, -XL and -X score higher than any of the 13 models (0.774–0.804 against at most 0.759) and complete the 17 trajectories of the task in 2,000–3,800 s on one GPU (MIRAP-X 16,800 s), against 11,700–511,000 s for the other models (Supplementary Table S9). In the diatomics task, MIRAP-M and MIRAP-S (0.851 and 0.846) follow NequIP-OAM-L (0.870) and score higher than the other 12 models (Supplementary Tables S10 and S11); MIRAP-X scores 0.810, MIRAP-L 0.730 and MIRAP-XL 0.828 without the He–He curve (Supplementary Section S5). 
+
+D. Smaller and specialised datasets 
+
+Many applications train on far smaller datasets, often of one class of systems; we trained the tiers on three: MPtrj for inorganic crystals, SPICE for molecules and UNEP16 for metallic alloys (Fig. 5). MPtrj, 1.6 million frames of Materials Project relaxations, is the only training set allowed in the compliant setting of Matbench Discovery (Methods). Trained on it alone, MIRAP-X reaches a CPS of 0.798, level with eSEN-30M-MP (0.797) and third among the compliant models in Fig. 5a, behind DPA-4.0.1-Pro and EquiformerV3+DeNS (0.840 and 0.830), which take 16 and 10 times its time for the MD task (Supplementary Table S12). MIRAP-S to -XL score 0.614–0.678, MIRAP-L above MACE-MP-0 in CPS and MD score in a tenth of its MD time. For molecules we trained the five tiers from scratch on the SPICE [48] training set of MACE-OFF23 [49] (906,246 frames of organic molecules, peptides and water; Methods). The force errors of the local tiers fall from 67 (S) to 30 meV/Å (L), below the 33 meV/Å of MACE-OFF23 small, and the message layer counts far more than on OMat24: MIRAP-XL lowers the force error of MIRAP-L by 37% (10% on OMat24) to 19.3 meV/Å, the level of MACE-OFF23 medium. MIRAP-X at 4.3 meV/Å has a third of the force error of MACE-OFF23 large (Fig. 5b, Supplementary Table S13). The torsion barriers of TorsionNet-500 [46] follow the force errors within each family, but at a similar force error MACE-OFF23 has the lower barrier error (0.31 against 0.37 kcal/mol for MACE-OFF23 medium and MIRAP-XL); for MIRAP-X the error is one fifth of that of MACE-OFF23 large (Supplementary Table S14). In condensed-phase MD the larger tiers agree with experiment (Fig. 5c–e, Supplementary Table S15). The O–O radial distribution function of liquid water from MIRAP-L, -XL and -X is closer to X-ray diffraction [47] than that 810 3 10 4 10 5
+
+wall time of the MD task (s) 
+
+> 0.4 0.5 0.6 0.7 0.8 0.9
+> combined score (CPS)
+
+MPtrj alone: Matbench Discovery           
+
+> CHGNet MatRIS-10M DPA-4.0.1 GRACE-2L ORB v2 eqV2 S HIENet MACE-MP-0 Eqnorm Nequix MACE-SOYO NequIP-L Allegro-L EquiformerV3 SevenNet-l3i5 BAM-DeNS eSEN-30M
+> SXL XLM
+> SMSLMXL LX
+> 310 30 100
+> test force MAE (meV/Å)
+> 67.4 41.3 33.3 30.5 19.5 19.3 14.3 4.3
+> MIRAP MACE-OFF23
+
+SPICE: test forces          
+
+> SMSLMXL LX
+> 0.1 0.3 13
+> barrier MAE (kcal/mol)  1.32 0.83 0.54 0.64 0.31 0.37 0.24 0.05
+
+TorsionNet-500 barriers 
+
+> 123
+> gOO (r)
+> SPICE 1
+
+liquid water, 298 K, 0.997 g/cm³     
+
+> X-ray MIRAP-M MIRAP-XL MIRAP-X MACE-OFF23-M
+> 34567
+
+O–O distance r (Å)   
+
+> 123
+> gOO (r)
+> SPICE 2
+> X-ray MIRAP-2M MIRAP-2XL MACE-OFF24-M
+> 1.0 1.1 1.2
+
+NPT density (g/cm³)  
+
+> MIRAP-S MIRAP-M MIRAP-L MIRAP-XL MIRAP-X MACE-OFF23-M MIRAP-2M MIRAP-2XL MACE-OFF24-M exp.
+
+water: density and structure  
+
+> 0.1 0.2
+
+gOO RMS diff.     
+
+> SPICE 1 SPICE 2
+> 0.0 0.4 0.8 1.2 1.6
+
+time (ns) 
+
+> 00.5 1.0 1.5 2.0
+> Cα RMSD from the crystal (Å)
+
+crambin in water, 300 K 
+
+> mean RMSD after 0.3 ns, RMSF–B corr. MIRAP-L: 1.05 Å, 0.76 MIRAP-XL: 0.67 Å, 0.41 MIRAP-2XL: 0.61 Å, 0.57 MIRAP-X: 0.75 Å, 0.43 (50–215 ps)
+> elements, binaries unseen alloys all
+> 0246810 12
+> test energy MAE (meV/atom)
+
+UNEP16: 16-element alloys 
+
+> UNEP-v1 MIRAP-S MIRAP-M elements, binaries unseen alloys all
+> 020 40 60 80 100 120
+> test force MAE (meV/Å)
+> Cij
+> 10.7 GPa
+> Ev
+> 0.17 eV
+> γ
+> 0.086 J/m² phonons 0.35 THz
+> Tm
+> 117 K
+> 0.0 0.2 0.4 0.6 0.8 1.0 1.2
+> MAE relative to UNEP-v1
+> UNEP-v1
+
+UNEP16: properties (UNEP-v1's MAE below) 
+
+> MIRAP-S MIRAP-M
+
+a bc d ef g
+
+FIG. 5. MIRAP trained on smaller and specialised datasets. a , Matbench Discovery for models trained on MPtrj alone: combined performance score against the wall time of the molecular dynamics task, for the five MIRAP tiers and the leaderboard models with both results. b, Force mean absolute error (MAE) on the SPICE test set of MACE-OFF23 and barrier MAE on TorsionNet-500 [46], for the five MIRAP tiers trained on its training set (magenta) and the three MACE-OFF23 models (grey), ordered by force error. c–e, MD with the SPICE models: c, O–O radial distribution function of liquid water at 298 K and the experimental density against X-ray diffraction [47] (band: its uncertainty), for models trained on SPICE 1 (top) and with the additions of SPICE 2 (bottom); d, density at 298 K and 1 atm and root-mean-square difference of the radial distribution function from experiment over 2.3–8 Å; e, C α RMSD of crambin in water at 300 K from its crystal structure, with the mean after 0.3 ns and the correlation of the C α fluctuations with the crystallographic B factors (MIRAP-X: a 215-ps run, mean after 50 ps). f, g, MIRAP-S and MIRAP-M trained on the 16-element alloy dataset UNEP16, against UNEP-v1 [31]: f, test energy and force MAE on the elements and binary alloys, on the ternary to quinary alloys absent from training and on the whole test set (MIRAP-M has a higher energy error than UNEP-v1 on two of the eight unseen subsets, Supplementary Table S18); 
+
+g, MAE of the elastic constants, vacancy formation energies, surface energies and phonon frequencies against DFT and of the melting points against PBE-level values, relative to those of UNEP-v1 (its MAE below the labels). Protocols and every model: Supplementary Sections S5, S6 and S7. 
+
+of MACE-OFF23-M (Fig. 5d, Supplementary Fig. S2), and at 1 atm MIRAP-X and -XL give densities of 0.997 and 1.003 g/cm 3 (measured 0.997 g/cm 3), while MIRAP-S and -M overestimate it by 14–15%, as MACE-OFF23-M does by 18%. Trained with the water clusters and solvated molecules that SPICE 2 adds, MIRAP-2M gives 0.990 g/cm 3 (MACE-OFF24-M 1.073 g/cm 3). For 64 water molecules MIRAP-S runs at 152 ns/day and MIRAP-XL at 53 ns/day, against 1.5–2.8 ns/day for MACE-OFF23 (Supplementary Table S16). The protein crambin in water keeps its crystal structure (C α RMSD 0.6–1.1 Å) over 1.6 ns with MIRAP-L, -XL and -2XL and over 215 ps with MIRAP-X (Supplementary Fig. S3); with MIRAP-S and -2M, backbone amide hydrogens leave the protein within tens 9of picoseconds. SPICE holds no stretched bonds, and at 1500 K every SPICE model of the tiers S to XL breaks a bond of the peptide Ace-(Ala) 15 -Nme within 53 ps, whereas MIRAP-X and MACE-OFF24-M keep every bond for 100 ps: in these tiers an atom pulled away from its neighbours keeps much of the energy of a bound one (Supplementary Table S17). UNEP16 [31] (105,464 training structures of 16 metals and their alloys) comes with its own published model, UNEP-v1. Trained with the universal recipe (Methods), MIRAP-S and MIRAP-M without experts have test errors of 4.8 and 4.2 meV/atom and 71 and 57 meV/Å, against 8.7 meV/atom and 97 meV/Å for UNEP-v1 (Fig. 5f). On the eight test subsets of ternary to quinary alloys, whose element combinations never occur in the training data, MIRAP-M lowers the mean force error from 98 to 57 meV/Å and the stress error from 0.34 to 0.10 GPa, and both MIRAP models have lower force and stress errors than UNEP-v1 on every subset. The energy transfers less accurately: the mean energy error of MIRAP-M rises from 2.7 to 5.2 meV/atom on these alloys, still below the 8.8 meV/atom of UNEP-v1 (Supplementary Fig. S4 and Table S18). The physical properties follow the test errors (Methods). MIRAP-M lowers the mean absolute errors (MAEs) of UNEP-v1 against DFT in the elastic constants (from 10.7 to 8.6 GPa), the vacancy formation energies (0.17 to 0.13 eV), the surface energies (0.086 to 0.049 J/m 2) and the phonon dispersions (0.35 to 0.26 THz), and MIRAP-S three of them (Fig. 5g, Supplementary Fig. S5, Tables S19–S21). The melting points of the 16 elements deviate from PBE-level values by 117 K (UNEP-v1), 108 K (MIRAP-S) and 105 K (MIRAP-M); from experiment all three deviate as much as PBE itself does (181–201 against 196 K) [50, 51].  
+
+> II. DISCUSSION
+
+The central question in this work has been whether model–engine co-design could increase the speed of MLIPs across a wide range of accuracies. For the four tiers in mirap/kk it does: from the accuracy of fast local potentials to that of MACE-OMAT-0, each tier runs at least 13 times faster on OMat24 than any published model with the same or a lower force error, and one GPU can hold up to 10 8 atoms. Moment descriptors with at most one invariant message layer recover much of the accuracy usually attributed to message passing. What deep equivariant layers add depends on the data: from MIRAP-XL to MIRAP-X the force error falls from 80 to 51 meV/Å on OMat24 and by a factor of 4.5 on SPICE. MIRAP-X approaches the accuracy of the largest equivariant models and runs faster than them, but as a PyTorch model. A kernel of its own is a far larger task: its four equivariant layers must be evaluated and differentiated edge by edge and their features exchanged between GPUs at every layer, so whether co-design brings the same gains at this end of the frontier remains to be shown. The kernel, 14 to 33 times faster than the same weights in compiled PyTorch, rests on decisions that follow from the MD step rather than from training, and none of them is specific to MIRAP: any architecture with a fixed contraction pattern and a shared readout network can adopt them. Beyond a kernel for MIRAP-X, two directions remain. The first is the thermal conductivity, in which MIRAP-X still trails the best models on Matbench Discovery. The second is physics that the models do not yet describe: long-range electrostatics and dispersion, and magnetic moments, charges and polarisation [52], which call for vector and tensor outputs. Each raises the accuracy at a cost in speed; co-designing them with the MD engine to keep that cost small remains an important problem. More generally, the speed of a potential in MD is not fixed by its accuracy: it is a design target, to be set together with the model rather than inherited from its training framework, and worth reporting with its errors under a common protocol.   
+
+> III. METHODS A. Descriptor
+
+The energy of a given configuration is U =∑︁ i Ui + UZBL , a sum of atomic energies and the screened nuclear repulsion of Ziegler, Biersack and Littmark [35], added as in NEP [36] (Supplementary Section S1 F). For atom i, a radial list within rR and an angular list within rA ≤ rR give the moments 
+
+Ai, 0c = 1
+
+si, 0∑︂ j: rij <r R
+
+Φtj 
+
+> c
+
+(rij ), Ai,lmc = 1
+
+si, A∑︂ j: rij <r A
+
+Ψtj 
+
+> c
+
+(rij ) Ylm (ˆ rij ), l = 1 , . . . , L, (1) 10 with rij = rj − ri, tj the element of atom j, real spherical harmonics Ylm normalised so that every degree has the same scale, and the smooth coordination numbers si = ( ∑︁ j χ(rij )2 + 1 /4) 1/2 over the radial and the angular list ( si, 0
+
+and si, A). The radial functions are built on the Chebyshev basis of NEP [18], fk(r) = [ Tk(2( r/r c − 1) 2 − 1) + 1] /2,and the cosine envelope χ(r) = [cos( πr/r c) + 1] /2, with rc the cutoff of the list ( rR or rA). Each set ( Φ with W0
+
+channels, Ψ with W1, of which degree l uses the first Wl) has channel functions gc = χ∑︁ k Γkc fk and a few modes 
+
+φμ = χ∑︁ k Λkμ fk that are shared by all elements and modulated by the element t of the neighbour by feature-wise linear modulation (FiLM) [53], with shared modes as in DPA4C [24], 
+
+Φtc = (1 + γtc) gc + βtc χ +∑︂ 
+
+> μ
+
+utcμ φμ, (2) and likewise for Ψtc. Because this form is linear in the basis, every trained function is a plain Chebyshev expansion for each neighbour element, which the MD kernel tabulates. The moments of degree l ≥ 1 form a (2 l + 1) × Wl matrix Al. A learned channel mix ˜Al = Al(I + Ml) and learned probes Pl = ˜AlVl with Kl ≤ Wl columns, shared by all elements, a low-rank reduction of the channels before their products [32], precede the contractions with the real Gaunt coefficients Gl1l2l3 , which are used only for degree triples with an even sum, so that every feature is invariant under rotations and reflections. The descriptor qi concatenates the scalar moments A0c; the channel Gram matrices of the low degrees, Glcc ′ =∑︁ m ˜Almc ˜Almc ′ (correlation order ν = 2 ), the power spectrum of SOAP [54]; the bispectrum of the probes, Bl1l2l3 
+
+> abc
+
+=∑︁ m1m2m3 Gl1l2l3 
+
+> m1m2m3
+
+Pl1m1aPl2m2bPl3m3c
+
+(a, b, c number the probes; ν = 3 ), as in GAP and SNAP [2, 16]; the norms of couplings of two probes, Ql1l2L′ 
+
+> ab
+
+=∑︁  
+
+> M
+
+(∑︁ m1m2 Gl1l2L′ 
+
+> m1m2M
+
+Pl1m1aPl2m2b)2 (ν = 4 ), invariants of the ACE and MTP types [17, 55]; the Gram diagonals of the higher degrees and the same-channel triples of NEP4 [31]; and s0 and sA. The degrees and couplings that enter are part of the architecture (Supplementary Table S2). Of a symmetric contraction only the independent entries are kept, weighted so that each block keeps the norm of the full tensor. Each feature is centred and divided by its range on the training data, both computed once before training, which gives ˆqi. Supplementary Section S1 gives the equations of every part of the model. 
+
+B. Fitting network and experts 
+
+One multilayer perceptron with SiLU activations, shared by all elements, maps x0 = [ˆ xi, eti ] through N hidden layers to 
+
+Ui = xN · wti + ˆ xi · vti + εti , (3) where ˆxi is the standardised descriptor ˆqi, extended by the features of the message layers where a model has them, 
+
+et a learned element embedding and xN the last hidden layer. The per-element linear term vt carries the part of the energy that is linear in the features; wt and vt start at zero. The element references εt are not trained by the optimiser but set in closed form: a ridge fit on the compositions at the start, a least-squares correction on the residuals after each epoch, and a final L1 fit on every training frame with the model of the last epoch. Optionally, every hidden layer is a mixture of K linear experts [8], 
+
+xn = SiLU (︂ 
+
+> K
+
+∑︂ 
+
+> k=1
+
+αk (xn−1Wn,k + bn,k ))︂ , α = softmax (︁ g(¯ c))︁ , (4) with the weights from a small gating network g of the composition embedding ¯c =∑︁ t ct˜et (ct the fraction of element 
+
+t in the structure). The weights depend only on the composition, so for a given composition the mixture is one network with the weights Wn(α) = ∑︁ k αkWn,k and biases bn(α) = ∑︁ k αkbn,k . In training each structure uses its own composition; in MD the pair style merges the experts once for the simulated composition, so that the model runs at the cost of one without experts. 
+
+C. Message layers 
+
+Message layers between the descriptor and the fitting network are optional. In the invariant message layer of MIRAP-XL each atom computes features hj = SiLU(ˆ qj H1 +btj )H2 from its standardised descriptor, and the message 11 moments 
+
+A(1)  
+
+> i,lmc
+
+= 1
+
+si, M∑︂ j: rij <r M
+
+ΦM 
+
+> c
+
+(rij ) Ylm (ˆ rij ) hj,c , l = 0 , . . . , L M, (5) with si, M the coordination number within rM and radial functions ΦM 
+
+> c
+
+that are the same for every pair of elements, are read out with their own mix, probes and contractions into the message features ˆmi, standardised as ˆqi (on a sample of the training atoms), so that ˆxi = [ˆ qi, ˆmi]. The NX equivariant message layers of MIRAP-X carry features of every degree up to LX. Each layer rotates the features of both edge endpoints into the edge frame and mixes them through an SO(2) convolution with one linear map per order m [12, 21]. This convolution also commutes with reflections, so the model is O(3)-equivariant. Messages are weighted by multi-head sigmoid attention [11] and the envelope. Node updates use per-degree mixing, channel-wise Gaunt products and a gated feed-forward network, each operating on RMS-normalised features. The stack starts from scalar features h0 
+
+> i
+
+, an affine map of [ˆ qi, τti ] with τt an element embedding of its own (the features of degree l ≥ 1 start at zero), and its normalised final scalar features zi
+
+give ˆxi = [ˆ qi, zi]. The sizes of these layers are given in Supplementary Table S3.  
+
+> D. Training
+
+The loss is a weighted sum of the MAE of the energy per atom, the mean Euclidean norm of the force error and the MAE of the virial per atom. The weight matrices of the radial functions, readouts, fitting network and message layers are updated by Muon [56, 57] (five quintic Newton–Schulz steps, update scaled to the RMS of an AdamW step), and the element embeddings and modulations, the gate of the experts, the linear term, biases, scales and the product weights of X by AdamW [58] with amsgrad, under one learning rate with a linear warm-up and cosine decay. The energy and its gradients with respect to the pair vectors are compiled with PyTorch Inductor [59]. Equations and details are given in Supplementary Section S1 H, and the recipe, hardware and time of every training in Supplementary Table S1. 
+
+OMat24. The bases were trained on the 100,824,585 training frames of OMat24 [7] (PBE/PBE+U) for 12 epochs (MIRAP-X: 5) with batches of 30,000 atoms, a learning rate from 4 × 10 −3 to 2 × 10 −6 after a 0.05-epoch warm-up, and validation on 50,000 frames of the original validation set after each epoch. S, M, L and XL were each trained on one NVIDIA GH200, in 3.7, 8.3, 16.5 and 24.6 hours, and MIRAP-X on four H200 with data parallelism in 34.7 hours (139 GPU hours). The model after the last epoch, with its references refit, is the result; there is no checkpoint selection. The tier architectures are listed in Supplementary Table S2; XL used one hidden layer of 512 instead of the three of 384 of its preset, which extrapolates more smoothly to compressed dimers (Supplementary Section S5). 
+
+Fine-tuning for Matbench Discovery. One epoch from the base on MPtrj [5] (eight times per epoch), sAlex [7] and 5% of OMat24 with forces and stresses only, in batches of 30,000 atoms with a learning rate from 3 × 10 −4 to 10 −6
+
+after a 0.1-epoch warm-up, an energy weight of 160, and the element references refit on the new data before the first step. 
+
+MatPES. The tiers (with experts and the linear term) were trained on MatPES 2025.1 for 150 epochs, with the train, validation and test assignment of the official 2025.2 split mapped by structure identifier (structures that 2025.2 removed as duplicates were assigned to training), in batches of 8,192 atoms with a learning rate from 4 × 10 −3 to 
+
+2 × 10 −6 after a one-epoch warm-up and the loss weights of OMat24. 
+
+MPtrj. MIRAP-S, -M, -L and -XL (the tier architectures, XL with one hidden layer of 512 as on OMat24) were trained from scratch on the 1,564,254 training frames of MPtrj (the split of the fine-tuning data) for 100 epochs with the OMat24 recipe (batches of 30,000 atoms, a learning rate from 4 × 10 −3 to 2 × 10 −6 after a one-epoch warm-up), the energy weight raised eightfold for the last third of the training and the short range handed over to the screened repulsion (Supplementary Section S1 F), and evaluated on Matbench Discovery as the fine-tuned models. MIRAP-X used the same recipe with batches of 8,192 atoms, on four GH200 with data parallelism, in 27.7 hours (111 GPU hours). 
+
+SPICE. The five tiers (presets; XL with three hidden layers of 384) were trained from scratch on the training set of MACE-OFF23 [49] (SPICE [48]; 906,246 frames, after the frames of 4.7% of the molecules were held out for validation) with the MatPES recipe for 100 epochs, the short range handed over to the screened repulsion as for MPtrj, and evaluated in FP32 on its test set of 50,195 frames. The released MACE-OFF23 models were evaluated with the same script, which reproduces their published errors. Only 42 of the test frames also occur in the training set; the split is by conformer, so most test molecules have other conformers in training, for every model alike. MIRAP-2M and -2XL 12 were trained in the same way on these data plus the neutral molecules of the SPICE 2 subsets that MACE-OFF24 adds (amino acid–ligand pairs, solvated PubChem molecules, water clusters; 161,245 frames, split by molecule into training, validation and test; 1,051,487 training frames in all). 
+
+UNEP16. The S and M architectures without experts were trained on the 105,464 training frames of the 16-element dataset of Ref. [31] (9,284 of them held out for validation) for 150 epochs with batches of 128 frames, a learning rate from 3 × 10 −3 to 2 × 10 −6 after two warm-up epochs, and the typewise ZBL term. The test set of 1,673 frames in 14 subsets is that of Ref. [31].  
+
+> E. Benchmarks
+
+Ablations. Each variant of MIRAP-S and MIRAP-M differs from the tier in one component and was trained with the MatPES recipe on the PBE data with three seeds; its MD speed was measured with a build of mirap/kk that contains its generated readout and compared with that of the full model on the same build. For the kernel the OMat24 models of S, M, L and XL stay as they are and one decision is undone in mirap/kk : the FP32 GEMM of cuBLAS replaces the 3×TF32 products; the architecture-independent readout replaces the generated one; or every matrix product of the fitting network is repeated eight times in both directions, the cost of eight experts evaluated separately without their mixing; this variant runs in a test build whose unmodified path matches the released kernel within 0.2%. Each variant was benchmarked on 10 6 atoms using the speed benchmark protocol described below, alongside the full kernel in the same job. The faster of two runs was recorded. The same checkpoints with merged experts ran through ML-IAP in FP32 without TF32, uncompiled and with the parts of the model compiled one by one ( torch.compile with Inductor) on cells up to the largest that fit. Throughput and memory follow the speed benchmark. At 108,000 atoms, the kernel and the FP32 ML-IAP implementation agree within 4 μeV/atom in energy, 1.4 bar in pressure and 6 × 10 −6 eV/Å in the largest force component. For XL, the uncompiled ML-IAP model does not fit this system in GPU memory. Comparisons with FP64 calculations are provided in Supplementary Section S3. 
+
+MatPES. Errors are MAEs in FP32 on the test structures of the official split, with the stress over its nine components as the MatGL code computes it. The properties follow the MatCalc-Bench protocols of the MatPES paper with MatCalc [60], MIRAP in FP64 (Supplementary Section S2). 
+
+Accuracy. Errors on OMat24 are MAEs on all 1,077,382 frames of the original validation set in FP32: energy per atom, every force component, and the stress over its nine components. The other models of Fig. 3 were evaluated in the same way with their own codes on the same frames; their energies were compared after an L1 refit of their element references on 10 6 training frames (Supplementary Table S6). 
+
+Speed and memory. Random face-centred cubic CrCoNi cells of 10 5 to 8 × 10 6 atoms were run in LAMMPS (NVE, 1 fs, from 300 K, 1 Å skin) on one NVIDIA GH200 (96 GB), with 20 warm-up and 200 timed steps (100 and 1,000 at 
+
+10 5 atoms, 10 and 50 from 4 × 10 6 atoms). The throughput is the best over the sizes that fit; the memory per atom is the slope of the peak GPU memory between the two largest sizes, from which the largest system is extrapolated to 95 GiB. The other models ran through the LAMMPS interfaces recommended in their official repositories or, where none exists, through ASE, and NEP89 in GPUMD (protocol and full results: Supplementary Section S4). 
+
+Scaling. On AMD MI250X GPUs (four per node, two GCDs each, one MPI rank per GCD, GPU-aware MPI, 64-bit atom identifiers) random fcc CrCoNi cells built in LAMMPS were run in NVE (1 fs, from 300 K) for 250 steps; the throughput is taken from the wall time of steps 50 to 250. Weak scaling keeps a fixed number of atoms per GCD (MIRAP-S 5.5 × 10 7, M 3.2 × 10 7, L 8 × 10 6, XL 4 × 10 6) from one to 256 GCDs; strong scaling spreads the eight-GCD system over 16 to 256 GCDs. The models are the released tiers exported with all 89 elements, run with a HIP build of mirap/kk (the generated readouts of S, M, L and XL, chunks of 220 atoms); one GCD runs MIRAP-S at 14.1, -M at 4.7, -L at 2.5 and -XL at 0.79 Matom ·step/s. Three runs at 256 GCDs that lost atoms on a faulty node were repeated on other nodes; the two repeated strong-scaling runs follow the 128-GCD trajectories to the printed digits. With 64-bit atom identifiers the forces of atoms with identifiers above 2.2 × 10 9 in a 2.4 × 10 9-atom cell agree with those of the small reference cell to 0.013 meV/Å. On one node of four GH200 (CUDA-aware OpenMPI, one rank per GPU) the kernel of the speed benchmarks, built with MPI, ran the 2-million-atom cell replicated once per GPU (weak, 2.0 million atoms per GPU) and four times (strong, 8.2 million atoms) for 100 timed steps after 20 (L: 50; XL: 20 after 5), with the same trajectory on one, two and four GPUs to the printed digits. 
+
+Matbench Discovery. The fine-tuned models were evaluated with the benchmark’s own code [34] and protocols (discovery F1 on WBM [38], κSRME , RMSD, the combined score CPS, and the molecular dynamics and diatomics tasks); the results were not submitted to the leaderboard. The other models of Fig. 4 are the 13 leaderboard models that were pretrained on OMat24 and fine-tuned on MPtrj and sAlex according to their papers or model cards (the 13 benchmark’s commit 8869a88 of 31 October 2026, the last scored with the rules of our runs; models with the same training sets but no stated training scheme are left out, Supplementary Section S5), and all combined scores are computed from their components with the leaderboard’s formulas. The fine-tunes start from the OMat24 models of Fig. 3 (Supplementary Table S2). 
+
+SPICE. MD of water and proteins (Supplementary Section S6 A): mirap/kk (MIRAP-X and MACE-OFF through ML-IAP) in FP32 on one GH200, 1 fs; water: 512 molecules, NVT at 0.997 g/cm 3 and 298.15 K for 200 ps (analysis after 50 ps) and NPT at 298.15 K and 1 atm for 500 ps (mean over 100–500 ps), Nosé–Hoover thermostat and barostat; crambin: PDB 1EJG [61] with hydrogens added, in 3,776 waters, minimised, NPT at 300 K for 1.6 ns (MIRAP-X 215 ps); Ace-(Ala) 15 -Nme in vacuum, Langevin at 300 K for 0.5 ns and a ramp to 900 K over 3 ns (three replicas), and at 1500 K for 100 ps with 0.5-fs steps (bond integrity). 
+
+UNEP16 properties. Elastic constants, vacancy formation energies, surface energies of three low-index surfaces and phonon dispersions follow the protocol of the TorchNEP evaluation [62] of the published models, from the experimental lattice constants; the prismatic and pyramidal hcp slabs end in the low-energy termination of the DFT reference. Melting points come from two-phase coexistence in cells of 3,840–8,450 atoms that evolve at zero pressure for 500 ps after half of each cell is melted; a run counts when both phases survive, otherwise it is repeated from another starting temperature (Supplementary Section S7).  
+
+> IV. DATA AVAILABILITY
+
+OMat24 [7], MPtrj [5], sAlex [7], MatPES [33], SPICE [48], TorsionNet-500 [46], WBM [38] and the UNEP16 dataset [31] are publicly available from their original publications, and the crambin structure from the Protein Data Bank (1EJG). The trained MIRAP models are publicly available at https://github.com/mushroomfire/MIRAP_ models . 
+
+> V. CODE AVAILABILITY
+
+The MIRAP code, with its training, its ASE calculator and the LAMMPS pair style mirap/kk , is available at https: //github.com/mushroomfire/mirap . The simulations used LAMMPS [27] ( https://www.lammps.org ), and the properties of the UNEP16 models were computed with MDAPY [63] ( https://github.com/mushroomfire/mdapy ).  
+
+> VI. AUTHOR CONTRIBUTIONS STATEMENT
+
+Y.W. developed the code, performed the simulations, analysed the data, visualised the results, and contributed to writing the manuscript. X.C. contributed to code testing and validation, data visualisation and manuscript prepa-ration. T.M., A.E. and T.A.-N. contributed to results analysis and manuscript preparation. M.A. conceived and supervised the project and contributed to manuscript preparation. All authors reviewed and approved the final manuscript.  
+
+> VII. COMPETING INTERESTS
+
+The authors declare no competing interests. 
+
+> ACKNOWLEDGMENTS
+
+Y. W., T. M. and M. A. acknowledge the support from FinnCERES flagship (grant no. 151830423), Business Finland (grant nos. 211835, 211909, and 211989), the Research Council of Finland (grant no. 13361245), and the Future Makers program. M. A. acknowledges support from the Academy of Finland Center of Excellence program (program nos. 14 278367 and 317464), as well as the Finnish Cultural Foundation. T. M. acknowledges support from the Research Council of Finland (grant no. 130265). A. E. acknowledges support from the European Union Horizon 2020 research and innovation program under Grant Agreement No. 857470, from the European Regional Development Fund under the Foundation for Polish Science International Research Agenda PLUS program (Grant No. MAB PLUS/2018/8), and from the initiative of the Ministry of Science and Higher Education “Support for the activities of Centers of Excellence established in Poland under the Horizon 2020 program” (Agreement No. MEiN/2023/DIR/3795). T.A.-N. and X.C. have been supported in part by the Academy of Finland grants nos. 370057 and 373647. The authors acknowledge the computational resources provided by the Aalto University School of Science “Science-IT” project, CSC (Finland) via the project 2015437, as well as Finnish LUMI Extreme Scale Access project 462001507. 
+
+[1] J. Behler and M. Parrinello, Generalized neural-network representation of high-dimensional potential-energy surfaces, Physical Review Letters 98 , 146401 (2007). [2] A. P. Bartók, M. C. Payne, R. Kondor, and G. Csányi, Gaussian approximation potentials: The accuracy of quantum mechanics, without the electrons, Physical Review Letters 104 , 136403 (2010). [3] L. Zhang, J. Han, H. Wang, R. Car, and W. E, Deep potential molecular dynamics: a scalable model with the accuracy of quantum mechanics, Physical Review Letters 120 , 143001 (2018). [4] C. Chen and S. P. Ong, A universal graph deep learning interatomic potential for the periodic table, Nature Computational Science 2, 718 (2022). [5] B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J. Bartel, and G. Ceder, CHGNet as a pretrained universal neural network potential for charge-informed atomistic modelling, Nature Machine Intelligence 5, 1031 (2023). [6] I. Batatia, P. Benner, Y. Chiang, A. M. Elena, D. P. Kovács, J. Riebesell, X. R. Advincula, M. Asta, M. Avaylon, W. J. Baldwin, F. Berger, N. Bernstein, A. Bhowmik, F. Bigi, S. M. Blau, V. Cărare, M. Ceriotti, S. Chong, J. P. Darby, S. De, F. Della Pia, V. L. Deringer, R. Elijošius, Z. El-Machachi, E. Fako, F. Falcioni, A. C. Ferrari, J. L. A. Gardner, M. J. Gawkowski, A. Genreith-Schriever, J. George, R. E. A. Goodall, J. Grandel, C. P. Grey, P. Grigorev, S. Han, W. Handley, H. H. Heenen, K. Hermansson, C. H. Ho, S. Hofmann, C. Holm, J. Jaafar, K. S. Jakob, H. Jung, V. Kapil, A. D. Kaplan, N. Karimitari, J. R. Kermode, P. Kourtis, N. Kroupa, J. Kullgren, M. C. Kuner, D. Kuryla, G. Liepuoniute, C. Lin, J. T. Margraf, I.-B. Magdău, A. Michaelides, J. H. Moore, A. A. Naik, S. P. Niblett, S. W. Norwood, N. O’Neill, C. Ortner, K. A. Persson, K. Reuter, A. S. Rosen, L. A. M. Rosset, L. L. Schaaf, C. Schran, B. X. Shi, E. Sivonxay, T. K. Stenczel, C. Sutton, V. Svahn, T. D. Swinburne, J. Tilly, C. van der Oord, S. Vargas, E. Varga-Umbrich, T. Vegge, M. Vondrák, Y. Wang, W. C. Witt, T. Wolf, F. Zills, and G. Csányi, A foundation model for atomistic materials chemistry, The Journal of Chemical Physics 163 , 184110 (2025). [7] L. Barroso-Luque, M. Shuaibi, X. Fu, B. M. Wood, M. Dzamba, M. Gao, A. Rizvi, M. Uyttendaele, C. L. Zitnick, and Z. W. Ulissi, The Open Materials 2024 (OMat24) inorganic materials dataset and models, Nature Computational Science 
+
+6, 642 (2026). [8] B. M. Wood et al. , UMA: A family of universal models for atoms, in Advances in Neural Information Processing Systems ,Vol. 38 (2025) pp. 143528–143564. [9] S. Batzner, A. Musaelian, L. Sun, M. Geiger, J. P. Mailoa, M. Kornbluth, N. Molinari, T. E. Smidt, and B. Kozinsky, E(3)-equivariant graph neural networks for data-efficient and accurate interatomic potentials, Nature Communications 13 ,2453 (2022). [10] I. Batatia, D. P. Kovacs, G. N. C. Simm, C. Ortner, and G. Csanyi, MACE: Higher order equivariant message passing neural networks for fast and accurate force fields, in Advances in Neural Information Processing Systems , Vol. 35 (2022) pp. 11423–11436. [11] Y.-L. Liao, B. Wood, A. Das, and T. Smidt, EquiformerV2: Improved equivariant transformer for scaling to higher-degree representations, in International Conference on Learning Representations (2024). [12] X. Fu, B. M. Wood, L. Barroso-Luque, D. S. Levine, M. Gao, M. Dzamba, and C. L. Zitnick, Learning smooth and expressive interatomic potentials for physical property prediction, in Proceedings of the 42nd International Conference on Machine Learning , Proceedings of Machine Learning Research, Vol. 267 (2025) pp. 17875–17893. [13] S. Y. Lee, H. Kim, Y. Park, D. Jeong, S. Han, Y. Park, and J. W. Lee, FlashTP: Fused, sparsity-aware tensor product for machine learning interatomic potentials, in Proceedings of the 42nd International Conference on Machine Learning ,Proceedings of Machine Learning Research, Vol. 267 (2025) pp. 33143–33156. [14] A. Musaelian, S. Batzner, A. Johansson, L. Sun, C. J. Owen, M. Kornbluth, and B. Kozinsky, Learning local equivariant representations for large-scale atomistic dynamics, Nature Communications 14 , 579 (2023). [15] Y. Park, J. Kim, S. Hwang, and S. Han, Scalable parallel algorithm for graph neural network interatomic potentials in molecular dynamics simulations, Journal of Chemical Theory and Computation 20 , 4857 (2024). [16] A. Thompson, L. Swiler, C. Trott, S. Foiles, and G. Tucker, Spectral neighbor analysis method for automated generation of quantum-accurate interatomic potentials, Journal of Computational Physics 285 , 316 (2015). [17] R. Drautz, Atomic cluster expansion for accurate and transferable interatomic potentials, Physical Review B 99 , 014104 (2019). 15 
+
+[18] Z. Fan, Z. Zeng, C. Zhang, Y. Wang, K. Song, H. Dong, Y. Chen, and T. Ala-Nissila, Neuroevolution machine learning potentials: Combining high accuracy and low cost in atomistic simulations and application to heat transport, Physical Review B 104 , 104309 (2021). [19] K. Nguyen-Cong, J. T. Willman, S. G. Moore, A. B. Belonoshko, R. Gayatri, E. Weinberg, M. A. Wood, A. P. Thompson, and I. I. Oleynik, Billion atom molecular dynamics simulations of carbon at extreme conditions and experimental time and length scales, in Proceedings of the International Conference for High Performance Computing, Networking, Storage and Analysis (SC21) (2021). [20] P. Suo, W. Cao, X. Wu, W. Zhang, Z. Fan, S. Xian, R. Wang, C. Qian, C. Liang, Q. Yuan, X. Chen, P. Guan, J. Bu, H. Tian, Y. Su, F. Ding, and L.-W. Wang, Trillion-atom molecular dynamics simulations with ab initio accuracy (2026), arXiv:2604.24816 [cond-mat.mtrl-sci]. [21] S. Passaro and C. L. Zitnick, Reducing SO(3) convolutions to SO(2) for efficient equivariant GNNs, in Proceedings of the 40th International Conference on Machine Learning , Proceedings of Machine Learning Research, Vol. 202 (2023) pp. 27420–27438. [22] S. R. Kavanagh, C. W. Tan, M. Wang, M. L. Descoteaux, G. de Miranda Nascimento, U. Unneberg, L. Zichi, F. Libbi, N. Rivano, A. Glover, V. Bharadwaj, A. Johansson, W. C. Witt, A. Musaelian, and B. Kozinsky, Fast and accurate equivariant foundation models for atomistic simulation (2026), arXiv:2607.28461 [physics.comp-ph]. [23] L. Fu, Z. Feng, Y. Li, H. Du, X. He, J. Wu, K. Bao, Y. Zhang, Z. Deng, Z. Lu, and B. Zhu, Train for accuracy, execute at scale: Architecture-preserving inference for equivariant atomistic foundation models (2026), arXiv:2610.01036 [cond-mat.mtrl-sci]. [24] T. Li, J. Xue, L. Zhang, D. Zhang, and H. Wang, Universal machine-learning molecular dynamics at the speed of empirical potentials (2026), arXiv:2608.19041 [physics.chem-ph]. [25] T. Dao, D. Y. Fu, S. Ermon, A. Rudra, and C. Ré, FlashAttention: Fast and memory-efficient exact attention with IO-awareness, in Advances in Neural Information Processing Systems , Vol. 35 (2022) pp. 16344–16359. [26] S. Hooker, The hardware lottery, Communications of the ACM 64 , 58 (2021). [27] A. P. Thompson, H. M. Aktulga, R. Berger, D. S. Bolintineanu, W. M. Brown, P. S. Crozier, P. J. in ’t Veld, A. Kohlmeyer, S. G. Moore, T. D. Nguyen, R. Shan, M. J. Stevens, J. Tranchida, C. Trott, and S. J. Plimpton, LAMMPS - a flexible simulation tool for particle-based materials modeling at the atomic, meso, and continuum scales, Computer Physics Com-munications 271 , 108171 (2022). [28] C. R. Trott, D. Lebrun-Grandie, D. Arndt, J. Ciesko, V. Dang, N. Ellingwood, R. Gayatri, E. Harvey, D. S. Hollman, D. Ibanez, N. Liber, J. Madsen, J. Miles, D. Poliakoff, A. Powell, S. Rajamanickam, M. Simberg, D. Sunderland, B. Tur-cksin, and J. Wilke, Kokkos 3: Programming model extensions for the exascale era, IEEE Transactions on Parallel and Distributed Systems 33 , 805 (2022). [29] H. Ootomo and R. Yokota, Recovering single precision accuracy from tensor cores while surpassing the FP32 theoretical peak performance, The International Journal of High Performance Computing Applications 36 , 475 (2022). [30] Z. Fan, Improving the accuracy of the neuroevolution machine learning potential for multi-component systems, Journal of Physics: Condensed Matter 34 , 125902 (2022). [31] K. Song, R. Zhao, J. Liu, Y. Wang, E. Lindgren, Y. Wang, S. Chen, K. Xu, T. Liang, P. Ying, N. Xu, Z. Zhao, J. Shi, J. Wang, S. Lyu, Z. Zeng, S. Liang, H. Dong, L. Sun, Y. Chen, Z. Zhang, W. Guo, P. Qian, J. Sun, P. Erhart, T. Ala-Nissila, Y. Su, and Z. Fan, General-purpose machine-learned potential for 16 elemental metals and their alloys, Nature Communications 15 , 10208 (2024). [32] J. P. Darby, D. P. Kovács, I. Batatia, M. A. Caro, G. L. W. Hart, C. Ortner, and G. Csányi, Tensor-reduced atomic density representations, Physical Review Letters 131 , 028001 (2023). [33] A. D. Kaplan, R. Liu, J. Qi, T. W. Ko, B. Deng, J. Riebesell, G. Ceder, K. A. Persson, and S. P. Ong, A foundational potential energy surface dataset for materials (2025), arXiv:2503.04070 [cond-mat.mtrl-sci]. [34] J. Riebesell, R. E. A. Goodall, P. Benner, Y. Chiang, B. Deng, G. Ceder, M. Asta, A. A. Lee, A. Jain, and K. A. Persson, A framework to evaluate machine learning crystal stability predictions, Nature Machine Intelligence 7, 836 (2025). [35] J. F. Ziegler, J. P. Biersack, and U. Littmark, The Stopping and Range of Ions in Solids (Pergamon, New York, 1985). [36] J. Liu, J. Byggmästar, Z. Fan, P. Qian, and Y. Su, Large-scale machine-learning molecular dynamics simulation of primary radiation damage in tungsten, Physical Review B 108 , 054312 (2023). [37] G. Simeon and G. De Fabritiis, TensorNet: Cartesian tensor representations for efficient learning of molecular potentials, in Advances in Neural Information Processing Systems , Vol. 36 (2023) pp. 37334–37353. [38] H.-C. Wang, S. Botti, and M. A. L. Marques, Predicting stable crystalline compounds using chemical similarity, npj Computational Materials 7, 12 (2021). [39] Y. Lysogorskiy, A. Bochkarev, and R. Drautz, Graph atomic cluster expansion for foundational machine learning inter-atomic potentials, npj Computational Materials 12 , 114 (2026). [40] F. Bigi, P. Pegolo, A. Mazitov, J. Schmidt, and M. Ceriotti, Pushing the limits of unconstrained machine-learned interatomic potentials, Machine Learning: Science and Technology 7, 035051 (2026). [41] B. Rhodes, S. Vandenhaute, V. Šimkus, J. Gin, J. Godwin, T. Duignan, and M. Neumann, Orb-v3: atomistic simulation at scale (2025), arXiv:2504.06231 [cond-mat.mtrl-sci]. [42] Y. Zhou, S. Hu, X. Zhang, H. Wang, G. Tan, and W. Jia, MatRIS: Toward reliable and efficient pretrained machine learning interatomic potentials, in International Conference on Learning Representations (2026). [43] Y.-L. Liao, A. J. Hoffman, S. C. Shen, A. Duval, S. W. Norwood, and T. Smidt, EquiformerV3: Scaling efficient, expressive, and general SE(3)-equivariant graph attention transformers (2026), arXiv:2604.09130 [cs.LG]. 16 
+
+[44] Z. Xu, W. Xie, and P. Hu, Spectral/spatial tensor atomic cluster expansion with universal embeddings in Cartesian space (2025), arXiv:2509.14961 [stat.ML]. [45] T. Liang, K. Xu, E. Lindgren, Z. Chen, R. Zhao, J. Liu, E. Berger, B. Tang, B. Zhang, Y. Wang, K. Song, P. Ying, N. Xu, H. Dong, S. Chen, P. Erhart, Z. Fan, T. Ala-Nissila, and J. Xu, NEP89: universal neuroevolution potential for inorganic and organic materials across 89 elements, Nature Computational Science 6, 789 (2026). [46] B. K. Rai, V. Sresht, Q. Yang, R. Unwalla, M. Tu, A. M. Mathiowetz, and G. A. Bakken, TorsionNet: A deep neural network to rapidly predict small-molecule torsional energy profiles with the accuracy of quantum mechanics, Journal of Chemical Information and Modeling 62 , 785 (2022). [47] L. B. Skinner, C. Huang, D. Schlesinger, L. G. M. Pettersson, A. Nilsson, and C. J. Benmore, Benchmark oxygen-oxygen pair-distribution function of ambient water from x-ray diffraction measurements with a wide Q-range, The Journal of Chemical Physics 138 , 074506 (2013). [48] P. Eastman, P. K. Behara, D. L. Dotson, R. Galvelis, J. E. Herr, J. T. Horton, Y. Mao, J. D. Chodera, B. P. Pritchard, Y. Wang, G. De Fabritiis, and T. E. Markland, SPICE, a dataset of drug-like molecules and peptides for training machine learning potentials, Scientific Data 10 , 11 (2023). [49] D. P. Kovács, J. H. Moore, N. J. Browning, I. Batatia, J. T. Horton, Y. Pu, V. Kapil, W. C. Witt, I.-B. Magdău, D. J. Cole, and G. Csányi, MACE-OFF: Short-range transferable machine learning force fields for organic molecules, Journal of the American Chemical Society 147 , 17598 (2025). [50] C. M. Andolina and W. A. Saidi, Predicting melting temperatures across the periodic table with machine learning atomistic potentials, Digital Discovery 3, 1421 (2024). [51] L.-F. Zhu, B. Grabowski, and J. Neugebauer, Efficient approach to compute melting properties fully from ab initio with application to Cu, Physical Review B 96 , 224202 (2017). [52] H. Muhli, T. Ala-Nissila, and M. A. Caro, Atom-wise formulation of the many-body dispersion problem for linear-scaling van der Waals corrections, Physical Review B 111 , 054103 (2025). [53] E. Perez, F. Strub, H. de Vries, V. Dumoulin, and A. Courville, FiLM: Visual reasoning with a general conditioning layer, in Proceedings of the AAAI Conference on Artificial Intelligence , Vol. 32 (2018). [54] A. P. Bartók, R. Kondor, and G. Csányi, On representing chemical environments, Physical Review B 87 , 184115 (2013). [55] A. V. Shapeev, Moment tensor potentials: A class of systematically improvable interatomic potentials, Multiscale Modeling & Simulation 14 , 1153 (2016). [56] K. Jordan, Y. Jin, V. Boza, J. You, F. Cesista, L. Newhouse, and J. Bernstein, Muon: An optimizer for hidden layers in neural networks, https://kellerjordan.github.io/posts/muon/ (2024). [57] J. Liu, J. Su, X. Yao, Z. Jiang, G. Lai, Y. Du, Y. Qin, W. Xu, E. Lu, J. Yan, Y. Chen, H. Zheng, Y. Liu, S. Liu, B. Yin, W. He, H. Zhu, Y. Wang, J. Wang, M. Dong, Z. Zhang, Y. Kang, H. Zhang, X. Xu, Y. Zhang, Y. Wu, X. Zhou, and Z. Yang, Muon is scalable for LLM training (2025), arXiv:2502.16982 [cs.LG]. [58] I. Loshchilov and F. Hutter, Decoupled weight decay regularization, in International Conference on Learning Representa-tions (2019). [59] J. Ansel, E. Yang, H. He, N. Gimelshein, A. Jain, M. Voznesensky, B. Bao, P. Bell, D. Berard, E. Burovski, G. Chauhan, A. Chourdia, W. Constable, A. Desmaison, Z. DeVito, E. Ellison, W. Feng, J. Gong, M. Gschwind, B. Hirsh, S. Huang, K. Kalambarkar, L. Kirsch, M. Lazos, M. Lezcano, Y. Liang, J. Liang, Y. Lu, C. K. Luk, B. Maher, Y. Pan, C. Puhrsch, M. Reso, M. Saroufim, M. Y. Siraichi, H. Suk, S. Zhang, M. Suo, P. Tillet, X. Zhao, E. Wang, K. Zhou, R. Zou, X. Wang, A. Mathews, W. Wen, G. Chanan, P. Wu, and S. Chintala, PyTorch 2: Faster machine learning through dynamic Python bytecode transformation and graph compilation, in Proceedings of the 29th ACM International Conference on Architectural Support for Programming Languages and Operating Systems, Volume 2 (2024) pp. 929–947. [60] R. Liu, E. Liu, J. Riebesell, J. Qi, S. P. Ong, and T. W. Ko, MatCalc: A Python library for calculating materials properties from the potential energy surface, https://github.com/materialyzeai/matcalc (2024). [61] C. Jelsch, M. M. Teeter, V. Lamzin, V. Pichon-Pesme, R. H. Blessing, and C. Lecomte, Accurate protein crystallography at ultra-high resolution: Valence electron distribution in crambin, Proceedings of the National Academy of Sciences 97 ,3171 (2000). [62] Y.-C. Wu, X. Chang, T. Mäkinen, A. Esfandiarpour, J.-L. Shao, T. Ala-Nissila, Z. Fan, and M. Alava, TorchNEP: Ultra-efficient and accurate training of neuroevolution potentials (2026), arXiv:2606.19557 [physics.comp-ph]. [63] Y.-C. Wu and J.-L. Shao, mdapy: A flexible and efficient analysis software for molecular dynamics simulations, Computer Physics Communications 290 , 108764 (2023). Supplementary Information for “Co-designing interatomic potentials with molecular dynamics shifts the accuracy–speed Pareto frontier” 
+
+Yongchao Wu, 1, ∗ Xiaoya Chang, 2 Tero Mäkinen, 1 Amin Esfandiarpour, 3 Tapio Ala-Nissila, 2, 4 and Mikko Alava 1, †
+
+> 1
+
+CSM group, Department of Applied Physics, Aalto University, P.O. Box 15600, 00076 Aalto, Espoo, Finland 
+
+> 2
+
+MSP group, Department of Applied Physics, Aalto University, P.O. Box 15600, 00076 Aalto, Espoo, Finland 
+
+> 3
+
+NOMATEN Centre of Excellence, National Centre for Nuclear Research, A. Soltana 7 St., 05-400 Otwock, Poland 
+
+> 4
+
+Interdisciplinary Centre for Mathematical Modelling and Department of Mathematical Sciences, Loughborough University, Loughborough, Leicestershire LE11 3TU, United Kingdom 
+
+(Dated: December 11, 2026) 
+
+CONTENTS 
+
+List of Tables 2List of Figures 2S1. The MIRAP model and its training 3A. Radial functions and moments 3B. Invariants 3C. Fitting network 4D. The message layer of MIRAP-XL 5E. The equivariant layers of MIRAP-X 5F. Short-range repulsion 6G. Forces, virial and stress 6H. Training 7I. The tiers 8S2. MatPES 10 S3. The LAMMPS implementation 11 A. What each decision contributes 12 S4. MD speed, memory and scaling 14 A. MD speed and memory 14 B. Parallel scaling on NVIDIA GPUs 16 S5. Matbench Discovery 17 A. Short-range behaviour: the diatomics task 20 S6. SPICE 21 A. Simulations with the SPICE models 21 B. Bonds stretched beyond the data 24 S7. UNEP16 26 References 32   
+
+> ∗yongchao.wu@aalto.fi
+> †mikko.alava@aalto.fi
+
+2
+
+> LIST OF TABLES
+
+S1 Training runs . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 7S2 The MIRAP tiers . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 8S3 The message layers of MIRAP-XL and MIRAP-X . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 9S4 MatPES errors, PBE and r 2SCAN . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 10 S5 What each decision of mirap/kk contributes . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13 S6 OMat24 validation errors and MD speed of every model . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 15 S7 mirap/kk on one node of four GH200 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 16 S8 Matbench Discovery: discovery, geometry and thermal conductivity . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17 S9 Matbench Discovery: molecular dynamics . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 18 S10 Matbench Discovery: diatomics . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 18 S11 Matbench Discovery: the components of the diatomics pillars . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 19 S12 Matbench Discovery, trained on MPtrj alone . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 19 S13 SPICE test errors per subset . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21 S14 TorsionNet-500 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 21 S15 The SPICE models in simulation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 24 S16 MD speed on liquid water . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 24 S17 Bonds stretched inside Ace-(Ala) 15 -Nme . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 25 S18 UNEP16 test errors per subset . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 26 S19 UNEP16 elemental properties . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 28 S20 UNEP16 elastic constants . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 30 S21 UNEP16 surface energies . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 31 
+
+> LIST OF FIGURES
+
+S1 Energy error on OMat24 against MD speed . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 16 S2 Radial distribution functions of liquid water . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 22 S3 Crambin in water with every SPICE model . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 23 S4 MIRAP on the 16-element alloy dataset UNEP16 . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 27 S5 Phonon dispersions of the 16 UNEP16 elements . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 29 3
+
+S1. THE MIRAP MODEL AND ITS TRAINING 
+
+This section states the equations of the model in the order of evaluation (Methods summarises them), then its training with every training run of this work, and lists the architectures of the tiers at its end. Cutoffs, widths and the other sizes are settings of a model and appear as symbols; Section S1 H gives the values of every training of this work and Section S1 I those of the tiers. 
+
+A. Radial functions and moments 
+
+The network gives the energy of a given configuration as a sum of atomic energies, to which all tiers add the screened nuclear repulsion UZBL (Section S1 F), 
+
+U =∑︂ 
+
+> i
+
+Ui + UZBL , (S1) with Ui the energy of atom i (Eq. S14). For a pair list of cutoff rc the envelope and the Chebyshev basis of NEP [1] are 
+
+χ(r) = 12 [cos( πr/r c) + 1] , fk(r) = 12[︁ Tk(︁ 2( r/r c − 1) 2 − 1)︁ + 1 ]︁ , k = 0 , . . . , N b − 1, (S2) for r < r c, with χ(r) = 0 beyond and Tk the Chebyshev polynomials of the first kind. Two sets of radial functions are built on them: Φ on the radial list ( rc = rR, W0 channels) and Ψ on the angular list ( rc = rA ≤ rR, W1 channels). Each set has its own channel functions and Nm modes, 
+
+gc(r) = χ(r)∑︂ 
+
+> k
+
+Γkc fk(r), φμ(r) = χ(r)∑︂ 
+
+> k
+
+Λkμ fk(r), μ = 1 , . . . , N m, (S3) shared by all elements and modulated by the element t of the neighbour by feature-wise linear modulation (FiLM) [2], with shared modes as in DPA4C [3], 
+
+Φtc(r) = (1 + γtc) gc(r) + βtc χ(r) + 
+
+> Nm
+
+∑︂ 
+
+> μ=1
+
+utcμ φμ(r), (S4) and Ψtc likewise; γ and β start at zero and u at random values of standard deviation 0.1. Since f0 = 1 , every trained function is a Chebyshev expansion, Φtc = χ∑︁ k[(1 + γtc)Γ kc + βtcδk0 +∑︁ μ utcμ Λkμ ]fk, of which the MD kernel stores one set of coefficients per neighbour element. With rij = rj − ri and tj the element of atom j, the moments of atom 
+
+i are 
+
+Ai, 0c = 1
+
+si, 0∑︂ j: rij <r R
+
+Φtj 
+
+> c
+
+(rij ), Ai,lmc = 1
+
+si, A∑︂ j: rij <r A
+
+Ψtj 
+
+> c
+
+(rij ) Ylm (ˆ rij ), (S5) for l = 1 , . . . , L , m = −l, . . . , l and c = 1 , . . . , W l (degree l uses the first Wl channels of Ψ), normalised by the smooth coordination numbers 
+
+si, 0 =(︂∑︂   
+
+> j:rij <r R
+
+χ(rij )2 + 14)︂ 
+
+> 1/2
+
+, si, A =(︂∑︂   
+
+> j:rij <r A
+
+χ(rij )2 + 14)︂ 
+
+> 1/2
+
+, (S6) each with the envelope of its list. The real spherical harmonics Ylm are Schmidt semi-normalised, ∑︁ m Ylm (ˆ u)Ylm (ˆ v) = 
+
+Pl(ˆ u · ˆv), so that every degree has the same scale. 
+
+B. Invariants 
+
+For one atom, whose index is dropped in this section, the moments of degree l ≥ 1 form a (2 l + 1) × Wl matrix Al.A channel mix and probes, 
+
+˜Al = Al (I + Ml), Pl = ˜AlVl, (S7) 4with Ml ∈ RWl×Wl starting at zero and Vl ∈ RWl×Kl at orthonormal columns ( Vl = I, not trained, where Kl = Wl), are learned and shared by all elements. The contractions use the real Gaunt coefficients 
+
+Gl1l2l3 
+
+> m1m2m3
+
+∝ 14π∮︂ Yl1m1 Yl2m2 Yl3m3 dΩ , (S8) scaled to unit Frobenius norm for each triple of degrees, with the first nonzero entry positive. Only triples that satisfy the triangle rule with an even sum l1 + l2 + l3 are used, which makes every contraction below invariant under rotations and reflections. The descriptor qi concatenates, in this order, the scalar moments A0c (c ≤ W0), the channel Gram matrices of a set of low degrees, 
+
+Glcc ′ =∑︂ 
+
+> m
+
+˜Almc ˜Almc ′ , c ≤ c′, (S9) the bispectrum of the probes and the norms of couplings of two probes, 
+
+Bl1l2l3 
+
+> abc
+
+=∑︂ 
+
+> m1m2m3
+
+Gl1l2l3 
+
+> m1m2m3
+
+Pl1m1aPl2m2bPl3m3c, Ql1l2L′ 
+
+> ab
+
+=∑︂ 
+
+> M
+
+(︂∑︂ m1m2
+
+Gl1l2L′ 
+
+> m1m2M
+
+Pl1m1aPl2m2b)︂ 
+
+> 2
+
+, (S10) over a set of degree triples l1 ≤ l2 ≤ l3 ≤ L, a set of coupling paths (l1, l 2, L ′) and the probe indices a ≤ Kl1 , b ≤ Kl2 ,
+
+c ≤ Kl3 , the Gram diagonals of the degrees without a Gram matrix and the same-channel triples of NEP4 [4], 
+
+dlc =∑︂ 
+
+> m
+
+˜A2
+
+> lmc
+
+, T l1l2l3 
+
+> c
+
+=∑︂ 
+
+> m1m2m3
+
+Gl1l2l3
+
+> m1m2m3
+
+˜Al1m1c ˜Al2m2c ˜Al3m3c (c ≤ min( Wl1 , W l2 , W l3 )) , (S11) and the normalisers s0 and sA. On the path (2 , 1, 1) , with a probe of degree 2 as a symmetric traceless matrix S
+
+and one of degree 1 as a vector p, the norm Q211  
+
+> ab
+
+is proportional to |Sp|2, a contraction of the MTP type [5]. Of a symmetric contraction only the independent entries are kept (see Descriptor blocks below). Each feature is then centred and divided by its range on the training data, with the mean ¯q and the extremes qmax and qmin over all training atoms computed once before training, 
+
+ˆqi =(︁ qi − ¯q)︁ ⊘(︁ qmax − qmin )︁ , (S12) with ⊘ the elementwise (Hadamard) division. 
+
+C. Fitting network 
+
+The input of the fitting network is ˆxi = ˆ qi, extended by the features of the message layers where a model has them: 
+
+[ˆ qi, ˆmi] with the invariant message layer (MIRAP-XL) and [ˆ qi, zi] with the equivariant layers (MIRAP-X; Eqs. S18 and S25). One network for all elements maps x0 = [ˆ xi, eti ], with et a learned element embedding, through N hidden layers, 
+
+xn = SiLU (︂ 
+
+> K
+
+∑︂ 
+
+> k=1
+
+αk (xn−1Wn,k + bn,k ))︂ , n = 1 , . . . , N, (S13) to the atomic energy 
+
+Ui = xN · wti + ˆ xi · vti + εti , (S14) where wt and vt (the linear term) start at zero and the references εt are set in closed form (Section S1 H). The K
+
+experts of each hidden layer are mixed by weights that depend only on the composition of the structure [6], 
+
+α = softmax (︁ SiLU(¯ c Ω1 + ω1) Ω 2 + ω2)︁ , ¯c =∑︂ 
+
+> t
+
+ct ˜et, (S15) with ct the fraction of atoms of element t, ˜et a 16-dimensional embedding of its own and a hidden width of 32. For a fixed composition the mixture is one network with the weights Wn(α) = ∑︁ k αkWn,k and biases bn(α) = ∑︁ k αkbn,k ,which the MD kernel evaluates; with K = 1 the network has no experts. 5
+
+D. The message layer of MIRAP-XL 
+
+Each atom computes CM features from its standardised descriptor, with one hidden layer, 
+
+hj = SiLU(ˆ qj H1 + btj ) H2, (S16) and these are summed over the neighbours within rM with radial functions that are the same for every pair of elements, 
+
+ΦM 
+
+> c
+
+(r) = χ(r)∑︁ k ΓM
+
+> kc
+
+fk(r) (rc = rM): 
+
+A(1)  
+
+> i,lmc
+
+= 1
+
+si, M∑︂ j: rij <r M
+
+ΦM 
+
+> c
+
+(rij ) Ylm (ˆ rij ) hj,c , l = 0 , . . . , L M, c ≤ W M 
+
+> l
+
+, (S17) with widths W M 
+
+> l
+
+, Y00 = 1 and the coordination number si, M = ( ∑︁ j: rij <r M χ(rij )2 + 1 /4) 1/2 of this list. A readout of their own (mix, probes, Gram matrices, bispectrum, coupled norms and Gram diagonals, as for the local descriptor) gives the message features mi, standardised as in Eq. S12, 
+
+ˆmi =(︁ mi − ¯m)︁ ⊘(︁ mmax − mmin )︁ , (S18) but with the statistics of the initial weights on training batches of about 3 × 10 5 atoms, also fixed before training. The elements enter through hj and the fitting network. In MD only h (CM numbers per atom) is exchanged with the ghost atoms. 
+
+E. The equivariant layers of MIRAP-X 
+
+Every atom carries features hl ∈ R(2 l+1) ×C for l = 0 , . . . , L X, which start as h0 
+
+> i
+
+= [ˆ qi, τ ti ] E0 + bE0 (τ t an element embedding of its own) and hli = 0 for l ≥ 1; here and below bE is the bias of the matrix E. The sub-layers read the features through an RMS norm with one scale per atom and learned scales ζl ∈ RC per degree and channel, 
+
+Nζ (h)lmc = ζlc hlmc 
+
+(ρ + 10 −6)1/2 , ρ = 1
+
+LX + 1 
+
+> LX
+
+∑︂ 
+
+> l=0
+
+1(2 l + 1) C∑︂ m,c (︁ 
+
+hlmc )︁ 2, (S19) so that a degree that vanishes by symmetry stays small. Each of the NX layers acts on the pairs within rX (χ and fk
+
+with rc = rX) as follows, every sub-layer with scales ζ of its own; σ is the logistic sigmoid. 1. With ˜h = Nζ (h): an edge embedding and per-degree gains, 
+
+ϵij = SiLU (︁ [χf 0(rij ), χf 1(rij ), . . . , τ ti , τ tj ] E1 + bE1)︁ , γlij =(︁ ϵij E2 + bE2)︁ l ∈ R2C . (S20) 2. Messages by SO(2) convolution [7, 8]: with Rij a rotation that takes ˆrij to the z axis and Dl its real Wigner matrices, the features of both ends are rotated into the edge frame, xlij = γlij ⊙ Dl(Rij ) [ ˜hlj , ˜hli] ∈ R(2 l+1) ×2C ,and mixed by one matrix per order m,
+
+ylij, ±m =
+
+> LX
+
+∑︂ 
+
+> l′=m
+
+xl′ 
+
+> ij, ±m
+
+S(m) 
+
+> l′l
+
+, l ≥ m, m = 0 , . . . , L X, (S21) with S(m) 
+
+> l′l
+
+∈ R2C×C the same for +m and −m. A map of this form commutes with the rotations about z and the reflections in planes that contain z, the stabiliser of the edge in O(3); the messages therefore do not depend on the choice of Rij , and the model is O(3)-equivariant. 3. Attention [9] and aggregation: sigmoid weights for H heads, each acting on C/H channels, 
+
+aij = σ(︁ SiLU([ ϵij , ˜h0 
+
+> i
+
+, ˜h0 
+
+> j
+
+] O1 + bO1 ) O2 + bO2)︁ , μli = 1
+
+si, X∑︂ j
+
+χ(rij ) aij ⊙ Dl(Rij )Tylij , (S22) with si, X = ( ∑︁ j χ(rij )2 + 1 /4) 1/2, and the update hl ← hl + μlJl (with a bias for l = 0 ). 64. Channel-wise Gaunt products, with ˜h = Nζ (h),
+
+hl3 
+
+> m3c
+
+← hl3 
+
+> m3c
+
++∑︂  
+
+> (l1,l 2): l1≤l2
+
+λl1l2l3
+
+> c
+
+∑︂ m1m2
+
+Gl1l2l3
+
+> m1m2m3
+
+˜hl1 
+
+> m1c
+
+˜hl2
+
+> m2c
+
+, (S23) over every pair of degrees ≤ LX that couples to l3.5. A feed-forward network on the scalars and gated updates of the other degrees, with ˜h = Nζ (h) and a hidden width that is a multiple of C,
+
+o = SiLU( ˜h0F1 + bF1 ), h0 ← h0 + oF2 + bF2 , hl ← hl + ( ˜hlΞl) ⊙ σ(oF3 + bF3 )l (l ≥ 1) . (S24) 
+
+Jl, λ, F2 and Ξl start at zero, so every layer starts as the identity. The output appended to ˆqi is the normalised scalar channel, 
+
+zi = Nζ (h)0 
+
+> i
+
+∈ RC . (S25) 
+
+F. Short-range repulsion 
+
+The screened nuclear repulsion of Eq. S1 is that of Ziegler, Biersack and Littmark [10] combined with the network as in NEP [11] and with the typewise cutoffs of GPUMD [12]: 
+
+UZBL =∑︂ 
+
+> i<j
+
+e2
+
+4πε 0
+
+ZiZj
+
+rij 
+
+ϕ(︂ rij 
+
+aij )︂ fs(rij ), aij = 0.46848 Å
+
+Z0.23  
+
+> i
+
++ Z0.23 
+
+> j
+
+, (S26) with Zi the atomic number of atom i, e2/4πε 0 = 14 .399645 eV Å, ϕ(x) = 0 .18175 e −3.1998 x + 0 .50986 e −0.94229 x +0.28022 e −0.4029 x + 0 .02817 e −0.20162 x, and the switch fs(r) = 12 [cos( πr/r Z) + 1] for r < r Z (zero beyond), rZ =min( κ(Rti + Rtj ), r max Z ), where Rt is the covalent radius of element t (the table of GPUMD) and κ and rmax Z are settings of a model. The repulsion is part of the energy in training, so the network learns the difference to it. The models trained on SPICE and MPtrj, whose data hold no pairs below the bonding distances, also hand the short range over to the repulsion. In units of Rti + Rtj , the data edge xd of an element pair is the distance, in bins of 0.01, below which the training data hold fewer than ten pairs of it. A pair with xd < 1 gets the window 
+
+xout = max(min( xd, x cap ), 0.3) , xin = xout − 0.1, with a cap xcap set per training; a pair with data only beyond 
+
+Rti + Rtj gets rout at its data edge, and a pair with fewer than ten pairs in all rout = rR, so that the network does not see it, both with rin = rout − 0.1( Rti + Rtj ) and rout ≤ rR. In these models every radial function and envelope of the network (hence also the coordination numbers s), including ΦM and the edge embedding of X, is evaluated below 
+
+rout at 
+
+reff = rout − w p (ξ), p(ξ) = ξ − ξ3 + ξ4/2, ξ = min (︁ (rout − r)/w, 1)︁ , w = ( rout − rin )/2, (S27) with the true directions. reff follows r to second order at rout and stays at rout − w/ 2 from the middle of the window, 
+
+r = rout − w, inwards. The network thus sees no distance shorter than a quarter of the window below rout , and closer in only the repulsion changes with r; since hardly any training pairs lie below rout , the windows could also be set after training. The OMat24 models, whose rattled and AIMD frames reach short distances, do without. 
+
+G. Forces, virial and stress 
+
+The energy depends on the positions through the pair vectors. With gij = ∂U/∂ rij summed over every list a pair belongs to, 
+
+Fk = − ∂U ∂rk
+
+=∑︂ 
+
+> j
+
+gkj −∑︂ 
+
+> i
+
+gik , W = −∑︂ 
+
+> (i,j )
+
+rij ⊗ gij , σ = −W/V, (S28) over the ordered pairs; gij comes from automatic differentiation in training and from the hand-derived adjoint in the MD kernel. 7
+
+H. Training 
+
+This part gives the equations of the training that Methods summarises; Table S1 lists every training of this work with its recipe, loss weights, hardware and time. 
+
+TABLE S1. Training runs of every model of the main text and of this Supplementary Information: the training frames, epochs, atoms per step, the learning rate from ηmax to ηmin (Eq. S31) with the linear warm-up in epochs, the GPUs of one training and its GPU hours (wall time times GPUs; the evaluation not included). All trainings run in FP32 with TF32 matrix products and compiled force graphs, with the loss weights λE /λ F /λ W = 20 /20 /5 unless stated and the weight decay λd = 10 −3.GH200 with 96 or 144 GB. aOne epoch of MPtrj (eight times), sAlex and 5% of OMat24 without its energies, from the OMat24 model, with λE = 160 . bThe ablation of main-text Fig. 2a: the full model and its ten variants for MIRAP-S and for MIRAP-M, three seeds each; GPU hours of all 33 trainings of a tier, of which M without probes takes 13.8 (4.6 per training, 11 times the 0.43 of the full M, the mean of its three seeds). cλE = 160 for the last third of the steps; the short range handed over to the repulsion ( xcap = 0 .6). dSPICE as split by MACE-OFF23 (the frames of 4.7% of the training molecules, 44,759, held out for validation); with the neutral SPICE 2 subsets of MACE-OFF24, MIRAP-2M and -2XL (161,245 new frames, split by molecule into training, validation and test); the short range handed over to the repulsion ( xcap = 1 .0). eMIRAP-S and -M without experts; 9,284 of the 105,464 frames held out for validation (10% of each kind of structure, with the small cells and the rarest kinds kept in training).                                                                                                             
+
+> GPU hours data (training frames) epochs atoms per step learning rate (warm-up) GPUs SMLXL XOMat24 (100,824,585) 12 (X: 5) 30,000 4×10 −3→2×10 −6(0.05) 1 GH200 (X: 4 H200) 3.7 8.3 16.5 24.6 138.6 Matbench fine-tune a130,000 3×10 −4→10 −6(0.1) 1 GH200 (X: 4) 0.15 0.30 0.53 0.81 9.7 MatPES PBE (391,393) 150 8,192 4×10 −3→2×10 −6(1) 1 GH200 (X: 2) 0.30 0.38 0.57 0.89 8.9 MatPES r 2SCAN (349,242) 150 8,192 4×10 −3→2×10 −6(1) 1 GH200 (X: 2) 0.24 0.29 0.45 0.71 7.1 ablation b(391,393) 150 8,192 4×10 −3→2×10 −6(1) 1 GH200 12.4 26.8 –––MPtrj c(1,564,254) 100 30,000 (X: 8,192) 4×10 −3→2×10 −6(1) 1 GH200 (X: 4) 1.2 2.4 4.2 6.7 110.8 SPICE d(906,246) 100 8,192 4×10 −3→2×10 −6(1) 1 GH200 1.9 2.1 2.7 3.9 28.0 SPICE + SPICE 2 d(1,051,487) 100 8,192 4×10 −3→2×10 −6(1) 1 GH200 –2.6 –4.7 –UNEP16 e(96,180) 150 128 frames 3×10 −3→2×10 −6(2) 1 GH200 0.56 0.67 –––
+
+Loss. For a batch of frames s with Ns atoms, model predictions ˆEs, ˆFi, ˆWs and labels Es, Fi, Ws,
+
+L = λE
+
+nE∑︂ s
+
+| ˆEs − Es|
+
+Ns
+
++ λF
+
+nF∑︂ i⃦⃦ 
+
+ˆFi − Fi⃦⃦ + λW
+
+nW∑︂ s
+
+16Ns∑︂ a≤b⃓⃓ 
+
+ˆWs,ab − Ws,ab ⃓⃓ , (S29) where nE and nW count the frames with an energy and a virial label and nF the atoms with a force label, and each sum runs over the labelled frames or atoms. 
+
+Optimiser. Every weight matrix (those of the radial channel functions and modes, the readout mixes and probes, the experts, each orthogonalised separately, the output vectors wt and the matrices of the message and X layers) is updated by Muon [13, 14]. For a matrix Θ ∈ Rd1×d2 with gradient Gk at step k,
+
+Bk = 0 .95 Bk−1 + Gk, Θk = (1 − ηkλd) Θ k−1 − 0.2√︁ max( d1, d 2) ηk NS( Gk + 0 .95 Bk), (S30) with weight decay λd and NS( X) five quintic Newton–Schulz steps towards the orthogonal polar factor (XX T)−1/2X
+
+of X: from X/ ∥X∥F (transposed if d1 > d 2), each step replaces X by aX + ( bS + cS 2)X with S = XX T and 
+
+(a, b, c ) = (3 .4445 , −4.7750 , 2.0315) . The factor 0.2√︁ max( d1, d 2) gives the update the RMS size of an AdamW step. All other parameters (the FiLM modulations γ, β and u, the element embeddings, the gate of the experts, the biases, the linear term vt, the scales and product weights of X, and a probe with a single column) are updated by AdamW [15] with amsgrad [16] ( β1 = 0 .9, β2 = 0 .999 , no weight decay), under the same learning rate. The gradient is clipped to a global norm of 10 before each step. 
+
+Learning rate. With S steps in all and Sw warm-up steps, 
+
+ηk ={︄ ηmax (0 .1 + 0 .9 k/S w), k < S w,ηmin + 12 (ηmax − ηmin )[︁ 1 + cos (︁ π(k − Sw)/(S − Sw))︁]︁ , k ≥ Sw, (S31) with the values of each training in Table S1. The energy and its gradients with respect to the pair vectors are traced once as a graph and compiled with PyTorch Inductor [17]. 8
+
+Energy references. The references εt of Eq. S14 are set in closed form. Before the first step they are fitted to the training energies by ridge least squares, ε = ( CTC + λrI)−1CTE, with Cst the number of atoms of element t in frame s, E the training energies and λr 10 −6 times the mean diagonal element of CTC, so that the network starts from the right per-atom scale. After every epoch, the per-atom residuals ∆s = ( ˆEs − Es)/N s of that epoch’s batches are regressed on the element fractions cst = Cst /N s, and the references are shifted by the least-squares correction, 
+
+ε ← ε − arg min δ∑︁ s(∆ s − cs · δ)2 (as the per-epoch bias solve of NEP). The final model’s references are shifted in the same way by the L1 fit arg min δ∑︁ s |∆s − cs · δ| on every training frame (30 steps of iteratively reweighted least squares), the estimator that matches the loss. On OMat24 this refit lowers the validation energy error by 1.1– 1.5 meV/atom (S: from 24.8 to 23.7, XL: from 17.8 to 16.3 meV/atom on the 50,000 validation frames monitored during training) and leaves forces and stresses unchanged. A fine-tune starts by refitting the references of the loaded model on the new data, since the per-element energies move with the DFT settings (pseudopotentials, Hubbard corrections) of another data set.  
+
+> I. The tiers
+
+Table S2 lists the architectures of the five tiers as trained on OMat24 and MatPES (the presets of the code); the other data sets use the same architectures, with the exceptions stated in Methods.                                                                                                         
+
+> TABLE S2. The MIRAP tiers (OMat24 and MatPES models). Shared by all tiers: 89 elements, radial cutoff rR= 6 Å,
+> Nb= 9 Chebyshev functions, FiLM radial functions with Nm= 4 modes, channel Gram matrices on degrees 1 and 2, the coupling path (2 ,1,1) , a 32-dimensional element embedding, K= 8 composition experts in every hidden layer, the per-element linear term (except the OMat24 X and its OAM fine-tune, below) and the typewise ZBL repulsion ( κ= 0 .7,rmax Z= 2 .5Å). Widths: radial channels per degree l= 0 , . . . , L ; probe ranks: probes per degree l≥1.D: the input of the fitting network (local descriptor plus the features of the message or X layers). XL has two fitting networks: 3×384 on MatPES and SPICE (the preset), 1×512 on OMat24, in the OAM fine-tune and on MPtrj, where one wide layer extrapolates more smoothly to isolated dimers. The OMat24 X was trained before the linear term existed and has none, nor has its fine-tune. SMLXL Xangular cutoff rA(Å) 55566widths [16, 8, 6, 4] [24, 12, 10, 8, 6] [32, 16, 12, 8, 6] [64, 16, 12, 8, 6] [64, 16, 12, 8, 6] probe ranks [2, 2, 1] [4, 4, 2, 2] [8, 4, 4, 2] [8, 4, 4, 2] [4, 2, 2, 1] Gram diagonals l= 3 l= 3 ,4l= 3 ,4l= 3 ,4l= 3 ,4
+> same-channel triples 45555hidden layers 2×128 2×256 3×384 3×384 /1×512 3×384
+> further layers –––1 invariant message layer 4 equivariant layers
+> D119 393 792 824 + 1,016 411 + 64
+
+Same-channel triples: (2 , 2, 2) , (1 , 1, 2) , (1 , 2, 3) , (2 , 3, 3) , and for L = 4 also (1 , 3, 4) .
+
+Descriptor blocks. The local descriptor concatenates, in this order, the scalar moments ( W0), the channel Gram matrices of degrees 1 and 2 ( Wl(Wl +1) /2 each, the off-diagonal entries weighted by √2), the bispectrum of the probes, the coupled norms of the (2 , 1, 1) path ( K2K1), the Gram diagonals of the degrees l ≥ 3 (Wl each), the same-channel triples (the smallest width of their degrees each) and the normalisers s0 and sA. In that order the local D of Table S2 is 16+57+16+4+4+20+2 = 119 (S), 24+133+162+16+14+42+2 = 393 (M), 32+214+452+32+14+46+2 = 792 
+
+(L), 64 + 214 + 452 + 32 + 14 + 46 + 2 = 824 (XL) and 64 + 214 + 63 + 8 + 14 + 46 + 2 = 411 (X). The bispectrum runs over every degree triple l1 ≤ l2 ≤ l3 ≤ L that satisfies the triangle rule with an even sum: (1 , 1, 2) , (1 , 2, 3) , (2 , 2, 2) 
+
+and (2 , 3, 3) for L = 3 , and also (1 , 3, 4) , (2 , 2, 4) , (2 , 4, 4) , (3 , 3, 4) and (4 , 4, 4) for L = 4 . Where a triple repeats a degree, only the probe indices in sorted order are kept, each weighted by the square root of the number of index tuples it stands for, so that the block keeps the norm of the full tensor; the probes of degree 1 of MIRAP-L, for example, give K1(K1 + 1) K2/2 = 144 invariants on (1 , 1, 2) . The atom’s moments hold ∑︁ l(2 l + 1) Wl numbers: 98 (S), 220 (M), 250 (L) and 282 (XL, X). The message layer of XL and the layers of X are given by Eqs. S16–S25, with the settings of Table S3. 9
+
+TABLE S3. The message layers of MIRAP-XL and MIRAP-X (Eqs. S16–S25). The 1,016 message features of XL are the 64 scalar moments, the Gram matrices of degrees 1 and 2 (528 and 136), the bispectrum (240), the norms of the path 
+
+(2 , 1, 1) (32) and the Gram diagonals of degree 3 (16). XL: invariant message layer X: equivariant layers layers 1 NX = 4 
+
+cutoff (Å) rM = 6 rX = 5 
+
+Chebyshev functions 8 8degrees LM = 3 LX = 4 
+
+features per atom CM = 64 (hidden layer 64) C = 64 per degree widths [64, 32, 16, 16] –probe ranks [8, 4, 2] –edge embedding – 64 element embedding – 32 attention heads – H = 4 
+
+feed-forward width – 4C
+
+features to the fitting network 1,016 64 10  
+
+> S2. MATPES
+
+This section gives the training, validation and test errors of every tier on MatPES for both functionals and the protocol of the property benchmarks of main-text Table 1. 
+
+Errors. Table S4 gives the errors of every tier trained on the PBE and on the r 2SCAN data (main-text Table 1 lists the PBE errors). In each of the three test errors the eight models fall in the same order for both functionals, except MIRAP-M and MIRAP-L in the force error: 114.2 against 113.9 meV/Å on PBE, 142.0 against 143.5 meV/Å on r 2SCAN.                                                          
+
+> TABLE S4. MatPES errors, PBE and r 2SCAN. Mean absolute errors (MAEs) of the energy (meV/atom), forces (meV/Å) and stress (GPa, over the nine tensor components, as the MatGL code [18] computes it), as training / validation / test MAEs. M3GNet, CHGNet and TensorNet: Table 1 of Ref. [19] (random 90 / 5 / 5% splits). MIRAP: one training of 150 epochs per tier and functional, the official split of MatPES 2025.2 applied to the 2025.1 data (PBE 391,393 / 21,659 / 21,660 structures; r2SCAN test 19,328 structures), FP32. Lower is better. PBE r2SCAN model EFσEFσ
+> M3GNet 40/45/45 155/177/181 0.73/0.90/0.89 38/45/44 172/208/210 0.77/0.98/0.97 CHGNet 27/32/31 81/124/136 0.38/0.62/0.64 26/27/30 86/150/156 0.36/0.71/0.74 TensorNet 33/36/36 121/138/148 0.60/0.70/0.70 32/34/34 139/163/163 0.65/0.75/0.75 MIRAP-S 28/30/31 111/127/127 0.70/0.74/0.72 26/31/30 130/158/155 0.77/0.81/0.81 MIRAP-M 19/24/25 76/115/114 0.53/0.61/0.60 18/24/23 86/144/142 0.58/0.68/0.67 MIRAP-L 14/22/23 45/114/114 0.43/0.59/0.59 13/22/21 48/146/143 0.47/0.67/0.66 MIRAP-XL 12/20/21 34/101/100 0.37/0.55/0.54 11/20/19 36/130/127 0.40/0.62/0.61 MIRAP-X 10/15/17 27/65/64 0.27/0.38/0.38 9/15/14 29/86/85 0.29/0.42/0.42
+
+MatCalc-Bench protocol. The properties of main-text Table 1 use the benchmarks of MatCalc 0.6.0 [20] with the 2025.1 data sets of the MatPES paper [19], unchanged except that every model runs through its ASE calculator (MIRAP in float64 on the GPU; M3GNet, CHGNet and TensorNet as the MatPES-PBE models of matgl 1.2.7). Elastic moduli: the Materials Project binaries, the structure relaxed to a residual force of 0.05 eV/Å, normal strains of ±0.5 and ±1% and shear strains of ±3 and ±6% , KVRH and GVRH from the fitted elastic tensor. Heat capacity: the Alexandria [21] binaries, relaxed as above, finite-displacement phonons (phonopy [22]) in a 2 × 2 × 2 supercell with displacements of 0.015 Å, CV at 300 K. Structures and formation energies: the WBM sample, each DFT structure perturbed by random displacements of 0.1 Å and relaxed to 0.05 eV/Å; d is the CrystalNN fingerprint distance [23, 24] between the relaxed and the DFT structure, and the formation energy uses the Materials Project elemental references relaxed with the same model. Force softening: for each of the 979 WBM high-energy-state materials, the slope of the predicted against the DFT force components (one means no softening). A calculation that fails (a relaxation that does not converge or a structure that falls apart) is counted and left out; the table compares the models over the structures that all of them completed. The property benchmarks are PBE data, so the r 2SCAN models are compared by their test errors only (Table S4), as in the MatPES paper. 11 
+
+S3. THE LAMMPS IMPLEMENTATION 
+
+This section details the pair style mirap/kk of the main text: its setup, the steps of a force call (Algorithm S1), the parts that make it fast, its memory, where its time goes, the checks of its correctness and, in the last part, what each of its decisions contributes to the speed (main-text Fig. 2b). 
+
+Setup. pair_style mirap/kk [experts auto|dynamic] [chunk N |off] and pair_coeff * * model.txt El 1
+
+El 2 ... read the exported model and map the LAMMPS atom types to its elements; the elements that the simulation does not use are dropped. The pair style copies to the GPU, in FP32, the Chebyshev coefficients of every radial function for every neighbour element (the trained functions of Eq. S4 written as plain Chebyshev expansions; the table is indexed by the elements of the centre and the neighbour, with the same entries for every centre), the mixes, probes and standardisation of the readout, and the fitting network. The element embedding enters only the first hidden layer, where et times its rows of W1(α) is stored as a bias per element, so that the network in MD takes the descriptor alone as its input. The experts are merged for the simulated composition: at the first force call of every run (experts auto , the default) or at every call ( experts dynamic , for simulations in which the composition changes), the pair style counts the atoms of each element over all MPI ranks and, if the counts have changed, evaluates the gate, forms Wn(α) and bn(α) in double precision on the host, and uploads the merged network. Between merges a force call costs that of a model without experts. 
+
+The force call. Algorithm S1 lists the steps of one force call. Every step runs on the GPU; at 10 6 atoms kernels fill 99.4–99.9% of a call. LAMMPS provides a full neighbour list within the largest cutoff ( newton on ). The moment kernel runs one team of threads per atom over this list, keeps the pairs within rA as the atom’s angular list, and evaluates the radial functions from this coefficient table, which each team stages in its shared memory. The readout from the moments to the standardised descriptor, and its adjoint, are generated code for the released architectures (below). The fitting network runs as one matrix product per layer and direction over all atoms of a chunk, with elementwise kernels for the bias, the activation and the energy; on NVIDIA GPUs the backward pass recomputes 
+
+SiLU ′ from the stored pre-activations. Two pair kernels then turn ∂U/∂A i into the pair gradients gij over the angular and the radial list and add them to the forces of both atoms of the pair, ghosts included. The pair style then computes the virial from the forces and positions of the owned and ghost atoms, and LAMMPS returns the forces of the ghost atoms to their owners (reverse communication). The screened repulsion is a pair kernel of its own. 
+
+Algorithm S1 One force call of mirap/kk for a local tier; the steps marked (M) are those of the message layer of XL. Without chunks the whole system is one chunk.  
+
+> 1:
+
+if the model has experts and this is the first call of the run (or experts dynamic ) then  
+
+> 2:
+
+count the atoms of each element over all ranks; if the counts changed, merge the experts and upload the network  
+
+> 3:
+
+end if  
+
+> 4:
+
+for each chunk C of the owned atoms do  
+
+> 5:
+
+for i ∈ C in parallel , one team of threads per atom do  
+
+> 6:
+
+angular list of i; moments Ai, si, 0, si, A from the coefficient table ▷ Eq. S5  
+
+> 7:
+
+ˆqi ← generated readout of Ai ▷ Eqs. S9–S10  
+
+> 8:
+
+end for  
+
+> 9:
+
+(M) hi, i ∈ C; forward communication of h to the ghosts; message moments and readout → ˆmi 
+
+> 10:
+
+X0 ← [ˆ xi]i∈C (one row per atom)  
+
+> 11:
+
+for n = 1 , . . . , N do ▷ Eq. S13, experts merged  
+
+> 12:
+
+Zn ← Xn−1Wn(α) (3 ×TF32 GEMM); Xn ← SiLU( Zn + Bn) ▷ B n: rows bn(α); B1: a bias per element  
+
+> 13:
+
+end for  
+
+> 14:
+
+Ui ← (XN )i · wti + ˆ xi · vti + εti ; ( ¯XN )i ← wti ▷ Eq. S14; ¯X = ∂U/∂X  
+
+> 15:
+
+for n = N, . . . , 1 do  
+
+> 16:
+
+¯Xn−1 ←(︁ ¯Xn ⊙ SiLU ′(Zn + Bn))︁ Wn(α)T (3 ×TF32 GEMM)  
+
+> 17:
+
+end for  
+
+> 18:
+
+∂U/∂ ˆxi ← ( ¯X0)i + vti 
+
+> 19:
+
+(M) adjoint of the message readout → pair gradients and ∂U/∂ hj ; reverse communication of ∂U/∂ h; ∂U/∂ ˆqi += adjoint of the feature network  
+
+> 20:
+
+∂U/∂A i ← generated adjoint readout of ∂U/∂ ˆqi 
+
+> 21:
+
+for pairs (i, j ), i ∈ C, of the angular and the radial list in parallel do  
+
+> 22:
+
+gij ← ∂U/∂ rij from ∂U/∂A i; fi += gij , fj −= gij (atomic adds)  
+
+> 23:
+
+end for  
+
+> 24:
+
+repulsion: energy and forces of the pairs of C ▷ Eq. S26  
+
+> 25:
+
+end for  
+
+> 26:
+
+virial ∑︁ k rk ⊗ fk over owned and ghost atoms; LAMMPS: forces of the ghosts to their owners (reverse communication) 12 
+
+The message layer. In XL the features hj (Eq. S16) are computed for the owned atoms and sent to their ghost copies by the forward communication of LAMMPS before the message moments are built. In the backward pass the gradients ∂U/∂ hj that accumulate on ghost atoms are returned to their owners by the reverse communication, and the adjoint of the feature network adds them to ∂U/∂ ˆqj before the local readout is differentiated. Only h and ∂U/∂ h,64 numbers per atom, cross the MPI domains, and one cutoff of ghost atoms suffices. The radial functions of the message layer, the same for every pair of elements, are read from cubic Hermite spline tables. 
+
+Generated readouts. For each released architecture kokkos/tools/gen_atom.py writes the readout and its adjoint as straight-line code in which every index and Gaunt coefficient is a compile-time constant; the code depends on the architecture only, so every model of a tier runs on it. Its speed is limited by instruction fetch rather than by arithmetic. Other architectures run on an architecture-independent readout that reads the model’s shape at start-up; on a GH200 it runs S, M, L and XL at 45%, 60%, 72% and 77% of the speed of their generated readouts (last part of this section). 
+
+Matrix products. Each FP32 operand a of the network’s GEMMs is split into its TF32 rounding ahi and the TF32 rounding of the rest, alo , and the product is accumulated as ahi bhi + ahi blo + alo bhi in FP32 on the tensor cores [25]: on Hopper with a wgmma kernel of mirap, on Ampere and Ada with CUTLASS. Against cuBLAS’s FP32 GEMM this raises the MD speed at 10 6 atoms by 6% (S), 16% (M), 29% (L) and 17% (XL) on a GH200 (last part of this section) and, measured earlier, by 8%, 21% and 40% (S, M, L) on an A100, with LAMMPS forces as close to an FP64 evaluation as with cuBLAS (largest deviation 4.7 against 4.1 × 10 −5 eV/Å). HIP builds use the FP32 GEMMs of rocBLAS. 
+
+Chunked evaluation and memory. With chunk N (by default N = 2 20 ) a system of more than N owned atoms is evaluated in chunks of N atoms, each running the steps of Algorithm S1 with per-atom buffers sized by the chunk, while the positions, the neighbour list and the forces remain those of the whole system. A chunk of a local tier needs nothing from the other chunks. In XL the message moments of an atom need h of all its neighbours, so the chunked mode runs three passes over the chunks and keeps only h and ∂U/∂ h for all atoms: the first computes ˆq and h, followed by the forward communication; the second recomputes ˆq, builds the message moments, evaluates the network, applies the direct part of ∂U/∂ ˆq to the forces and accumulates ∂U/∂ h, followed by the reverse communication; the third recomputes ˆq and applies the part of ∂U/∂ ˆq that passes through h. Since the forces are linear in ∂U/∂ ˆq, the two parts can be applied one after the other; the descriptor of XL is thus computed three times per step. Evaluated all at once, the per-atom buffers of the readout and the network take 6.3 (S), 12.5 (M), 22.7 (L) and 22.6 kB (XL) per atom, and a 95-GiB GH200 holds 16, 8.1, 4.5 and 4.4 million atoms. In chunks of 220 only the neighbour list and the per-atom inputs and outputs scale with the system: 0.85 kB per atom for the local tiers and 1.6 kB for XL, or 114, 107, 97 and 49 million atoms. Up to 220 atoms the two modes are the same evaluation. Above, S, M and L change by about 1% or less, and XL, whose message layer is evaluated per chunk, runs 19% slower (4.8 against 5.9 Matom ·step/s, at both 2 and 4 million atoms; main-text Fig. 3 uses the chunked mode, and the best throughput of XL is at 10 6 atoms). 
+
+Where the time goes. With 10 6 random CrCoNi atoms on one GH200 (Nsight Systems, 50 force calls of the kernel of main-text Fig. 3) a force call takes 14.5 ms with MIRAP-S, 34.3 ms with M, 70.1 ms with L and 162 ms with XL (the rest of an MD step and the profiler add a few per cent). In S the neighbour passes dominate (angular pairs 27%, moments 21%, radial pairs 7%), and the GEMMs and the readouts take 16% each. In the wider tiers the network and the readout take over: GEMMs 29% (M) and 45% (L), readouts 29% and 27%, while the moments fall to 13% and 8%. In XL the GEMMs take 36%, the message pair kernels 27% and the readouts of the local and the message layer 25%. 
+
+Correctness. For every tier the forces of the GPU kernels in FP32 agree with an FP64 evaluation of the same model in the training code to within 4.8 × 10 −5 eV/Å (CrCoNi cells of 108 and 6,912 atoms, with and without the virial), and those of a CPU build in double precision to within 5 × 10 −11 eV/Å (random models of each architecture, with and without the ZBL takeover). One, two and four MPI ranks give the same forces to FP32 rounding, also in cells smaller than two cutoffs. Against an FP64 evaluation through ML-IAP the FP32 energy of the kernel lies 2–5 μeV/atom and its pressure 1.0–1.8 bar above (MIRAP-S at about −18 ,800 bar: 5 μeV/atom, and 1.8 bar at 32,000 atoms, 1.3 and 1.5 bar in two cells of 108,000 and 1.3 bar at 500,000; MIRAP-M: 2 μeV/atom and 1.0 bar), so this small offset does not grow with the system.  
+
+> A. What each decision contributes
+
+Main-text Fig. 2b compares mirap/kk with the same weights run as a PyTorch model through the ML-IAP interface and undoes one decision of the kernel at a time (Methods); Table S5 gives the speeds and memories behind it. Multiplied together, the factors of the generated readout, the 3 ×TF32 products and the merged experts come to 5.0 (S), 6.0 (M), 7.6 (L) and 4.5 (XL). 13 
+
+TABLE S5. What each decision of mirap/kk contributes (main-text Fig. 2b; Methods): the OMat24 models of main-text Fig. 3 with their weights fixed on one GH200. Speed in Matom ·step/s (best of two rounds; at 10 6 atoms for mirap/kk , the best size for ML-IAP) and in parentheses how many times slower than the full kernel. The rows from the full kernel to the eight products per layer are from one job, so that their ratios are exact; its GPU ran the full kernel 0.3–6% faster than that of the speed benchmark (69.1, 29.7, 14.4 and 6.09 Matom ·step/s in main-text Fig. 3), within the spread between nodes. Without chunks: at 2 × 10 6 atoms from the speed benchmark, chunked against not chunked. Memory: the slope of the peak GPU memory between the two largest sizes, and the largest system on 95 GiB. MIRAP-XL uncompiled holds 32,000 atoms and runs out of memory at 108,000, so its value comes from the one size, less the fixed memory of the compiled path. MIRAP-S MIRAP-M MIRAP-L MIRAP-XL 
+
+Speed 
+
+full kernel 69.3 30.1 15.1 6.44 ML-IAP, compiled 2.11 (32.9) 1.15 (26.1) 0.778 (19.4) 0.457 (14.1) ML-IAP, uncompiled 0.899 (77.1) 0.535 (56.2) 0.370 (40.8) 0.185 (34.8) architecture-independent readout 31.5 (2.20) 18.0 (1.67) 10.9 (1.39) 4.96 (1.30) FP32 GEMM of cuBLAS 65.6 (1.06) 26.0 (1.16) 11.7 (1.29) 5.48 (1.17) eight products per layer 32.4 (2.14) 9.72 (3.09) 3.53 (4.28) 2.17 (2.97) chunked / not chunked, 2 × 10 6 atoms 69.1 / 69.8 29.7 / 29.4 14.4 / 14.3 4.80 / 5.90 
+
+Memory per atom (kB) 
+
+chunked 0.85 0.85 0.85 1.58 not chunked 6.3 12.5 22.7 22.6 ML-IAP, compiled 55.5 95.2 113 204 ML-IAP, uncompiled 155 315 519 ≈1,100 
+
+Largest system (million atoms) 
+
+chunked 114 107 97 49 not chunked 16 8.1 4.5 4.4 ML-IAP, compiled 1.8 1.06 0.89 0.49 ML-IAP, uncompiled 0.66 0.31 0.19 ≈0.09 14  
+
+> S4. MD SPEED, MEMORY AND SCALING
+
+This section gives the protocol and the full results of the speed benchmark of main-text Fig. 3 and the scaling of 
+
+mirap/kk across the four NVIDIA GH200 of one node.  
+
+> A. MD speed and memory
+
+Protocol. Every model of main-text Fig. 3 ran on one NVIDIA GH200 (96 GB of HBM3 usable, 72 Grace cores; CUDA 12.9, driver 595) with the same structures, MD settings and measurement. The structures are random fcc solid solutions of Cr, Co and Ni in equal parts at a = 3 .53 Å, generated once with a fixed seed: 30 3 cells (108,000 atoms), 63 3 (1,000,188) and 80 3 (2,048,000); larger MIRAP systems replicate the last. The dynamics is NVE with a time step of 1 fs from velocities drawn at 300 K (the systems settle at 160–180 K) and a neighbour skin of 1 Å. A warm-up run (100 steps at 108,000 atoms, 20 at 1 and 2 million, 10 from 4 million on) is followed by a timed run of 1,000, 200 or 50 steps, whose throughput is reported as atoms times steps per second of wall time (Matom ·step/s). The saturated throughput of a model is the best over the sizes it holds; models that do not hold 108,000 atoms ran fcc cells of 4n3 atoms up to the largest that fits, with the same settings. GPU memory is sampled with nvidia-smi 
+
+every 100 ms during the run, as the peak minus the idle baseline, and the largest system per GPU is extrapolated linearly from the two largest sizes run to 95 GiB. Every model runs with FP32 arithmetic, without TF32, FP16 or BF16 (ORB’s default TF32 matrix products would be 3.8–4.1 times faster). Repeats on other nodes agree within a few per cent. 
+
+MIRAP. S, M, L and XL run with pair_style mirap/kk (mirap commit 5a65992; LAMMPS 2 Sep 2026, Kokkos 5.2 with the CUDA backend; -k on g 1 -sf kk -pk kokkos newton on neigh half ) from the released files with all 89 elements, whose composition experts the pair style merges for the simulated composition, in the default chunked mode (chunks of 220 atoms). MIRAP-X runs as its PyTorch model through LAMMPS’ ML-IAP interface with Kokkos, compiled in float32 with its fused edge operations. 
+
+Other potentials. Each model ran in its fastest official configuration on this GPU: through its LAMMPS interface where it has one, with the accelerations that interface supports, and through its authors’ ASE calculator only where it has no usable LAMMPS interface. • DPA4C: deepmd/kk (DeePMD-kit 3.2.0.dev, commit f7e7b9e; LAMMPS 22 Jul 2025 update 4, Kokkos 4.6.2) with compressed AOTInductor archives exported on the GH200 ( DP_CUDA_INFER=2 , dp –pt-expt compress ), a full neighbour list and newton off , as the style requires. The archives reproduce the checkpoints to 2 ×
+
+10 −7 eV/atom and 1.3 × 10 −5 eV/Å. • NEP89: GPUMD (commit 6d10c5ef of 27 September 2026, compiled for sm_90). • MACE-OMAT-0, SevenNet (7net-omat) and Allegro: LAMMPS ML-IAP with Kokkos and cuEquivariance kernels, exported in FP32 (MACE’s default FP64 export takes 1.45 times as long); Allegro with torch.compile .• NequIP: ML-IAP with Kokkos, OpenEquivariance and torch.compile (L, XL), and NequIP-M through 
+
+pair_style nequip (AOTInductor), whose ML-IAP path gave wrong forces. Compiled NequIP models inter-mittently gave wrong forces on the GH200, so every NequIP run was checked against the model’s ASE energies in the same job, and only passing runs are reported. • TACE: ML-IAP with Kokkos, as an AOTInductor package with the EquivariantX kernels (TACE’s documented workflow). • GRACE: the native Kokkos pair styles grace/1l/kk/fp32 , grace/2l/kk/fp32 and grace/3l/kk/fp32 (no TensorFlow). • PET: metatomic/kk with conservative forces. The official exports of S–XL make LAMMPS build neighbour lists out to 15–50 Å and receive empty ones from 4,000 atoms on, so they were re-exported with the same weights for a single GPU; the re-exports match PET’s ASE calculator to 0.003 meV/atom and 0.007 meV/Å and its speed within 3%. • ORB v3, eSEN-30M-OMat, MatRIS-10M-OMat, EquFlash and EquiformerV3, which have no usable LAMMPS interface: the authors’ ASE calculators, timed as single points (energy and forces) at growing cell sizes, the best throughput reported. ORB with torch.compile and its GPU neighbour graph, eSEN with conservative forces, MatRIS in its fast mode, EquFlash with cuEquivariance, EquiformerV3 in plain PyTorch (the official code has no fused kernels). 15 The PyTorch-based models were measured with PyTorch’s expandable_segments allocator, since the default allocator reserves 80–95 GiB at almost any size. The software versions of every run are listed with the deposited data. 
+
+Values of every model. Table S6 lists the numbers behind main-text Fig. 3a,b and Fig. S1: the energy, force and stress errors on the OMat24 validation set, the saturated throughput and the largest system on one GH200 of each model. 
+
+TABLE S6. OMat24 validation errors and MD speed of every model of main-text Fig. 3a,b and Fig. S1. MAEs on all 1,077,382 frames of the OMat24 validation set: energy per atom (E), every force component (F) and the stress over its nine components (S); the saturated MD throughput on one NVIDIA GH200 and the largest system that fits on it, measured as described in this section, with the interface each model ran through. MIRAP S–XL in the chunked mode of mirap/kk . For the energies, here and in Fig. S1, the per-element references of the other models were refitted by L1 on a fixed random sample of 
+
+10 6 OMat24 training frames (those of MIRAP are fitted on all training frames, Section S1 H); with their own references their errors are at most 2.6 meV/atom higher. aWith its own references, which come from training data computed with other DFT settings: 348.65 meV/atom. 
+
+E F S throughput largest system model (meV/atom) (meV/Å) (GPa) (Matom ·step/s) (atoms) interface MIRAP-S 22.67 112.14 0.590 69.1 1.14 ×10 8 mirap/kk 
+
+MIRAP-M 17.95 94.81 0.529 29.7 1.07 ×10 8 mirap/kk 
+
+MIRAP-L 16.05 88.72 0.506 14.4 9.67 ×10 7 mirap/kk 
+
+MIRAP-XL 15.12 79.88 0.487 6.09 4.94 ×10 7 mirap/kk 
+
+MIRAP-X 11.75 51.41 0.408 0.0261 2.52 ×10 4 ML-IAP NEP89 83.33 a 275.91 1.518 25.7 1.32 ×10 7 GPUMD Allegro-OMat24-S 0.2 21.10 90.62 0.567 0.0814 4.30 ×10 4 ML-IAP Allegro-OMat24-M 0.2 16.02 76.50 0.511 0.0142 1.55 ×10 4 ML-IAP Allegro-OMat24-L 0.2 14.37 66.45 0.476 0.00520 5.87 ×10 3 ML-IAP DPA4C-Nano 50.42 367.02 0.957 42.5 7.30 ×10 6 deepmd/kk 
+
+DPA4C-Mini 25.47 128.34 0.628 23.6 7.30 ×10 6 deepmd/kk 
+
+DPA4C-Neo 23.19 122.48 0.607 17.0 7.20 ×10 6 deepmd/kk 
+
+DPA4C-Air 21.78 115.47 0.587 9.54 7.20 ×10 6 deepmd/kk 
+
+DPA4C-Plus 19.47 108.38 0.562 4.99 7.10 ×10 6 deepmd/kk 
+
+EquFlash-OMat24 12.23 59.25 0.443 0.00911 4.75 ×10 3 ASE EquiformerV3-OMat24 10.36 43.54 0.409 0.00107 7.99 ×10 2 ASE eSEN-30M-OMat 10.62 46.73 0.423 0.00100 1.17 ×10 3 ASE GRACE-1L-OMAT-medium-ft-E 20.01 94.51 0.553 0.358 1.18 ×10 8 grace/kk 
+
+GRACE-1L-OMAT-large-ft-E 18.89 89.36 0.539 0.238 1.21 ×10 8 grace/kk 
+
+GRACE-2L-OMAT-medium-ft-E 15.06 70.60 0.480 0.0825 4.33 ×10 7 grace/kk 
+
+GRACE-2L-OMAT-large-ft-E 14.72 69.49 0.471 0.0480 1.60 ×10 7 grace/kk 
+
+GRACE-3L-OMAT-large 13.12 52.99 0.432 0.00830 4.81 ×10 5 grace/kk 
+
+MACE-OMAT-0 (medium) 18.00 80.16 0.540 0.0827 2.87 ×10 4 ML-IAP MatRIS-10M-OMat 11.86 58.59 0.423 0.00118 3.18 ×10 3 ASE NequIP-OMat24-L 0.2 17.81 87.24 0.889 0.0556 3.92 ×10 4 ML-IAP NequIP-OMat24-M 0.2 16.65 82.31 0.538 0.0481 2.75 ×10 4 nequip 
+
+NequIP-OMat24-XL 0.2 12.04 58.62 0.459 0.0115 1.35 ×10 4 ML-IAP orb-v3-conservative-20-omat 14.62 78.34 0.473 0.0353 7.55 ×10 4 ASE orb-v3-direct-20-omat 15.38 77.23 0.485 0.0674 3.30 ×10 5 ASE orb-v3-conservative-inf-omat 14.52 76.81 0.468 0.00951 1.97 ×10 4 ASE PET-OMat-XS v1.0.0 23.55 106.35 0.542 0.215 1.66 ×10 5 metatomic/kk 
+
+PET-OMat-S v1.0.0 17.82 59.23 0.419 0.0630 6.09 ×10 4 metatomic/kk 
+
+PET-OMat-M v1.0.0 11.51 50.50 0.387 0.0110 1.33 ×10 4 metatomic/kk 
+
+PET-OMat-L v1.0.0 10.93 47.69 0.378 0.00526 7.84 ×10 3 metatomic/kk 
+
+PET-OMat-XL v1.0.0 10.44 44.34 0.368 0.00194 3.64 ×10 3 metatomic/kk 
+
+SevenNet (7net-omat) 14.83 73.58 0.488 0.0614 2.88 ×10 4 ML-IAP TACE-OMat24-L 12.49 56.00 0.446 0.0115 1.12 ×10 5 ML-IAP 
+
+Energy errors. Main-text Fig. 3a plots the force errors; Fig. S1 plots the energy errors of the same models against the same throughputs. 16 0.001 0.01 0.1 1 10     
+
+> Saturated MD throughput on one GH200, 95 GiB (Matom·step/s)
+> 10 15 20 30 50 80
+> Validation energy MAE (meV/atom)
+> MACE-OMAT-0
+> Pareto front
+> X
+> MIRAP (this work), LAMMPS DPA4C, LAMMPS Allegro, LAMMPS GRACE, LAMMPS MACE, LAMMPS NequIP, LAMMPS PET, LAMMPS SevenNet, LAMMPS TACE, LAMMPS ORB, ASE eSEN, ASE MatRIS, ASE EquFlash, ASE EquiformerV3, ASE NEP89, GPUMD
+> SPlus Air Neo Mini Nano
+> LM1L-M 2L-L 2L-M LMcons-20 cons-inf direct-20 30M
+> XL M
+> 3L-L XL LMLSMSXL 30M 10M 1L-L XS
+> L
+> 29M
+
+FIG. S1. Energy error on OMat24 against MD speed. MAE of the energy on all 1,077,382 frames of the OMat24 validation set against the saturated MD throughput on one NVIDIA GH200 (96 GB): the companion of main-text Fig. 3a, which shows the force error, with the same models, markers and labels. Pink line and area: the Pareto front of the MIRAP tiers (dashed on to MIRAP-X, another architecture, run through ML-IAP); dashed green lines: the energy error and the speed of MACE-OMAT-0. The energies of the other models are taken with refitted element references (Table S6). 
+
+B. Parallel scaling on NVIDIA GPUs 
+
+Main-text Fig. 3c,d shows the scaling of mirap/kk on up to 256 GCDs of AMD MI250X GPUs; on the four NVIDIA GH200 of one node it keeps 97–101% of the single-GPU throughput per GPU (Methods, Table S7). 
+
+TABLE S7. mirap/kk on one node of four GH200 (one MPI rank per GPU; Methods): throughput in Matom ·step/s on one, two and four GPUs, and in parentheses the efficiency against one GPU. Weak: the 2-million-atom cell replicated once per GPU; strong: the cell replicated four times, 8.2 million atoms on every number of GPUs. At 2 million atoms per GPU MIRAP-XL runs chunked, which is why its throughput lies below the 6.1 Matom ·step/s of main-text Fig. 3. Efficiencies above 100% are within the run-to-run variation: the two single-GPU runs of a tier differ by up to 1%. model 1 GPU 2 GPUs 4 GPUs MIRAP-S weak 68.8 135.1 (98.1%) 266.1 (96.7%) strong 68.1 134.7 (98.9%) 266.5 (97.9%) MIRAP-M weak 29.1 57.6 (98.9%) 116.4 (99.9%) strong 29.0 57.5 (99.2%) 116.1 (100.1%) MIRAP-L weak 14.2 28.2 (98.9%) 57.6 (101.1%) strong 14.2 28.2 (99.3%) 57.5 (101.3%) MIRAP-XL weak 4.82 9.44 (97.9%) 19.17 (99.3%) strong 4.83 9.47 (98.2%) 19.19 (99.4%) 17 
+
+S5. MATBENCH DISCOVERY 
+
+This section gives the Matbench Discovery results behind main-text Figs. 4 and 5a with all their components and the short-range behaviour that the diatomics task tests. The MIRAP models are the OMat24 tiers and MIRAP-X fine-tuned on MPtrj and sAlex (Methods), evaluated with the benchmark’s code: relaxations with FIRE and the Fréchet cell filter (force threshold 0.05 eV/Å, at most 500 steps, float64), the κ103 protocol, the 17 DynaMat trajectories and the diatomic sweep. The other models are the 13 leaderboard models that were pretrained on OMat24 and fine-tuned on MPtrj and sAlex, as their papers or model cards state, in the leaderboard of commit 8869a88 (31 October 2026). It is the last version scored with the rules of our runs: on 1 November the DFT reference of the diatomics task was replaced and every model rescored, and on 23 November the RMSD AUC replaced the mean RMSD in the combined score and WBM was resynced to the current MP2020 corrections. Left out: models with the same training sets whose training scheme is not stated (AlphaNet-v1-OAM, EquFlashV2, TECE-OAM-RRA-1.0, DPA-4.1-Air-OAM, DPA-4.1-Max-OAM, DPA-4.1C-Air-OAM, MACE-SOYO-OAM), models trained on further data (DPA-4.1-Max-OAM-PFT, Prophet-OAME-MBD) and models the leaderboard marks as superseded. Their results are those of the leaderboard’s model files. All combined scores in Tables S8–S11 are computed with the leaderboard’s formulas from the listed components. The MIRAP runs used the GPUs at hand, A100, H200 and GH200 for the MD task and V100s for the diatomic sweeps of MIRAP-M, -L and -XL, where the other models ran on H200s (GPU columns of Tables S9 and S10). The slower GPUs leave the MD scores unchanged, since the speed subscore of that task is full below 9,000 s, and can only lower the speed subscore of the diatomics. 
+
+TABLE S8. Matbench Discovery: discovery, geometry and thermal conductivity. CPS = 0 .5 F1+0 .4 (1 −κSRME /2)+ 0.1 (1 −RMSD /0.15 Å). F1 on the 215,488 unique prototypes. Models trained on OMat24 and fine-tuned on MPtrj and sAlex (the leaderboard models of this scheme: matbench-discovery commit 8869a88, 2026-10-31; MIRAP: our runs with the benchmark’s code). ↑/↓: higher/lower is better; in parentheses the weight in the combined score; best value in bold.                                                                                    
+
+> model CPS ↑F1 ↑(0.5) κSRME ↓(0.4) RMSD (Å) ↓(0.1)
+> MIRAP-S 0.769 0.805 0.414 0.0751
+> MIRAP-M 0.808 0.855 0.360 0.0711
+> MIRAP-L 0.826 0.875 0.327 0.0695
+> MIRAP-XL 0.849 0.883 0.237 0.0673
+> MIRAP-X 0.886 0.924 0.176 0.0618 EquiformerV3+DeNS-OAM 0.902 0.931 0.118 0.0595 GRACE-3L-OAM-L 0.900 0.925 0.121 0.0575
+> PET-OAM-XL 0.898 0.924 0.119 0.0595 TACE-OAM-L 0.889 0.910 0.126 0.0607 eSEN-30M-OAM 0.888 0.925 0.170 0.0608 EquFlash 0.888 0.919 0.158 0.0602 Nequip-OAM-XL 0.886 0.906 0.125 0.0630 MatRIS-10M-OAM 0.877 0.921 0.218 0.0601 Nequip-OAM-L 0.870 0.893 0.166 0.0647 GRACE-2L-OAM-L 0.865 0.883 0.169 0.0639 Allegro-OAM-L 0.840 0.895 0.319 0.0651 GRACE-2L-OAM 0.837 0.880 0.294 0.0666 GRACE-1L-OAM 0.761 0.824 0.517 0.0721
+
+18 
+
+TABLE S9. Matbench Discovery: molecular dynamics (17 DynaMat NVT trajectories). Errors of the vibrational density of states (VDOS), angular distribution (ADF) and pressure in %; time: wall time of all 17 rollouts; speed: its log-scale subscore (1 at 9,000 s, 0 at 300,000 s); GPU: as recorded with the predictions. Models trained on OMat24 and fine-tuned on MPtrj and sAlex (the leaderboard models of this scheme: matbench-discovery commit 8869a88, 2026-10-31; MIRAP: our runs with the benchmark’s code). ↑/↓: higher/lower is better; in parentheses the weight in the combined score; best value in bold. 
+
+model CMDS ↑ VDOS ↓ (0.3) ADF ↓ (0.2) pressure ↓ (0.3) time (s) ↓ speed ↑ (0.2) GPU 
+
+MIRAP-S 0.757 25.5 1.64 54.4 2,493 1.000 A100 
+
+MIRAP-M 0.777 24.4 1.26 49.2 2,034 1.000 H200 
+
+MIRAP-L 0.785 24.0 1.26 46.8 2,184 1.000 H200 
+
+MIRAP-XL 0.804 23.0 1.45 41.5 3,825 1.000 A100 
+
+MIRAP-X 0.774 21.9 1.29 40.6 16,826 0.822 GH200 GRACE-2L-OAM-L 0.759 22.8 1.39 43.1 18,446 0.795 H200 GRACE-2L-OAM 0.751 23.3 1.43 50.3 13,960 0.875 H200 GRACE-1L-OAM 0.749 24.8 1.49 52.9 11,657 0.926 H200 GRACE-3L-OAM-L 0.739 22.0 1.28 43.2 27,173 0.685 H200 NVL TACE-OAM-L 0.728 22.2 1.38 42.5 33,626 0.624 H200 EquFlash 0.677 22.2 1.37 45.1 71,656 0.408 H200 Nequip-OAM-L 0.670 22.4 1.46 49.1 65,074 0.436 H200 EquiformerV3+DeNS-OAM 0.638 21.8 1.39 41.5 173,946 0.155 H200 PET-OAM-XL 0.634 21.7 1.34 46.1 148,666 0.200 H200 eSEN-30M-OAM 0.625 21.8 1.28 42.2 213,187 0.097 H200 Nequip-OAM-XL 0.623 22.2 1.44 50.0 141,380 0.215 H200 Allegro-OAM-L 0.602 23.2 1.44 47.1 228,312 0.078 H200 MatRIS-10M-OAM 0.581 22.0 1.49 50.0 511,454 0.000 H200 
+
+TABLE S10. Matbench Discovery: diatomics (homonuclear dimers of H to U, 0.1 to 6 Å, against PBE). CDS: the pillars weighted 4/9, 2/9, 1/9 and 2/9, times the fraction of the 87 elements completed; speed: log-scale subscore of the sweep’s wall time (1 at 50 s, 0 at 5,000 s); excl.: formulas left out with a stated reason, as the leaderboard allows (MIRAP-XL: He–He, whose energy diverges below 0.39 Å). Models trained on OMat24 and fine-tuned on MPtrj and sAlex (the leaderboard models of this scheme: matbench-discovery commit 8869a88, 2026-10-31; MIRAP: our runs with the benchmark’s code). ↑/↓: higher/lower is better; in parentheses the weight in the combined score; best value in bold. 
+
+model CDS ↑ accuracy ↑ geometry ↑ speed ↑ physicality ↑ time (s) ↓ excl. ↓ GPU 
+
+MIRAP-S 0.846 0.785 0.801 1.000 0.936 50 0 H200 
+
+MIRAP-M 0.851 0.815 0.820 0.900 0.929 79 0 V100 
+
+MIRAP-L 0.730 0.645 0.666 0.882 0.886 86 0 V100 
+
+MIRAP-XL 0.828 0.795 0.834 0.893 0.897 82 1 V100 PCIe 
+
+MIRAP-X 0.810 0.790 0.834 0.597 0.931 320 0 H200 Nequip-OAM-L 0.870 0.860 0.809 0.981 0.893 55 0 H200 Allegro-OAM-L 0.835 0.775 0.785 1.000 0.921 17 0 H200 TACE-OAM-L 0.806 0.781 0.775 0.805 0.886 123 0 H200 Nequip-OAM-XL 0.797 0.815 0.800 0.432 0.940 684 0 H200 GRACE-3L-OAM-L 0.699 0.762 0.622 0.875 0.560 89 0 H200 NVL MatRIS-10M-OAM 0.694 0.691 0.802 0.551 0.663 396 0 H200 GRACE-2L-OAM-L 0.694 0.617 0.702 0.846 0.764 102 0 H200 eSEN-30M-OAM 0.651 0.672 0.685 0.399 0.700 795 0 H200 GRACE-1L-OAM 0.552 0.374 0.607 0.900 0.679 79 0 H200 GRACE-2L-OAM 0.527 0.388 0.595 0.870 0.565 91 0 H200 PET-OAM-XL 0.394 0.212 0.179 0.646 0.849 255 0 H200 EquFlash 0.331 0.000 0.786 0.489 0.532 525 4 H200 EquiformerV3+DeNS-OAM 0.269 0.372 0.099 0.456 0.141 613 0 H200 19 
+
+TABLE S11. Matbench Discovery: the components of the diatomics pillars. Accuracy: energy (5/9) and force (4/9) MAE against PBE; geometry: repulsive-wall distance (1/2), bond length (1/3) and well depth (1/6) errors; physicality: energy jumps (2/5), force sign flips (2/5) and tortuosity (1/5). Models trained on OMat24 and fine-tuned on MPtrj and sAlex (the leaderboard models of this scheme: matbench-discovery commit 8869a88, 2026-10-31; MIRAP: our runs with the benchmark’s code). ↑/↓: higher/lower is better; in parentheses the weight in the combined score; best value in bold. 
+
+model E (eV) ↓ F (eV/Å) ↓ wall (Å) ↓ bond (Å) ↓ well (eV) ↓ jump (eV) ↓ flips ↓ tortuosity ↓
+
+MIRAP-S 1.01 0.844 0.067 0.164 1.338 0.0789 1.333 1.001 MIRAP-M 0.862 0.74 0.065 0.153 1.066 0.0907 1.368 1.001 MIRAP-L 1.95 0.942 0.084 0.272 2.884 0.126 1.598 1.006 
+
+MIRAP-XL 0.788 1.07 0.074 0.138 0.741 0.221 1.453 1.004 
+
+MIRAP-X 1.03 0.749 0.060 0.111 1.244 0.103 1.345 1.002 Nequip-OAM-L 0.618 0.605 0.064 0.247 0.506 0.103 1.575 1.004 Allegro-OAM-L 0.921 1.09 0.146 0.121 0.385 0.0822 1.368 1.046 TACE-OAM-L 0.963 0.955 0.112 0.202 0.615 0.125 1.598 1.007 Nequip-OAM-XL 0.756 0.899 0.066 0.261 0.537 0.105 1.287 1.003 GRACE-3L-OAM-L 1.1 0.959 0.162 0.419 0.867 0.418 3.345 1.046 MatRIS-10M-OAM 1.23 1.55 0.079 0.210 0.652 0.295 2.816 1.033 GRACE-2L-OAM-L 1.93 1.29 0.141 0.201 1.535 0.616 1.897 1.053 eSEN-30M-OAM 1.06 2.03 0.231 0.168 0.298 0.531 2.322 1.091 GRACE-1L-OAM 3.43 1.68 0.155 0.197 3.257 0.899 2.149 1.086 GRACE-2L-OAM 3.42 1.53 0.138 0.265 3.284 1.72 2.195 1.075 PET-OAM-XL 3.77 2.97 0.349 1.189 2.904 0.168 1.770 1.028 EquFlash 1.1 × 10 29 1.8 × 10 30 0.132 0.159 0.336 345 1.398 1.021 EquiformerV3+DeNS-OAM 1.84 4.19 0.590 0.689 2.399 14.2 7.115 1.296 
+
+Trained on MPtrj alone. In the compliant setting of the leaderboard MPtrj is the only training data. Table S12 compares the five MIRAP tiers trained from scratch on MPtrj (Methods) with the compliant leaderboard models that report all three scores and the wall time of the molecular dynamics task. 
+
+TABLE S12. Matbench Discovery, trained on MPtrj alone (the leaderboard’s compliant setting). The five MIRAP tiers from scratch on MPtrj (100 epochs, the two-stage recipe with the ZBL takeover; Methods and Section S1 F), evaluated as in Tables S8–S11; other models: the leaderboard’s results (commit 8869a88, 31 October 2026) for the compliant models with all three scores and the wall time of the MD task, without those marked as superseded. MD time: the 17 trajectories of the MD task, on an NVIDIA H200 (MIRAP: GH200). The diatomic sweep of MIRAP-S to -XL ran on a V100, which lowers the speed part of their CDS; that of MIRAP-X on an H200. 
+
+model F1 κSRME RMSD (Å) CPS CMDS CDS MD time (s) 
+
+MIRAP-S 0.658 0.742 0.0999 0.614 0.724 0.693 1,856 
+
+MIRAP-M 0.687 0.687 0.0962 0.642 0.739 0.660 2,268 
+
+MIRAP-L 0.710 0.681 0.0909 0.658 0.741 0.673 2,681 
+
+MIRAP-XL 0.707 0.574 0.0911 0.678 0.722 0.620 3,313 
+
+MIRAP-X 0.826 0.331 0.0737 0.798 0.744 0.694 17,005 ORB v2 MPtrj 0.765 1.726 0.1007 0.470 0.727 0.599 9,443 MACE-SOYO-MPtrj 0.777 0.350 0.0832 0.763 0.758 0.790 10,400 GRACE-2L-MPtrj 0.691 0.525 0.0897 0.681 0.698 0.355 14,813 MACE-MP-0 0.669 0.682 0.0915 0.637 0.633 0.631 29,399 Nequix MP 0.751 0.446 0.0853 0.729 0.603 0.559 41,314 BAM-MP-DeNS 0.761 0.766 0.0832 0.672 0.610 0.710 53,100 SevenNet-l3i5 0.760 0.550 0.0848 0.714 0.651 0.533 54,360 Eqnorm MPtrj 0.786 0.408 0.0837 0.756 0.639 0.709 61,241 NequIP-MP-L 0.761 0.466 0.0856 0.730 0.629 0.624 65,205 HIENet 0.777 0.642 0.0796 0.707 0.653 0.649 82,631 CHGNet 0.613 1.717 0.0950 0.400 0.554 0.298 87,024 eqV2 S DeNS 0.815 1.676 0.0757 0.522 0.615 0.255 93,184 EquiformerV3+DeNS-MP 0.863 0.275 0.0701 0.830 0.622 0.412 178,178 eSEN-30M-MP 0.831 0.340 0.0752 0.797 0.593 0.418 214,090 DPA-4.0.1-Pro-MPtrj 0.857 0.211 0.0687 0.840 0.598 0.123 263,604 Allegro-MP-L 0.751 0.504 0.0816 0.720 0.556 0.760 288,642 MatRIS-10M-MP 0.847 0.489 0.0717 0.778 0.593 0.281 508,484 20  
+
+> A. Short-range behaviour: the diatomics task
+
+The diatomics score of the wide tiers follows the depth of their fitting network. With three hidden layers of 384, L scores 0.73 and XL 0.30: the deep networks extrapolate to wrong wall distances and bond lengths for several transition-metal dimers (for XL the Cr and Ru wall distances are off by 2.6 and 1.8 Å). With one hidden layer of 512, L scores 0.88 and the transition-metal dimers of XL are right. The released XL uses the one-layer network; L keeps three layers, whose combined performance score is 0.029 higher (0.826 against 0.797). One dimer remains wrong for XL: He 2, whose energy diverges below 0.39 Å ( −2.6 × 10 6 eV at 0.1 Å). The cause is the message layer. For the compressed dimer the standardised message features at the input of the fitting network reach 10 5–10 7 in magnitude, while the standardised local features stay below 8; clipping the message features to 
+
+[−1, 1] at the network input removes the divergence, clipping the local features changes nothing. The standardisation divides each feature by a range fixed before training (Eqs. S12 and S18): the 824 local features have ranges between 0.081 and 19, the 1,016 message features, whose ranges were taken with the initial weights, between 4.3 × 10 −4 and 9.1 (median 0.17, 10% below 0.010), so a few message features that hardly vary in bulk structures are amplified by up to 2.3 × 10 3. Helium is the rarest element of the training data: it occurs in 484 of the 100.8 million OMat24 frames (8,410 atoms), in 80 MPtrj and in 19 sAlex frames, and the shortest He–He distance in any training frame is 1.24 Å; the four worst dimers of XL are the noble gases He, Xe, Ne and Kr, whose parameters are fixed by a few hundred frames each. The leaderboard lets a model leave out formulas with a stated reason, at a cost of 1/87 of the score per formula; AlphaNet-v1-OAM and SevenNet-l3i5 leave out He–He for the same reason. We do the same: XL scores 0.828 without the He–He curve and 0.40 with it. 21 
+
+S6. SPICE 
+
+This section gives the results on SPICE that main-text Fig. 5b–e summarises: the test errors per subset, the torsion barriers, the protocols and results of the simulations of water, a peptide and a protein, the MD speed on water and the energy of stretched bonds. 
+
+Test errors. Every model was evaluated in FP32 on all 50,195 frames of the MACE-OFF23 test set; Table S13 gives the energy and force errors on each of its subsets. 
+
+TABLE S13. SPICE test errors per subset (the MACE-OFF23 test set, 50,195 frames, all of them): energy (meV/atom) / force (meV/Å) MAEs, FP32. MIRAP trained from scratch on the MACE-OFF23 training set (100 epochs, 8,192 atoms per step; XL with three hidden layers of 384); MIRAP-2M and -2XL with the neutral SPICE 2 additions of MACE-OFF24 (Methods); MACE-OFF23: the released models evaluated with the same script, which reproduces the published per-subset errors.                                                                                            
+
+> MIRAP MACE-OFF23 subset SMLXL X2M 2XL SMLPubChem 4.14/75.8 2.30/46.8 1.32/34.6 0.81/22.1 0.17/4.9 2.30/47.5 0.79/22.4 1.43/36.8 0.92/21.7 0.91/15.8 DES370K monomers 1.85/36.2 1.00/20.7 0.61/15.3 0.44/9.6 0.13/1.5 0.95/21.1 0.43/9.7 1.04/17.6 0.63/9.4 0.59/6.6 DES370K dimers 1.42/25.5 0.79/13.7 0.53/9.1 0.37/5.6 0.13/1.7 0.80/14.4 0.37/5.8 0.98/16.3 0.58/9.1 0.55/6.7 dipeptides 1.72/53.3 1.02/32.5 0.75/24.7 0.37/13.3 0.07/2.5 1.04/32.6 0.34/13.2 0.84/25.1 0.52/14.3 0.42/10.2 solvated amino acids 2.30/62.8 1.85/46.0 1.59/41.2 0.63/19.7 0.21/4.7 1.50/39.8 0.49/15.3 1.60/38.6 1.21/23.3 0.98/19.4 water 1.91/34.7 1.28/22.7 1.09/19.8 0.48/11.0 0.27/3.3 0.92/17.9 0.41/7.9 1.67/28.5 0.76/15.3 0.83/13.6 QMugs 2.47/85.1 1.41/57.5 1.23/46.6 0.67/29.2 0.10/4.5 1.53/58.3 0.72/29.6 1.03/41.5 0.69/23.6 0.45/16.9 all 3.29/67.4 1.82/41.3 1.08/30.5 0.67/19.3 0.16/4.3 1.83/42.0 0.66/19.6 1.29/33.3 0.81/19.5 0.79/14.3
+
+Torsion barriers. TorsionNet-500 as recomputed at the level of SPICE ( ωB97M-D3(BJ)/def2-TZVPPD) for MACE-OFF: 500 drug-like fragments, each with a torsion scan of 24 points at 15 ◦ intervals. At every point the model relaxes the DFT geometry with the scanned dihedral held at its grid value, with geomeTRIC and the settings of the reference scans (delocalised internal coordinates, constraint enforcement 0.1, the Q-Chem convergence criteria, at most 300 iterations). For each fragment the profile is taken relative to its minimum; the barrier height is the difference between its maximum and minimum, and the error is the absolute difference between the model’s barrier and that of DFT, averaged over the fragments. The RMSD between the relaxed and the DFT geometries (all atoms, after optimal superposition) is averaged over the points. Table S14 gives the errors of every model. 
+
+TABLE S14. TorsionNet-500 (500 fragments, 24 points each, constrained relaxations from the DFT geometries, float64): MAE (median) of the torsion barriers, the RMS error of the profiles (kcal/mol) and the RMSD of the relaxed geometries from DFT (Å).                                     
+
+> model barrier MAE (median) profile RMSE RMSD MIRAP-S 1.32 (0.99) 1.01 0.131 MIRAP-M 0.83 (0.59) 0.66 0.081 MIRAP-L 0.64 (0.44) 0.51 0.063 MIRAP-XL 0.37 (0.26) 0.28 0.037 MIRAP-X 0.049 (0.036) 0.039 0.004
+> MIRAP-2M 0.80 (0.56) 0.62 0.076 MIRAP-2XL 0.33 (0.23) 0.27 0.034 MACE-OFF23 S 0.54 (0.42) 0.42 0.056 MACE-OFF23 M 0.31 (0.24) 0.24 0.035 MACE-OFF23 L 0.24 (0.17) 0.18 0.023 MACE-OFF24 M 0.42 (0.36) 0.31 0.038
+
+A. Simulations with the SPICE models 
+
+The tests follow those of MACE-OFF [26], and the MACE-OFF models were run by us with the same inputs on the same GPU rather than taken from the paper. Every simulation used LAMMPS on one NVIDIA GH200: MIRAP S–XL with mirap/kk , MIRAP-X and MACE-OFF23 S, M, L and MACE-OFF24 M through the ML-IAP interface with Kokkos, the MACE-OFF models exported in FP32 with cuEquivariance kernels (mace-torch 0.3.16, 22 cuequivariance 0.12.0). On a 192-atom water box the LAMMPS forces agree with the models’ float64 ASE calculators to 1.5 × 10 −5 eV/Å or better (MIRAP S, XL and X, MACE-OFF23 M and MACE-OFF24 M). 
+
+Water. A cubic box of 512 molecules was built at 0.997 g cm −3 (molecules on a grid, randomly oriented), minimised and equilibrated for 20 ps at 300 K with MIRAP-M; a box of 64 molecules was prepared the same way. For the structure, each model ran 200 ps of NVT dynamics at 0.997 g cm −3 and 298.15 K, with the radial distribution functions averaged over frames every 0.5 ps after the first 50 ps, and 500 ps of NPT dynamics at 298.15 K and 1 atm (Nosé–Hoover thermostat and isotropic barostat with damping times of 0.1 and 1 ps, 1 fs time step), with the density the mean over the last 400 ps and the standard error of five blocks. The references are the density of water at 298 K, 0.997 g cm −3, and the O–O radial distribution function from X-ray diffraction at 295 K with its uncertainty [27]; the O–H and H–H functions, whose intramolecular and hydrogen-bond peaks are broadened by nuclear quantum effects that classical dynamics lacks, are compared with neutron diffraction only in Supplementary Fig. S2 [28]. 3 4 5 6 7 8                                         
+
+> O–O distance r(Å)
+> 0.0 0.5 1.0 1.5 2.0 2.5 3.0
+> gOO (r)
+> SPICE 1: O–O
+> experiment (X-ray) MIRAP-S MIRAP-M MIRAP-L MIRAP-XL MIRAP-X MACE-OFF23-M 2345678
+> O–H distance r(Å)
+> 0.0 0.2 0.4 0.6 0.8 1.0 1.2 1.4 1.6 1.8
+> gOH (r)
+> SPICE 1: O–H
+> experiment (neutron) 2345678
+> H–H distance r(Å)
+> 0.0 0.2 0.4 0.6 0.8 1.0 1.2 1.4 1.6
+> gHH (r)
+> SPICE 1: H–H
+> experiment (neutron) 345678
+> O–O distance r(Å)
+> 0.0 0.5 1.0 1.5 2.0 2.5 3.0
+> gOO (r)
+> SPICE 2: O–O
+> experiment (X-ray) MIRAP-2M MIRAP-2XL MACE-OFF24-M 2345678
+> O–H distance r(Å)
+> 0.0 0.2 0.4 0.6 0.8 1.0 1.2 1.4 1.6 1.8
+> gOH (r)
+> SPICE 2: O–H
+> experiment (neutron) 2345678
+> H–H distance r(Å)
+> 0.0 0.2 0.4 0.6 0.8 1.0 1.2 1.4 1.6
+> gHH (r)
+> SPICE 2: H–H
+> experiment (neutron)
+
+adbecf
+
+FIG. S2. Radial distribution functions of liquid water with the SPICE models (512 molecules, NVT at 0.997 g cm −3
+
+and 298.15 K, frames every 0.5 ps over 50–200 ps; a–c, SPICE 1 models, d–f, with the SPICE 2 additions). O–O against X-ray diffraction with its uncertainty (band) [27]; O–H and H–H against neutron diffraction [28], without the intramolecular peaks. The first intermolecular O–H and H–H peaks are higher than in experiment for every model (except the O–H peak of MIRAP-S), as expected of classical nuclei. 
+
+Peptide and protein. Ace-(Ala) 15 -Nme was built fully extended ( ϕ = ψ = 180 ◦) with OpenMM, minimised in vacuum and simulated with a Langevin thermostat (damping time 1 ps) at 300 K for 500 ps, then heated from 300 to 900 K over 3 ns; the secondary structure of each frame (1 ps apart) was assigned with DSSP (mdtraj), and the helix fraction counts the alanines in α-, 310 - or π-helices. Crambin was taken from PDB entry 1EJG (0.54 Å), with the alternate locations A (Pro22, Leu25), without the crystal solvent, completed to pH 7 with PDBFixer (net charge zero) and solvated with 3,776 water molecules in an orthorhombic box extending 1.2 nm beyond the protein (11,970 atoms, no ions). After a minimisation it ran 1.6 ns of NPT dynamics at 300 K and 1 atm (1 fs, the water settings above); after the first 0.3 ns, the C α RMSD to the crystal structure and the per-residue C α RMSF are compared with the fluctuations implied by the crystallographic B-factors, √︁ 3B/ 8π2. MIRAP-X, through ML-IAP, ran for 215 ps in the 31 h of one job, with the first 50 ps left out. 
+
+Bond integrity. The covalent bonds of the first frame (X–H shorter than 1.3 Å, heavy-atom pairs shorter than 1.7 Å) count as broken in a frame when stretched beyond 2.0 Å (X–H) or 2.4 Å (heavy atoms). Besides the ramp, Ace-(Ala) 15 -Nme was minimised and held at 1500 K (Langevin, damping time 0.1 ps) for 100 ps with 0.5-fs steps, 23 two replicas per model: X–H bonds of 4–5 eV do not break at this temperature within 100 ps, so that a model that breaks them extrapolates the stretched bond too softly. 
+
+Stability. In water and in crambin at 300 K MIRAP-M, -L, -XL, -2XL and -X (215 ps) keep every covalent bond, except one N–H of crambin that MIRAP-2XL stretches past 2 Å in two frames at 1.48 ns before it returns. With MIRAP-S and -2M backbone amide hydrogens of crambin move into the solvent within tens of picoseconds (15 and 14 hydrogens by 1.6 ns), and the structure drifts by 2–4 Å; with MIRAP-M it keeps its bonds but drifts to 2.0 Å, and its residue fluctuations no longer follow the B factors (Fig. S3, Table S15). Once a simulation leaves the data, the local tiers break bonds. In the ramp of Ace-(Ala) 15 -Nme to 900 K bonds, mostly N–H, break in 14 of the 18 runs of the six local models, from 684 K up (none with MIRAP-S), and at 1500 K every local SPICE model breaks a C–H, N–H or C–C bond within 0.5 to 53 ps, whereas MIRAP-X and MACE-OFF24-M keep every bond for 100 ps in both replicas (MACE-OFF23-M in one of two). Section S6 B traces the difference to the energy of stretched bonds. 0.0 0.4 0.8 1.2 1.6 01234567                 
+
+> Cα RMSD from the crystal (Å)
+> SPICE 1 models
+> mean after 0.3 ns MIRAP-S: 4.15 Å MIRAP-M: 1.97 Å MIRAP-L: 1.05 Å MIRAP-XL: 0.67 Å MIRAP-X: 0.75 Å (215 ps) 110 20 30 40 46 0.3 1310
+> Cα RMSF (Å)
+> SPICE 1 models
+> correlation with the B factors MIRAP-S: 0.25 MIRAP-M: 0.23 MIRAP-L: 0.76 MIRAP-XL: 0.41 MIRAP-X: 0.43 crystal B factors 0.0 0.4 0.8 1.2 1.6
+> time (ns)
+> 01234567
+> Cα RMSD from the crystal (Å)
+> SPICE 2 models
+> mean after 0.3 ns MIRAP-2M: 2.23 Å MIRAP-2XL: 0.61 Å 110 20 30 40 46
+> residue
+> 0.3 1310
+> Cα RMSF (Å)
+> SPICE 2 models
+> correlation with the B factors MIRAP-2M: -0.02 MIRAP-2XL: 0.57 crystal B factors
+
+acbd
+
+FIG. S3. Crambin in water with every SPICE model (PDB 1EJG, 3,776 waters, NPT at 300 K and 1 atm, 1 fs; a, b,SPICE 1 models, c, d, with the SPICE 2 additions). a, c, C α RMSD from the crystal structure, with its mean after 0.3 ns. b,
+
+d, Per-residue C α RMSF after 0.3 ns against the fluctuations implied by the crystallographic B factors, √︁ 3B/ 8π2 (dashed), with their correlation. With MIRAP-S and -2M backbone amide hydrogens leave the protein (Table S15). MIRAP-X ran for 215 ps, its mean and RMSF after 50 ps. 24 
+
+TABLE S15. The SPICE models in simulation. Water: NPT density at 298 K and 1 atm (g/cm 3; experiment 0.997) and the RMS difference of gOO (r) at 0.997 g/cm 3 from X-ray diffraction over 2.3–8 Å. Crambin: mean C α RMSD from the crystal after 0.3 ns (Å), correlation of the C α RMSF with the B-factor fluctuations, and the number of hydrogen atoms that left their heavy atom by 1.6 ns (MIRAP-X: a run of 215 ps, after 50 ps). Ace-(Ala) 15 -Nme: replicas (of three) with a broken bond during the 300–900 K ramp and the set temperature of the first break; at 1500 K the time of the first broken bond in each replica (100 ps: none).                                                                        
+
+> model density gOO RMS crambin RMSD RMSF–B corr. H lost ramp: broken 1500 K: first break (ps) MIRAP-S 1.137 0.257 4.15 0.25 15 0/3 8.0, 2.5 MIRAP-M 1.143 0.133 1.97 0.23 03/3 (712–787 K) 5.0, 3.5 MIRAP-L 1.033 0.056 1.05 0.76 03/3 (684–771 K) 2.0, 0.5 MIRAP-XL 1.003 0.060 0.67 0.41 02/3 (802–870 K) 52.5, 3.0 MIRAP-X 0.997 0.064 0.75 0.43 0–100, 100 MACE-OFF23 M 1.178 0.140 ––––29.0, 100 MIRAP-2M 0.990 0.096 2.23 −0.02 14 3/3 (771–870 K) 1.5, 24.0 MIRAP-2XL 1.026 0.070 0.61 0.57 03/3 (753–859 K) 11.5, 2.0 MACE-OFF24 M 1.073 0.084 ––––100, 100
+
+MD speed. NVE runs (1 fs, velocities drawn at 300 K, 1 Å skin) of the 64-molecule box and of the 512-molecule box replicated n × n × n times were timed for 60 s each after a warm-up, up to the largest size that fits in the GPU memory, every model in FP32 (Table S16). 
+
+TABLE S16. MD speed on liquid water , one GH200, FP32: ns/day for 64 and 512 molecules (192 and 1,536 atoms), the highest throughput over the replicated boxes (Matom ·step/s, with the number of atoms in parentheses) and the largest box of the sweep ( n = 1, 2, 4, 8, 16, 24, 32, 48) that fitted in the GPU memory (for S, M and L the next, 1.7 × 10 8 atoms, did not; Section S6 A). MIRAP-S to -XL in mirap/kk , MIRAP-X and MACE-OFF through ML-IAP; MIRAP-2M and -2XL have the architectures and the speed of M and XL. MACE-OFF: the runs of 21 October 2026 on the same GPU type with the same inputs.                                         
+
+> model 192 atoms 1,536 atoms highest throughput largest box MIRAP-S 152.4 140.5 62.5 (50,331,648) 50,331,648 MIRAP-M 113.2 105.9 28.5 (50,331,648) 50,331,648 MIRAP-L 78.5 70.1 14.2 (50,331,648) 50,331,648 MIRAP-XL 52.8 45.3 5.25 (786,432) 21,233,664 MIRAP-X 1.0 0.9 0.0235 (12,288) 12,288 MACE-OFF23 S 2.8 2.8 0.447 (98,304) 98,304 MACE-OFF23 M 2.2 2.0 0.168 (12,288) 12,288 MACE-OFF23 L 1.5 1.5 0.0642 (12,288) 12,288 MACE-OFF24 M 2.0 2.1 0.112 (12,288) 12,288
+
+B. Bonds stretched beyond the data 
+
+SPICE holds no X–H bond longer than about 1.2 Å (N–H data end at 1.15 Å, C–H at 1.25 Å, O–H at 1.10 Å, then a few hundred pairs per 0.05 Å against 5 × 10 5 in the peak) and no radicals or free atoms, so the energy of a breaking bond is an extrapolation for every model trained on it. To see how each model extrapolates, three bonds of each kind were stretched in the starting structure of Ace-(Ala) 15 -Nme (backbone N–H, C α–H, methyl C–H: the hydrogen moved along the bond; C α–C β : the methyl group moved as a whole), with everything else fixed, and the energies from the start were averaged over the three (float64; MIRAP per-atom energies, MACE-OFF node energies). At 1.5 Å, where the data thin out, the local MIRAP tiers lie 0.1 to 1.3 eV below MACE-OFF. From 2 to 3 Å the X–H energies of MACE-OFF rise by a further 0.4–1.1 eV, while those of MIRAP-S, -M and -L change by less than 0.2 eV (Table S17). The C α–C β bond behaves differently: from 2.5 to 3.5 Å its energy rises by 0.2–0.9 eV with every MIRAP model and falls by 0.2–0.7 eV with MACE-OFF. An energy that falls as a bond is stretched further, as also for N–H with MIRAP-X and MIRAP-2XL, is an artefact of the extrapolation. Split by atom (C α–H at 2 Å), the carbon gains about as much energy with the MIRAP models as with MACE-OFF (1.3–2.0 against 1.8–1.9 eV), but the hydrogen gains 0.2–0.9 eV against 0.9–1.7 eV: an atom far from its neighbours keeps much of the energy of a bound one, since the data fix no isolated-atom energy, whereas MACE-OFF anchors each atom at its DFT isolated-atom energy. Training MIRAP with these energies fixed corrected the dissociation limit but did not prevent the bond breaks at 1500 K in our tests. 25 
+
+TABLE S17. Bonds stretched inside Ace-(Ala) 15 -Nme : energy from the starting structure (eV), mean of three bonds of each kind, at the given bond length; the C α–H bond at 2.0 Å split into the hydrogen, the carbon and the carbon’s other bonded neighbours. The three parts do not add up to the total; the rest, −0.10 to +0 .23 eV, is on the other atoms. 
+
+N–H Cα–H methyl C–H Cα–C β Cα–H at 2 Å: H / C / neighbours model 2.0 Å 3.0 Å 2.0 Å 3.0 Å 2.0 Å 3.0 Å 2.5 Å 3.5 Å MIRAP-S 1.47 1.50 1.97 1.80 2.23 2.14 2.94 3.14 0.42 2.02 −0.43 
+
+MIRAP-M 1.53 1.58 1.75 1.68 2.10 2.11 2.95 3.22 0.49 1.57 −0.21 
+
+MIRAP-L 1.17 1.20 1.40 1.46 1.62 1.79 2.83 3.01 0.18 1.45 −0.16 
+
+MIRAP-XL 2.27 2.45 1.94 2.18 2.15 2.47 3.20 3.94 0.58 1.32 −0.02 
+
+MIRAP-X 2.62 1.90 2.63 2.61 3.10 3.18 4.01 4.91 0.30 1.65 0.45 MIRAP-2M 1.96 2.05 2.12 2.07 2.37 2.48 2.73 2.96 0.85 1.58 −0.22 
+
+MIRAP-2XL 2.20 1.97 1.60 1.97 2.08 2.56 3.67 4.20 0.30 1.27 −0.02 
+
+MACE-OFF23 S 3.45 4.10 3.72 4.59 4.26 4.70 4.94 4.28 1.71 1.91 −0.02 
+
+MACE-OFF23 M 2.57 3.02 2.82 3.92 3.22 3.93 4.68 4.52 0.92 1.85 −0.16 
+
+MACE-OFF24 M 3.39 4.14 3.86 4.46 3.86 4.48 4.95 4.56 1.69 1.83 0.16 26 
+
+S7. UNEP16 
+
+This section gives the results on the 16-element alloy dataset that main-text Fig. 5f,g summarises: the test errors per subset, the protocols of the properties and the properties of every element. 
+
+Test subsets. The test set of the UNEP16 dataset [4] holds 1,673 frames in 14 subsets: the elements Al, Ti and Ta and the binaries Al–Cu, Mo–W and Ti–Zr, kinds of composition that occur in training, and eight ternary to quinary alloys, none of whose element combinations does (Table S18; energy and force errors also in Fig. S4a,b). UNEP-v1 is the published model, evaluated with the same script. 
+
+TABLE S18. UNEP16 test errors per subset : energy (meV/atom) / force (meV/Å) / stress (GPa) MAEs (stress over the six components of the frames with a virial label). Above the line the elements and binaries, kinds of composition in training; below it the ternary to quinary alloys, none of whose element combinations is in training.                                                                 
+
+> subset frames UNEP-v1 MIRAP-S MIRAP-M Al 103 4.8 / 43 / 0.20 4.4 / 29 / 0.19 2.0 / 25 / 0.18 Ti 103 5.0 / 107 / 0.25 2.9 / 98 / 0.18 1.9 / 70 / 0.12 Ta 103 8.1 / 105 / 0.23 4.3 / 87 / 0.19 2.0 / 66 / 0.11 AlCu 124 11.0 / 63 / 0.34 6.5 / 38 / 0.21 3.9 / 32 / 0.18 MoW 124 11.5 / 132 / 0.44 4.3 / 97 / 0.28 2.7 / 66 / 0.15 TiZr 124 9.6 / 111 / 0.24 5.4 / 96 / 0.15 3.7 / 73 / 0.11 CuZrAl 124 9.8 / 107 / 0.30 9.7 / 87 / 0.12 11.2 / 73 / 0.11 CuZrTi 124 12.2 / 100 / 0.28 1.9 / 69 / 0.09 1.9 / 59 / 0.07 PdPtCu 124 4.2 / 70 / 0.21 2.0 / 43 / 0.13 1.4 / 37 / 0.09 CuZrAlAg 124 9.2 / 108 / 0.33 11.0 / 85 / 0.11 10.8 / 71 / 0.11 AuPdCuNi 124 5.8 / 63 / 0.20 1.5 / 28 / 0.05 1.1 / 25 / 0.04 MoWVTa 124 10.1 / 137 / 0.54 6.2 / 107 / 0.25 2.4 / 75 / 0.13 AlCrCuNiV 124 12.1 / 131 / 0.63 4.9 / 103 / 0.24 11.2 / 81 / 0.18 AuCuNiPdPt 124 7.2 / 68 / 0.19 1.0 / 37 / 0.07 1.6 / 32 / 0.03 all 1,673 8.7 / 97 / 0.32 4.8 / 71 / 0.16 4.2 / 57 / 0.11
+
+27 Al Ti Ta AlCu MoW TiZr CuZrAl CuZrTi PdPtCu CuZrAlAg AuPdCuNi MoWVTa AlCrCuNiV AuCuNiPdPt all 0.0 2.5 5.0 7.5 10.0 12.5 15.0                               
+
+> Energy MAE (meV/atom)  compositions not in training UNEP-v1 MIRAP-S MIRAP-M Al Ti Ta AlCu MoW TiZr CuZrAl CuZrTi PdPtCu CuZrAlAg AuPdCuNi MoWVTa AlCrCuNiV AuCuNiPdPt all 050 100 150
+> Force MAE (meV/Å)
+> compositions not in training Ag Al Au Cu Ni Pb Pd Pt Cr Mo Ta VWMg Ti Zr 0.0 0.2 0.4 0.6 0.8
+> Phonon MAE vs DFT (THz)  UNEP-v1 (0.352 THz) MIRAP-S (0.295 THz) MIRAP-M (0.256 THz) Ag Al Au Cu Ni Pb Pd Pt Cr Mo Ta VWMg Ti Zr −500 0500 1000
+> Tm − Texp m (K)
+> PBE-level (MAE 196 K) UNEP-v1 (MAE 181 K; 117 K to PBE-level) MIRAP-S (MAE 201 K; 108 K to PBE-level) MIRAP-M (MAE 192 K; 105 K to PBE-level)
+
+acbd
+
+FIG. S4. MIRAP on the 16-element alloy dataset UNEP16 (summarised in main-text Fig. 5f,g). MIRAP-S and MIRAP-M trained on the UNEP16 training set, against the published UNEP-v1 (SNES-NEP n44). a, b, Energy and force MAEs on the 14 test subsets and the whole test set (“all”); the dashed lines separate the elements and binaries, kinds of composition in training, from the ternary to quinary alloys, none of whose element combinations is in training (stress errors: Table S18). c,MAE of the phonon dispersions against DFT per element (Fig. S5; mean over the elements in the legend). d, Deviation of the melting points from experiment, from two-phase coexistence simulations; black bars: the PBE-level values of Table S19 (in the legend the MAE against experiment and against the PBE-level values). Elastic constants, vacancy formation energies and surface energies: Tables S19, S20 and S21. UNEP-v1 values of c and d from the TorchNEP evaluation. 
+
+Property protocols. The properties follow the TorchNEP evaluation [29] of the published models with MDAPY 1.0.7 [30] and phonopy [22], MIRAP through its ASE calculator in float64. Each element starts from its experimental lattice constants (fcc Ag, Al, Au, Cu, Ni, Pb, Pd, Pt; bcc Cr, Mo, Ta, V, W; hcp Mg, Ti, Zr); all relaxations use FIRE with the cell free unless stated. Vacancy formation energies: 4 × 4 × 4 cells (256 atoms for fcc, 128 for bcc and hcp) relaxed with the cell, one atom removed and the atoms relaxed at fixed cell, Ev = EN −1 − (N − 1) EN /N 
+
+with EN the energy of the perfect cell of N atoms and EN −1 that of the cell with the vacancy. Surface energies: the {100}, {110} and {111} surfaces of the cubic metals and the basal, prismatic (10 ¯10) and pyramidal (10 ¯11) surfaces of the hcp metals (the (10 ¯11) slab built from two directions in that plane), six-layer slabs with the box height raised 2.5-fold, atoms relaxed to 10 −3 eV/Å, γ = ( Eslab − N E bulk )/2A with N the atoms of the slab, Ebulk the energy per atom of the relaxed bulk and A the area of one face. The prismatic and pyramidal planes of hcp alternate narrow and wide spacings; their slabs are cut in a wide gap, the termination of lowest energy, for which the DFT reference is given. Cut in a narrow gap, as in the TorchNEP evaluation, they come out 0.16–0.54 J/m 2 higher with each of the three models, so these six values of UNEP-v1 were recomputed here. Phonons: the unit cell relaxed with each model, finite displacements of 0.01 Å in a supercell at least 15 Å thick in every direction, and 501 q-points per segment of the high-symmetry path of the UNEP-v1-relaxed cell, the q-points of the DFT dispersions. The frequencies are sorted at each q-point and compared with DFT branch by branch; the error is the mean over branches, segments and q-points (Fig. S5). The DFT references are those of the TorchNEP evaluation, from Refs. [4, 31, 32]; the phonon dispersions were computed in the UNEP16 work [4] with the DFT settings of its training data (VASP, PBE, 600 eV, Γ-centred 
+
+k-point spacing of 0.2 Å −1, Gaussian smearing of 0.02 eV). In Ag and Al the three models agree with one another better than with the DFT dispersions. Melting points: two-phase coexistence [33]. Cells of about 70 × 35 × 35 Å(3,840–8,450 atoms) are equilibrated by NPT at T0/2 for 20 ps, the half with x above the middle is melted by a Langevin thermostat at 2T0 for 40 ps while the other half is held rigid, and the whole cell then evolves at zero pressure (NPH) for 500 ps. Tm is the mean temperature of the last 50 ps; a run is accepted when the fraction of atoms that polyhedral template matching [34] does not assign to a crystal structure lies between 0.25 and 0.76, otherwise it is repeated with another T0 (higher after complete solidification, lower after complete melting). The first T0 is 50 K 28 above an estimate of the melting point of UNEP-v1, as in the evaluation of the published models. Where several runs were accepted, Tm is their mean (Table S19); the two values agree to within 15 K except for Ti (50 and 107 K for MIRAP-S and MIRAP-M). As for UNEP-v1, Ti starts from its hcp ground state. 
+
+TABLE S19. UNEP16 elemental properties : vacancy formation energy Ev against DFT, MAE of the phonon dispersions against DFT (Supplementary Fig. S5) and melting point Tm from two-phase coexistence against experiment and against a PBE-level reference, one value per element from PBE calculations or from potentials trained on PBE data: apotentials trained on PBE, two-phase coexistence, Ti with hcp as the solid as in our runs [35] (Al, Cu, Mg, Ti from the text, the others read from its Fig. 3A, about ±10 K); bDFT molecular dynamics, small-cell coexistence, with the semicore p states in the valence [36]; cDFT free energies including the electronic excitations [37]; da non-magnetic potential trained on PBE, two-phase coexistence [38]. S, M: MIRAP-S and -M. Last rows: the MAEs over the 16 elements. 
+
+Ev (eV) phonon MAE (THz) Tm (K) element DFT UNEP-v1 S M UNEP-v1 S M exp. PBE-level UNEP-v1 S MAg 0.96 0.80 0.78 0.79 0.51 0.53 0.52 1235 980 a 970 981 987 Al 0.55 0.61 0.73 0.71 0.81 0.77 0.77 933 923 a 842 872 894 Au 0.51 0.57 0.46 0.43 0.15 0.18 0.19 1337 980 a 905 845 837 Cu 1.12 1.03 1.08 1.07 0.07 0.05 0.04 1358 1197 a 1216 1241 1266 Ni 1.41 1.42 1.52 1.50 0.42 0.26 0.25 1728 1590 a 1671 1591 1605 Pb 0.39 0.44 0.48 0.49 0.05 0.05 0.05 601 650 a 553 607 634 Pd 1.23 1.19 1.35 1.26 0.07 0.08 0.07 1828 1420 a 1514 1465 1471 Pt 0.68 1.04 1.03 0.78 0.14 0.05 0.03 2041 1740 a 1600 1492 1511 Cr 2.54 3.05 2.99 2.85 0.60 0.28 0.32 2180 2212 d 2504 2437 2385 Mo 2.77 3.08 2.90 2.87 0.47 0.29 0.22 2896 2580 a 2860 2860 2812 Ta 2.82 2.80 2.63 2.87 0.24 0.16 0.15 3290 3194 b 3148 2990 2993 V 2.28 2.35 2.28 2.42 0.43 0.47 0.34 2183 2140 c 2243 2186 2184 W 3.34 3.74 3.54 3.40 0.20 0.10 0.10 3695 3349 c 3706 3665 3596 Mg 0.85 0.80 0.82 0.83 0.39 0.49 0.42 923 911 a 862 880 882 Ti 2.00 2.37 2.34 2.27 0.55 0.52 0.26 1941 1633 a 1733 1687 1686 Zr 2.00 2.20 2.45 2.40 0.53 0.43 0.35 2128 1820 a 1869 1810 1961 MAE 0.17 0.18 0.13 0.35 0.30 0.26 196 181 201 192 MAE to PBE-level 117 108 105 29 Γ X U|K Γ L W X
+
+> 012345
+> Frequency (THz)
+
+Ag (MAE, THz: v1 0.51, S 0.53, M 0.52) Γ X U|K Γ L W X
+
+> 0246810
+
+Al (MAE, THz: v1 0.81, S 0.77, M 0.77) Γ X U|K Γ L W X
+
+> 01234
+
+Au (MAE, THz: v1 0.15, S 0.18, M 0.19) Γ X U|K Γ L W X
+
+> 02468
+
+Cu (MAE, THz: v1 0.07, S 0.05, M 0.04) Γ X U|K Γ L W X
+
+> 0246810
+> Frequency (THz)
+
+Ni (MAE, THz: v1 0.42, S 0.26, M 0.25) Γ X U|K Γ L W X
+
+> 0.0 0.5 1.0 1.5 2.0
+
+Pb (MAE, THz: v1 0.05, S 0.05, M 0.05) Γ X U|K Γ L W X
+
+> 0246
+
+Pd (MAE, THz: v1 0.07, S 0.08, M 0.07) Γ X U|K Γ L W X
+
+> 0123456
+
+Pt (MAE, THz: v1 0.14, S 0.05, M 0.03) Γ H N Γ P H|P N 
+
+> 0246810 12
+> Frequency (THz)
+
+Cr (MAE, THz: v1 0.60, S 0.28, M 0.32) Γ H N Γ P H|P N 
+
+> 02468
+
+Mo (MAE, THz: v1 0.47, S 0.29, M 0.22) Γ H N Γ P H|P N 
+
+> 012345
+
+Ta (MAE, THz: v1 0.24, S 0.16, M 0.15) Γ H N Γ P H|P N 
+
+> 02468
+
+V (MAE, THz: v1 0.43, S 0.47, M 0.34) Γ H N Γ P H|P N 
+
+> 0246
+> Frequency (THz)
+
+W (MAE, THz: v1 0.20, S 0.10, M 0.10) Γ M K Γ A L H A|L M|H K
+
+> 02468
+
+Mg (MAE, THz: v1 0.39, S 0.49, M 0.42) Γ M K Γ A L H A|L M|H K
+
+> 02468
+
+Ti (MAE, THz: v1 0.55, S 0.52, M 0.26) Γ M K Γ A L H A|L M|H K
+
+> 0246
+
+Zr (MAE, THz: v1 0.53, S 0.43, M 0.35) 
+
+DFT UNEP-v1 MIRAP-S MIRAP-M 
+
+FIG. S5. Phonon dispersions of the 16 UNEP16 elements : DFT (black), UNEP-v1 (grey, dashed), MIRAP-S and MIRAP-M along the high-symmetry path of each structure (frequencies sorted at each q-point; a label A |B marks a jump in the path). Above each panel the MAEs of the three models (Supplementary Fig. S4c, Table S19). 
+
+Elastic constants. Cells of 108 (fcc, 3 × 3 × 3), 128 (bcc, 4 × 4 × 4) and 108 atoms (hcp, orthogonal 3 × 3 × 3) relaxed to 10 −4 eV/Å, normal and shear strains of ±0.5 and ±1% with the atoms relaxed at fixed cell, and the constants fitted to the stresses minus the equilibrium stress; C11 , C12 and C44 are scored for the cubic metals and C11 , C12 ,
+
+C13 , C33 and C44 for the hcp ones (Table S20). 30 
+
+TABLE S20. UNEP16 elastic constants (GPa) against DFT [31]. MAEs over the 54 constants: UNEP-v1 10.7, MIRAP-S 9.7 and MIRAP-M 8.6 GPa. For C44 of V (16 GPa) the phonons computed with the DFT settings of UNEP16 (Fig. S5) give a value close to zero: their transverse acoustic frequencies along Γ–H near Γ correspond to C44 ≈ − 0.3 GPa. 
+
+DFT UNEP-v1 MIRAP-S MIRAP-M DFT UNEP-v1 MIRAP-S MIRAP-M Ag C11 100 110 110 111 Mo C11 472 462 457 471 
+
+C12 82 82 80 81 C12 158 174 167 157 
+
+C44 41 42 41 42 C44 106 88 124 112 Al C11 104 121 122 119 Ta C11 265 262 245 255 
+
+C12 73 54 57 58 C12 158 166 172 163 
+
+C44 32 39 35 35 C44 69 47 39 48 Au C11 144 155 157 155 V C11 276 333 271 261 
+
+C12 134 118 130 132 C12 131 123 143 149 
+
+C44 29 33 26 24 C44 16 19 −4 2Cu C11 180 176 172 173 W C11 510 506 512 520 
+
+C12 127 128 120 121 C12 201 208 204 197 
+
+C44 78 79 81 80 C44 143 122 165 156 Ni C11 276 273 253 241 Mg C11 58 63 62 64 
+
+C12 159 179 174 181 C12 30 28 28 27 
+
+C44 132 113 114 114 C13 22 20 21 21 Pb C11 47 49 51 51 C33 66 73 73 74 
+
+C12 32 36 37 37 C44 20 17 17 19 
+
+C44 18 15 16 14 Ti C11 177 173 162 171 Pd C11 187 191 195 184 C12 83 94 84 85 
+
+C12 147 150 157 161 C13 76 69 67 70 
+
+C44 71 72 69 69 C33 191 208 236 198 Pt C11 303 305 287 268 C44 42 40 47 54 
+
+C12 220 227 231 242 Zr C11 144 141 144 137 
+
+C44 54 72 49 49 C12 65 82 82 66 Cr C11 499 578 496 499 C13 67 62 66 69 
+
+C12 139 123 132 143 C33 162 138 172 170 
+
+C44 102 85 106 118 C44 26 21 38 35 
+
+Surface energies. Over the 48 surfaces the MAE against DFT falls from 0.086 J/m 2 for UNEP-v1 to 0.061 for MIRAP-S and 0.049 for MIRAP-M (Table S21). All three models place the surfaces of Ti below DFT, by 0.17– 0.43 J/m 2.31 
+
+TABLE S21. UNEP16 surface energies (J/m 2) against DFT [32]: the {100}, {110} and {111} surfaces of the cubic metals and the basal, prismatic and pyramidal surfaces of the hcp metals, the latter two with the low-energy termination. Last row: the MAEs over the 48 surfaces. 
+
+DFT UNEP-v1 MIRAP-S MIRAP-M DFT UNEP-v1 MIRAP-S MIRAP-M Ag (100) 0.82 0.82 0.82 0.83 Cr (100) 3.63 3.59 3.63 3.71 (110) 0.87 0.86 0.86 0.87 (110) 3.22 3.09 3.25 3.24 (111) 0.76 0.73 0.70 0.72 (111) 3.44 3.53 3.50 3.53 Al (100) 0.91 0.92 0.96 0.96 Mo (100) 3.18 3.10 3.23 3.23 (110) 0.98 0.97 0.97 0.97 (110) 2.78 2.68 2.81 2.80 (111) 0.77 0.86 0.80 0.80 (111) 2.96 3.09 3.05 3.03 Au (100) 0.86 0.90 0.88 0.89 Ta (100) 2.47 2.75 2.53 2.48 (110) 0.91 0.90 0.89 0.89 (110) 2.34 2.37 2.42 2.34 (111) 0.71 0.74 0.70 0.70 (111) 2.70 2.80 2.83 2.72 Cu (100) 1.47 1.47 1.42 1.44 V (100) 2.38 2.74 2.45 2.41 (110) 1.56 1.56 1.52 1.53 (110) 2.41 2.43 2.43 2.40 (111) 1.34 1.32 1.25 1.27 (111) 2.70 2.74 2.75 2.72 Ni (100) 2.21 2.19 2.23 2.27 W (100) 3.95 3.84 3.99 4.04 (110) 2.29 2.34 2.37 2.37 (110) 3.23 3.17 3.29 3.30 (111) 1.92 1.97 1.99 1.96 (111) 3.47 3.70 3.68 3.57 Pb (100) 0.33 0.29 0.29 0.31 Mg (0001) 0.51 0.61 0.57 0.59 (110) 0.33 0.32 0.31 0.32 (10 ¯10) 0.60 0.64 0.61 0.62 (111) 0.26 0.26 0.26 0.26 (10 ¯11) 0.63 0.65 0.62 0.64 Pd (100) 1.52 1.48 1.55 1.56 Ti (0001) 2.15 1.82 1.96 1.93 (110) 1.57 1.57 1.64 1.64 (10 ¯10) 2.22 1.89 1.94 2.05 (111) 1.36 1.34 1.38 1.36 (10 ¯11) 2.25 1.82 1.86 1.89 Pt (100) 1.86 1.77 1.84 1.84 Zr (0001) 1.60 1.41 1.52 1.52 (110) 1.87 1.82 1.90 1.87 (10 ¯10) 1.66 1.49 1.58 1.64 (111) 1.49 1.46 1.50 1.46 (10 ¯11) 1.57 1.48 1.53 1.54 MAE 0.086 0.061 0.049 32 
+
+[1] Z. Fan, Z. Zeng, C. Zhang, Y. Wang, K. Song, H. Dong, Y. Chen, and T. Ala-Nissila, Neuroevolution machine learning potentials: Combining high accuracy and low cost in atomistic simulations and application to heat transport, Physical Review B 104 , 104309 (2021). [2] E. Perez, F. Strub, H. de Vries, V. Dumoulin, and A. Courville, FiLM: Visual reasoning with a general conditioning layer, in Proceedings of the AAAI Conference on Artificial Intelligence , Vol. 32 (2018). [3] T. Li, J. Xue, L. Zhang, D. Zhang, and H. Wang, Universal machine-learning molecular dynamics at the speed of empirical potentials (2026), arXiv:2608.19041 [physics.chem-ph]. [4] K. Song, R. Zhao, J. Liu, Y. Wang, E. Lindgren, Y. Wang, S. Chen, K. Xu, T. Liang, P. Ying, N. Xu, Z. Zhao, J. Shi, J. Wang, S. Lyu, Z. Zeng, S. Liang, H. Dong, L. Sun, Y. Chen, Z. Zhang, W. Guo, P. Qian, J. Sun, P. Erhart, T. Ala-Nissila, Y. Su, and Z. Fan, General-purpose machine-learned potential for 16 elemental metals and their alloys, Nature Communications 15 , 10208 (2024). [5] A. V. Shapeev, Moment tensor potentials: A class of systematically improvable interatomic potentials, Multiscale Modeling & Simulation 14 , 1153 (2016). [6] B. M. Wood et al. , UMA: A family of universal models for atoms, in Advances in Neural Information Processing Systems ,Vol. 38 (2025) pp. 143528–143564. [7] S. Passaro and C. L. Zitnick, Reducing SO(3) convolutions to SO(2) for efficient equivariant GNNs, in Proceedings of the 40th International Conference on Machine Learning , Proceedings of Machine Learning Research, Vol. 202 (2023) pp. 27420–27438. [8] X. Fu, B. M. Wood, L. Barroso-Luque, D. S. Levine, M. Gao, M. Dzamba, and C. L. Zitnick, Learning smooth and expressive interatomic potentials for physical property prediction, in Proceedings of the 42nd International Conference on Machine Learning , Proceedings of Machine Learning Research, Vol. 267 (2025) pp. 17875–17893. [9] Y.-L. Liao, B. Wood, A. Das, and T. Smidt, EquiformerV2: Improved equivariant transformer for scaling to higher-degree representations, in International Conference on Learning Representations (2024). [10] J. F. Ziegler, J. P. Biersack, and U. Littmark, The Stopping and Range of Ions in Solids (Pergamon, New York, 1985). [11] J. Liu, J. Byggmästar, Z. Fan, P. Qian, and Y. Su, Large-scale machine-learning molecular dynamics simulation of primary radiation damage in tungsten, Physical Review B 108 , 054312 (2023). [12] Z. Fan, Y. Wang, P. Ying, K. Song, J. Wang, Y. Wang, Z. Zeng, K. Xu, E. Lindgren, J. M. Rahm, A. J. Gabourie, J. Liu, H. Dong, J. Wu, Y. Chen, Z. Zhong, J. Sun, P. Erhart, Y. Su, and T. Ala-Nissila, GPUMD: A package for constructing accurate machine-learned potentials and performing highly efficient atomistic simulations, The Journal of Chemical Physics 
+
+157 , 114801 (2022). [13] K. Jordan, Y. Jin, V. Boza, J. You, F. Cesista, L. Newhouse, and J. Bernstein, Muon: An optimizer for hidden layers in neural networks, https://kellerjordan.github.io/posts/muon/ (2024). [14] J. Liu, J. Su, X. Yao, Z. Jiang, G. Lai, Y. Du, Y. Qin, W. Xu, E. Lu, J. Yan, Y. Chen, H. Zheng, Y. Liu, S. Liu, B. Yin, W. He, H. Zhu, Y. Wang, J. Wang, M. Dong, Z. Zhang, Y. Kang, H. Zhang, X. Xu, Y. Zhang, Y. Wu, X. Zhou, and Z. Yang, Muon is scalable for LLM training (2025), arXiv:2502.16982 [cs.LG]. [15] I. Loshchilov and F. Hutter, Decoupled weight decay regularization, in International Conference on Learning Representa-tions (2019). [16] S. J. Reddi, S. Kale, and S. Kumar, On the convergence of Adam and beyond, in International Conference on Learning Representations (2018). [17] J. Ansel, E. Yang, H. He, N. Gimelshein, A. Jain, M. Voznesensky, B. Bao, P. Bell, D. Berard, E. Burovski, G. Chauhan, A. Chourdia, W. Constable, A. Desmaison, Z. DeVito, E. Ellison, W. Feng, J. Gong, M. Gschwind, B. Hirsh, S. Huang, K. Kalambarkar, L. Kirsch, M. Lazos, M. Lezcano, Y. Liang, J. Liang, Y. Lu, C. K. Luk, B. Maher, Y. Pan, C. Puhrsch, M. Reso, M. Saroufim, M. Y. Siraichi, H. Suk, S. Zhang, M. Suo, P. Tillet, X. Zhao, E. Wang, K. Zhou, R. Zou, X. Wang, A. Mathews, W. Wen, G. Chanan, P. Wu, and S. Chintala, PyTorch 2: Faster machine learning through dynamic Python bytecode transformation and graph compilation, in Proceedings of the 29th ACM International Conference on Architectural Support for Programming Languages and Operating Systems, Volume 2 (2024) pp. 929–947. [18] T. W. Ko, B. Deng, M. Nassar, L. Barroso-Luque, R. Liu, J. Qi, A. C. Thakur, A. R. Mishra, E. Liu, G. Ceder, S. Miret, and S. P. Ong, Materials graph library (MatGL), an open-source graph deep learning library for materials science and chemistry, npj Computational Materials 11 , 253 (2025). [19] A. D. Kaplan, R. Liu, J. Qi, T. W. Ko, B. Deng, J. Riebesell, G. Ceder, K. A. Persson, and S. P. Ong, A foundational potential energy surface dataset for materials (2025), arXiv:2503.04070 [cond-mat.mtrl-sci]. [20] R. Liu, E. Liu, J. Riebesell, J. Qi, S. P. Ong, and T. W. Ko, MatCalc: A Python library for calculating materials properties from the potential energy surface, https://github.com/materialyzeai/matcalc (2024). [21] J. Schmidt, T. F. Cerqueira, A. H. Romero, A. Loew, F. Jäger, H.-C. Wang, S. Botti, and M. A. Marques, Improving machine-learning models in materials science through large datasets, Materials Today Physics 48 , 101560 (2024). [22] A. Togo, L. Chaput, T. Tadano, and I. Tanaka, Implementation strategies in phonopy and phono3py, Journal of Physics: Condensed Matter 35 , 353001 (2023). [23] N. E. R. Zimmermann and A. Jain, Local structure order parameters and site fingerprints for quantification of coordination environment and crystal structure similarity, RSC Advances 10 , 6063 (2020). [24] H. Pan, A. M. Ganose, M. Horton, M. Aykol, K. A. Persson, N. E. R. Zimmermann, and A. Jain, Benchmarking coordination number prediction algorithms on inorganic crystal structures, Inorganic Chemistry 60 , 1590 (2021). 33 
+
+[25] H. Ootomo and R. Yokota, Recovering single precision accuracy from tensor cores while surpassing the FP32 theoretical peak performance, The International Journal of High Performance Computing Applications 36 , 475 (2022). [26] D. P. Kovács, J. H. Moore, N. J. Browning, I. Batatia, J. T. Horton, Y. Pu, V. Kapil, W. C. Witt, I.-B. Magdău, D. J. Cole, and G. Csányi, MACE-OFF: Short-range transferable machine learning force fields for organic molecules, Journal of the American Chemical Society 147 , 17598 (2025). [27] L. B. Skinner, C. Huang, D. Schlesinger, L. G. M. Pettersson, A. Nilsson, and C. J. Benmore, Benchmark oxygen-oxygen pair-distribution function of ambient water from x-ray diffraction measurements with a wide Q-range, The Journal of Chemical Physics 138 , 074506 (2013). [28] A. Soper, The radial distribution functions of water and ice from 220 to 673 K and at pressures up to 400 MPa, Chemical Physics 258 , 121 (2000). [29] Y.-C. Wu, X. Chang, T. Mäkinen, A. Esfandiarpour, J.-L. Shao, T. Ala-Nissila, Z. Fan, and M. Alava, TorchNEP: Ultra-efficient and accurate training of neuroevolution potentials (2026), arXiv:2606.19557 [physics.comp-ph]. [30] Y.-C. Wu and J.-L. Shao, mdapy: A flexible and efficient analysis software for molecular dynamics simulations, Computer Physics Communications 290 , 108764 (2023). [31] M. de Jong, W. Chen, T. Angsten, A. Jain, R. Notestine, A. Gamst, M. Sluiter, C. Krishna Ande, S. van der Zwaag, J. J. Plata, C. Toher, S. Curtarolo, G. Ceder, K. A. Persson, and M. Asta, Charting the complete elastic properties of inorganic crystalline compounds, Scientific Data 2, 150009 (2015). [32] R. Tran, Z. Xu, B. Radhakrishnan, D. Winston, W. Sun, K. A. Persson, and S. P. Ong, Surface energies of elemental crystals, Scientific Data 3, 160080 (2016). [33] J. R. Morris, C. Z. Wang, K. M. Ho, and C. T. Chan, Melting line of aluminum from simulations of coexisting phases, Physical Review B 49 , 3109 (1994). [34] P. M. Larsen, S. Schmidt, and J. Schiøtz, Robust structural identification via polyhedral template matching, Modelling and Simulation in Materials Science and Engineering 24 , 055007 (2016). [35] C. M. Andolina and W. A. Saidi, Predicting melting temperatures across the periodic table with machine learning atomistic potentials, Digital Discovery 3, 1421 (2024). [36] Q.-J. Hong, J. Schroers, D. Hofmann, S. Curtarolo, M. Asta, and A. van de Walle, Theoretical prediction of high melting temperature for a Mo–Ru–Ta–W HCP multiprincipal element alloy, npj Computational Materials 7, 1 (2021). [37] L.-F. Zhu, P. Srinivasan, Y. Gong, T. Hickel, B. Grabowski, F. Körmann, and J. Neugebauer, Melting properties of the refractory metals V and W and the binary VW alloy fully from first principles, Physical Review B 109 , 094110 (2024). [38] E. O. Khazieva, N. M. Chtchelkatchev, N. N. Katkov, and R. E. Ryltsev, Accuracy and limitations of machine-learned interatomic potentials for magnetic systems: A case study on Fe-Cr-C, Physical Review E 112 , 055302 (2025).

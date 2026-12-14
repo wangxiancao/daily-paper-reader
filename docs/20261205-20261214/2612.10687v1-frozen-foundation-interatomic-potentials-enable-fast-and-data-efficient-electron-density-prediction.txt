@@ -1,0 +1,1169 @@
+Title: Frozen foundation interatomic potentials enable fast and data-efficient electron density prediction
+
+URL Source: https://arxiv.org/pdf/2612.10687v1
+
+Published Time: Tue, 08 Dec 2026 05:31:00 GMT
+
+Number of Pages: 34
+
+Markdown Content:
+# FROZEN FOUNDATION INTERATOMIC POTENTIALS ENABLE FAST AND DATA -EFFICIENT ELECTRON DENSITY PREDICTION 
+
+A P REPRINT 
+
+Yerim Chae 
+
+Ulsan National Institute of Science and Technology 
+
+yerimchae@unist.ac.kr 
+
+Sung Eun Jerng* 
+
+The University of Suwon 
+
+sejerng@suwon.ac.kr 
+
+Jung-Hoon Lee* 
+
+Computational Science Research Center, Korea Institute of Science and Technology KU-KIST Graduate School of Converging Science and Technology, Korea University 
+
+jhlee84@kist.re.kr 
+
+Yang Jeong Park* 
+
+Ulsan National Institute of Science and Technology 
+
+parkyj@unist.ac.kr 
+
+ABSTRACT 
+
+According to the Hohenberg–Kohn theorem, the ground-state electron density determines all ground-state properties of materials. Computing this density with Kohn-Sham density functional theory (DFT) scales cubically with system size. Existing machine-learning models trained from scratch on Materials Project PBE densities now reach normalized mean absolute errors (NMAEs) below 0.7%, yet whether such small differences in density error translate into faster or more accurate property calculations has rarely been tested, and each model remains tied to the exchange–correlation functional and pseudopotential of its training data. Here we present SevenNet-Charge, which reuses the frozen representations of a foundation machine-learned interatomic potential (MLIP), pretrained on the energies and forces of millions of structures, and trains only a lightweight density readout. On the Materials Project test set, SevenNet-Charge reaches the NMAE value of 0.60%, and non-self-consistent band gaps and Bader charges derived from its density (mean absolute errors of 0.062 eV and 0.027 e) are as accurate as or more accurate than those from specialist models, while inference is 10–15 times faster. Because the readout takes the functional and pseudopotential as inputs, a single model covers multiple DFT settings and requires about 2.5 times fewer HSE06 labels while achieving lower errors than those reported for existing models. These results establish foundation MLIPs as an efficient basis for electron density prediction. 
+
+Keywords electron density · foundation interatomic potential · frozen representation · non-self-consistent calculation ·
+
+conditioning 
+
+1 Introduction 
+
+The electron density ρ(r) is the fundamental variable of density functional theory (DFT) and, by the Hohenberg–Kohn theorem [1], determines all ground-state properties. In practice, electrostatic potentials, Bader atomic charges, and X-ray scattering factors are computed directly from ρ, band structures and densities of states are obtained by a single diagonalization at fixed density (non-self-consistent field, non-SCF). Converged semilocal DFT solutions also serve as the starting point for higher-level calculations, such as hybrid-functional calculations (e.g., HSE06 [2]) and many-body perturbation theory within the GW approximation [3], which are typically performed on top of generalized gradient approximation (GGA) orbitals. However, obtaining ρ requires a SCF calculation [4], in which the diagonalization arXiv:2612.10687v1 [cond-mat.mtrl-sci] 7 Dec 2026 cost of each iteration scales cubically with the number of electrons; this becomes a bottleneck for large supercells containing hundreds of atoms or more and for high-throughput screening. Machine learning models that predict ρ
+
+directly from the atomic configuration [5–8] offer a way around this bottleneck. Probe-based methods that treat query coordinates as graph nodes [9–11], and basis-based methods, which predict the coefficients of atom-centered basis functions [12–14], trained on Perdew–Burke–Ernzerhof (PBE) [15] densities from the Materials Project [16], now reach normalized mean absolute errors (NMAEs) below 0.7% on standard benchmarks. However, whether differences of the order of 0.1 percentage points in NMAE translate into meaningful improvements in actual property calculations has rarely been examined. Moreover, models trained only with PBE ρ are tied to the functional and pseudopotential of their training data [13, 17]. Finally, existing density models train specialist backbones from scratch on only a few hundreds of thousands of structures [16], leaving largely unexplored how the millions of structures [18, 19] accumulated by the foundation machine-learned interatomic potential (MLIP) community could be exploited. Intermediate representations of universal machine-learned interatomic potentials (MLIPs) trained on millions or more DFT structures [20–26] have begun to be used as general-purpose atomic descriptors [27]. For example, HackNIP [28] showed that attaching only a lightweight downstream model to frozen MLIP embeddings is competitive with specialist models across diverse property predictions and outperforms fine-tuning when data are scarce. MLIPs skip the electron density step and map atomic configurations directly to energies. Energy and force labels have accumulated at the scale of millions of structures, whereas grid density labels remain at about 10 5 structures [16, 17], so electron density could potentially be learned effectively from the representations of MLIP foundation models trained on abundant labels. The Hohenberg–Kohn theorem, the nearsightedness of electronic matter [29, 30], and the completeness of equivariant descriptors [31] suggest that such local decoding is possible in principle, but whether representations learned only from energies and forces actually retain density information has not been established. Here we propose SevenNet-Charge, a density model that trains only a small per-probe readout on top of a frozen SevenNet-Omni [32] backbone. With this work we aim to answer three questions. Can the density be obtained from a frozen representation? Does it bring gains in actual property calculations? Can it be conditioned on the functional, the pseudopotential, and other calculation settings? We show that the frozen representation gives a density accuracy within the range reported for specialist models (Materials Project test NMAE 0.60%), that the non-SCF band gaps and atomic charges obtained from this density are as accurate as or more accurate than those of specialist models (gap 0.062 eV, atomic charge 0.027 e) while inference is about 10 times faster, so that density-derived properties of 1,000-atom cells are obtained 13–37 times faster than with DFT, and that a single model can take the functional and pseudopotential as inputs and condition the electron density on them. We also show that density models should be evaluated not by their NMAE ranking but by the properties obtained from their densities, the total cost, and the calculation conditions they can handle. 
+
+2 Results 
+
+Frozen foundation-model features encode electron density 
+
+Here we introduce SevenNet-Charge, which predicts the density from the frozen representation of a pretrained MLIP. As illustrated in Fig. 1, the frozen SevenNet-Omni backbone (25.7M parameters) turns a crystal structure into per-atom equivariant features, and, for more efficient computation, this representation is computed only once per structure and cached. A trainable readout (about 6.7M parameters) takes an arbitrary probe coordinate in the cell as input. Taking periodicity into account, it gathers the features of all atoms within 5 Å of the probe with a radial gate (Fig. 1b), conditions them on the functional and the net charge, and outputs a signed density. The pseudopotential variant of each atom conditions the atom-side features. SevenNet-Charge is a single model trained jointly on PBE, ECD-HSE06, and charged data, and all results in the main text were obtained with this model (Methods). To test whether the density can be predicted from an MLIP representation trained on energies and forces without modifying that representation, we trained a readout on top of the frozen SevenNet-Omni [32]. As shown in Table 1, the resulting SevenNet-Charge model has an accuracy competitive with specialist density models. On the full DFT grids of the 2,000 test structures of the Materials Project charge density data [16], our model gives an NMAE of 0.604%, similar to ChargE3Net at 0.52%, ELECTRAFI at 0.58%, and EdenGNN at 0.67% [10, 13, 14]. However, these literature values were reported under different splits, grid protocols, and pseudopotential conventions, so they do not form a controlled comparison and should be interpreted with care. Owing to the efficient learning enabled by conditioning, our model reaches an NMAE of 0.885% on the 1,000 test structures of ECD-HSE06, a hybrid-functional benchmark, better than ChargE3Net at 1.53% [17] and ELECTRAFI at 1.35% [13] as reported in the respective papers. To see how the errors of our model are distributed across elements, we visualized the element coverage of the training data (88 elements, 114,081 structures) and the per-element errors on the test structures in periodic-table 2a crystal {𝒁 𝒊 , 𝒓𝒊 }One-hot embedding SevenNet Block 0 SevenNet Block 1 SevenNet Block 2 SevenNet Block 3 SevenNet Block 4 Readout Energy 𝑬 , Force 𝑭 
+
+Per-block readout 
+
+gate-scatter → 𝑢 0 ∈ 𝑅 𝐷 0
+
+Per-block FiLM 
+
+ũ 0 = 1 + 𝛾 0 𝑐 ⊙ 𝑢 0 + 𝛽 0 𝑐 
+
+Per-block readout 
+
+gate-scatter → 𝑢 1 ∈ 𝑅 𝐷 1
+
+Per-block FiLM 
+
+ũ 1 = 1 + 𝛾 1 𝑐 ⊙ 𝑢 1 + 𝛽 1 𝑐 
+
+Per-block readout 
+
+gate-scatter → 𝑢 2 ∈ 𝑅 𝐷 2
+
+Per-block FiLM 
+
+ũ 2 = 1 + 𝛾 2 𝑐 ⊙ 𝑢 2 + 𝛽 2 𝑐 
+
+Per-block readout 
+
+gate-scatter → 𝑢 3 ∈ 𝑅 𝐷 3
+
+Per-block FiLM 
+
+ũ 3 = 1 + 𝛾 3 𝑐 ⊙ 𝑢 3 + 𝛽 3 𝑐 
+
+Per-block readout 
+
+gate-scatter → 𝑢 4 ∈ 𝑅 𝐷 4
+
+Per-block FiLM 
+
+ũ 4 = 1 + 𝛾 4 𝑐 ⊙ 𝑢 4 + 𝛽 4 𝑐 
+
+Per-block readout 
+
+gate-scatter → 𝑢 − 1 ∈ 𝑅 𝐷 −1
+
+Per-block FiLM 
+
+ũ − 1 = 1 + 𝛾− 1 𝑐 ⊙ 𝑢 − 1 + 𝛽− 1 𝑐 
+
+density 𝝆 𝒓 
+
+Readout Concatenate blocks 
+
+ũ ∈ 𝑅 𝐷ℓ ℓ               
+
+> condition
+> 𝒄
+> probe
+> 𝒓
+> atom features
+> 𝒉 ℓ (ℓ=𝟎 …𝟑 channels)
+> per-ℓchannel-mix linear (equiv.)
+> MLP
+> ℎ𝑙 =0 ⊕ℎ𝑙 >0 2⊕ 𝑐
+> Gate
+> 𝝈 (𝑴𝑳𝑷 )
+> ℓ= 0 ℓ> 0
+> condition
+> 𝒄
+
+z𝑙 =0 
+
+𝒉 ℓ = [z 𝑙 =0 ; Gate ⊙ z𝑙 >0 ]z𝑙 >0        
+
+> atom features
+> 𝒉 ℓ (ℓ=𝟎 …𝟑 channels) Equivariant Self-Interaction Pseudopotential
+> 𝝋
+> probe
+> 𝒓
+> RBF MLP Gated Sum
+> ℓ= 0
+> Gated Sum
+> ℓ> 0
+> Gated Sum
+> POTCAR ID
+
+Concatenate blocks 
+
+ũ ∈ 𝑅 𝐷ℓ  
+
+> Gate Theory
+> 𝝉
+> Linear embed One-hot
+> charge
+> 𝑞
+
+𝛾 
+
+> condition
+> 𝒄
+
+ũ
+
+> Concat
+
+𝛽 
+
+> MLP
+
+b per-block readout c Equivariant Self-Interaction d per-block Feature-wise Linear Modulation Figure 1: Architecture of SevenNet-Charge. a , Overall pipeline. The frozen SevenNet-Omni backbone produces per-atom equivariant features once per structure, and the trainable readout predicts the density at an arbitrary probe coordinate according to the conditioning inputs. b, Per-block readout. It takes the atom features h(ℓ) of block ℓ, the probe position r, and the pseudopotential φ, and outputs the block feature u(ℓ), which gathers the information of surrounding atoms with a gate set by the probe–atom distance. c, Equivariant self-interaction. It takes the atom features and the condition c and outputs refined atom features while preserving equivariance. d, Per-block FiLM. It takes the block feature, the net charge q, and the functional τ , and outputs the block feature ˜u(ℓ) modulated according to the conditions. 3Table 1: Electron density prediction accuracy. Lower NMAE is better. The values are per-structure NMAEs computed on the full DFT grid (stride 1) of each test structure and averaged over the test structures (macro average), and brackets give 95% confidence intervals from a bootstrap that resamples structures with replacement.                     
+
+> Method Training data MP test (PBE) ECD-HSE06 test
+> This work (full DFT grid, macro, 95% CI) n = 2,000 n = 1,000
+> SevenNet-Charge PBE + HSE06 + charged 0.604% [0.585, 0.624]† 0.885% [0.821, 0.966] ChargE3Net [10] 0.52% 1.53% [17] ELECTRAFI [13] 0.58% 1.35% EdenGNN [14] Own recomputed MP, non-magnetic 0.67% —EAC-Net (EAC-mp) [11] MP subset (5,000 points per structure) 0.62%¶ —† Evaluated on the full grids of the 2,000 mp120k-v2 test structures. ¶ EAC-mp does not report a single NMAE over the whole MP test set and reports only per-element mean errors over some 20,000 frames [11].
+
+form (Supplementary Fig. 1). On the 2,000 MP test structures, the per-element mean of the per-structure NMAE is 0.33–1.15% (median 0.58%) across the 82 elements present in at least five test structures, and on the 1,000 ECD-HSE06 test structures it is 0.32–3.50% (median 0.76%; high for W, Hf, and Fe). The errors were large for the late 5d and 4d transition metals and the actinides and low for the alkali and alkaline earth metals (about 0.5%) and the lanthanides (about 0.47%). The MP test structures with the lowest error (Mg 2O3Zn, 0.085%) and the highest error (GaLi 2Y, 4.36%) are shown in Supplementary Fig. 2 and Supplementary Fig. 3. The highest-error structure is not an error in the ground-truth label but a sparse cell with only four atoms in 1,183 Å 3, a case in which the NMAE, which is normalized by the mean density, readily becomes large. Over 512,000 points, 256 drawn from each of the 2,000 test structures, the predicted and DFT densities agree with R2 = 0 .9999 (Supplementary Fig. 4a). 
+
+Pretraining cuts label cost and time to properties 
+
+To test whether accuracy measured by NMAE translates into gains in actual calculations, we compared our model with two specialist models that have public checkpoints, ChargE3Net [10] and EAC-Net [11], in three respects: the density labels needed for training, the accuracy of the properties obtained from the predicted density, and the time needed to obtain those properties. First, for density labels, we kept the readout unchanged, replaced only the backbone beneath it with either the pretrained backbone or a randomly initialized backbone, and compared the accuracy as a function of the number of MP training structures (Fig. 2a). The same readout gives 1.49%, 0.83%, and 0.61% on the pretrained backbone with 1,141, 28,520, and all (SevenNet-Charge) MP training structures, respectively, and 2.32% and 1.64% on the randomly initialized backbone with 1,141 and 28,520 structures (2,000 test structures, 256 points per structure). With 1,141 labels, the pretrained backbone is more accurate than the random backbone with 28,520. Because the readout receives the element identity and the atomic geometry within 5 Å of the probe directly, it can learn the density to some extent even without a backbone. We therefore also compared a shuffled backbone trained on the same 1% of labels, in which only the learned structure is destroyed (the entries within each weight tensor are randomly permuted), and its NMAE of 2.06% was 38% larger than that of the pretrained backbone. The accuracy of linearly reading out the orbital block (s/p/d/f) of an atom from the readout features was also higher for the pretrained backbone, at 79.5%, than for the shuffled backbone (64.5%) and the majority-block baseline (48.8%), so the pretrained representation retains more chemical information (Supplementary Fig. 5). ChargE3Net trained from scratch on the same labels reaches 1.651%. A substantial part of the accuracy therefore comes from the pretrained representation, which reduces the number of density labels needed accordingly. To assess how accurate the properties obtained from the predicted density are, we compared them with DFT results. Non-SCF band gaps were computed by fixing the predicted grid density and solving once, with the PAW [33, 34] one-centre occupancies ρij set to the converged DFT values (Fig. 2b, Methods). On the 256 gapped structures among the 475 non-magnetic MP test structures, the gap mean absolute error was 0.062 eV for our model, lower than for ChargE3Net (0.068 eV) and EAC-Net (0.101 eV) (Supplementary Fig. 6a). On the same structures, the density NMAE of ChargE3Net was 0.03 percentage points lower (0.90% versus 0.93%), but the gap error of our model was lower, so NMAE differences of this size do not decide the accuracy of properties. Because this gap error is obtained with ρij set to the converged DFT values, it may increase if the values of published ρij predictors [14, 35] are used (Supplementary Fig. 6b, Methods). For Bader atomic charges [36], which are obtained directly from the density without diagonalization, the mean absolute error over 4,268 atoms was also lowest for our model, at 0.027 e, against 0.031 e for ChargE3Net and 0.033 e for EAC-Net, and all are far below the 1.25 e of a reference that treats every atom as neutral (Fig. 2c). Among the three models, our model therefore gave the most accurate properties from the predicted density. 4To compare time, which together with accuracy decides practical usefulness, we compared the inference time and the total time needed to obtain properties from the density with the SCF time. When 100 MP test structures are predicted on the same grids on the same GPU, our model is 10.3 times faster than ChargE3Net and 14.8 times faster than EAC-Net in median per structure (Fig. 2d). The simplest way to turn this speed into DFT time savings is to use the predicted density as the starting density of a VASP [37] SCF calculation, but neither our model nor ChargE3Net reduced the time (Supplementary Table 1). This agrees with a report [35] that replacing only the grid density, with the PAW occupancies left at their defaults, gives almost no gain for non-magnetic structures. We therefore compared the total time of the non-SCF route. On the same structures, the (inference + non-SCF) time relative to the SCF time fell to a median of 0.63 for our model, whereas it barely fell for ChargE3Net (0.94) and exceeded the SCF time for EAC-Net (1.22) (Fig. 2e). Because non-SCF calculations also repeat diagonalization, the gain is larger for density properties that need no diagonalization and for large cells. For perfect-crystal supercells of Si and CaO (64–1,000 atoms), the SCF/inference time ratio of our model grows from 2.2 and 5.2 times at 64 atoms to 13 and 37 times at 1,000 atoms, and is still 10 and 32 times when the Bader partitioning time is added (Fig. 2f). Under the same conditions, ChargE3Net is slower than SCF up to 512 atoms for Si and reaches only 1.7 and 4.1 times even at 1,000 atoms. Among the three models, our model therefore obtains properties fastest, and the gain grows with cell size. 1.1k 5.7k 11k 29k 114k MP training structures 0.75 1.00 1.25 1.50 1.75 2.00 2.25 MP test NMAE (%) 
+
+> MP test 2,000, 256 points per structure 114k point: SevenNet-Charge (PBE + HSE06 + charged)
+
+a   
+
+> Pretrained backbone (frozen) Random-init backbone (frozen)
+> 0246SCF gap (eV) 01234567Non-SCF gap (eV)
+> n = 474 (256 gapped) DFT PAW occupancies, ≤ 20 atoms
+
+b   
+
+> EAC-Net (MAE 0.101 eV) ChargE3Net (MAE 0.068 eV) Ours (MAE 0.062 eV)
+> −5 0510 Bader charge, DFT density (e) −7.5 −5.0 −2.5 0.0 2.5 5.0 7.5 10.0 12.5 Bader charge, predicted density (e)
+> 4,268 atoms, 471 structures neutral-atom baseline 1.25 e
+
+c
+
+> EAC-Net (MAE 0.033 e) ChargE3Net (MAE 0.031 e) Ours (MAE 0.027 e)
+> 10 5
+> 10 6
+> Number of grid points 10 −1
+> 10 0
+> 10 1
+> 10 2
+> Prediction time per structure (s)
+
+d   
+
+> ChargE3Net, MP grid stride 2 EAC-Net, MP grid stride 2 Ours, MP grid stride 2 ChargE3Net, VASP FFT grid EAC-Net, VASP FFT grid Ours, VASP FFT grid
+> ChargE3Net EAC-Net Ours 0.2 0.5 12510 (Inference + non-SCF) / SCF time
+> 0.94 1.22 0.63
+> n = 474 per model dot = median, bar = 25–75 %
+
+e   
+
+> 64 216 512 1000 Number of atoms 10 2
+> 10 3
+> 10 4
+> Wall time (s)  Si 13× CaO 37×
+> perfect supercells, GPU VASP 1 rank label: SCF / ours at 1,000 atoms
+
+f
+
+> DFT SCF, Si ChargE3Net, Si Ours, Si DFT SCF, CaO ChargE3Net, CaO Ours, CaO
+
+Figure 2: Densities predicted from the pretrained representation are data-efficient and yield properties more accurately and faster than specialist models. a , MP test NMAE as a function of the number of MP training structures when the same readout is trained on the pretrained backbone and on a randomly initialized backbone. b, Non-SCF gap, computed from the predicted grid density combined with the DFT-converged PAW one-centre occupancies, versus the SCF gap. The structures are non-magnetic MP test structures with at most 20 atoms. c, Atomic charges obtained by Bader partitioning of the predicted and DFT densities separately. d, Prediction time per structure versus the number of grid points. Filled symbols are predictions for 100 MP test structures at stride 2 of the MP grid, and open symbols are predictions for 30 structures on the full VASP FFT grid. e, Per-structure ratio of the (inference + non-SCF) time to the SCF time for the structures in b. f, Wall-clock times of GPU VASP SCF and full-FFT-grid inference for perfect-crystal supercells of Si and CaO. To test whether the prediction accuracy holds across the test structures rather than for only some of them, we selected structures by a rule fixed before computing the bands and compared their full band structures along high-symmetry paths [38] with DFT (Fig. 3, Methods). The rule is to compute, for the 192 structures in Fig. 2b with an SCF gap of 5at least 0.1 eV, the mean absolute error of the uniform-grid non-SCF eigenvalues (within ±4 eV of the Fermi level; hereafter band MAE), and to choose the structures closest to the 10th, 25th, 50th, 75th, 90th, and 95th percentiles of its distribution. Metals selected in the same way are shown in Supplementary Fig. 7. At the low-error end the bands nearly coincide with DFT, and even at the high-error end (90th and 95th percentiles) the shape of the bands is preserved and only the conduction bands lie 0.2–0.3 eV lower. The prediction accuracy therefore holds across the test structures rather than for only some of them, and even for high-error structures the predicted density preserves the shape of the band structure. i1 q2|a Γ h|Γ q3|Γ q1|Γ q Γ i|g q
+
+> −2 024E − E F (eV)
+
+a AgO 2Sc (10th pct., band MAE 11 meV)                 
+
+> OAg Sc
+> −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9998 gap ours 1.74 gap DFT 1.77 eV efecgΓbgdba
+> −2 024E − E F (eV)
+
+b Er 8S12 (25th pct., band MAE 24 meV)                 
+
+> SEr −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9991 gap ours 0.61 gap DFT 0.63 eV fΓdd|a bΓl1|Γ lΓa
+> −2 024E − E F (eV)
+
+c NbO 8Rb 3 (50th pct., band MAE 48 meV)              
+
+> ORb Nb
+> −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9999 gap ours 2.55 gap DFT 2.62 eV dΓdgΓbg|b f
+> −2 024E − E F (eV)
+
+d Cs 2F10 K4Pd 2 (75th pct., band MAE 97 meV)                 
+
+> FKCs Pd
+> −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9959 gap ours 2.09 gap DFT 2.09 eV fΓdm1Γq|d m1r1|Γ ef|Γ
+> −2 024E − E F (eV)
+
+e Ag 2Nb 2Rb 4S8 (90th pct., band MAE 152 meV)                
+
+> SRb Ag Nb −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9974 gap ours 1.93 gap DFT 2.16 eV bΓh|Γ r|Γ c|Γ m|Γ a|Γ q
+> −2 024E − E F (eV)
+
+f Br 2Cl 6I3Sb (95th pct., band MAE 207 meV)         
+
+> Cl IBr Sb
+> −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9809 gap ours 0.84 gap DFT 1.12 eV
+> Ours (predicted density + DFT PAW occupancies) DFT (converged density)
+
+Figure 3: Predicted densities reproduce DFT band structures for structures chosen across the whole error distribution. a , AgO 2Sc. b, Er 8S12 . c, NbO 8Rb 3. d, Cs 2F10 K4Pd 2. e, Ag 2Nb 2Rb 4S8. f, Br 2Cl 6I3Sb. Band structures obtained by non-SCF calculations along the same high-symmetry path with the fixed density formed by the predicted grid density and the DFT-converged PAW one-centre occupancies, and with the converged DFT density. In each panel, the top shows the bands, the bottom left the atomic structure, and the bottom right the parity of the eigenvalues along the path. Before the band calculations, the structures were chosen as those closest to the percentile given in each panel title in the band MAE distribution of the 192 structures with an SCF gap of at least 0.1 eV. 6One model spans functionals and pseudopotentials 
+
+If the frozen representation generalizes atomic environments well regardless of the calculation conditions, the conditions need only be treated as inputs to the readout. What is learned from inexpensive PBE data could then be transferred to expensive functionals such as HSE06 [2, 39], greatly reducing the labels they require. We designed SevenNet-Charge to test this expectation. It takes the pseudopotential and the functional as readout inputs and is trained jointly on PBE, ECD-HSE06, and charged data (Methods). Even for the same structure, the density depends on the valence configuration of the pseudopotential and on the functional, but specialist models that do not take these conditions as inputs are tied to the single convention of their training data and must be retrained from scratch with expensive labels for every new functional. The model takes the net charge as input in the same way, and those results are summarized in Supplementary Note 1. To test whether the pseudopotential input actually changes the predicted density, we placed the same crystals under the two POTCAR conventions of the PBE and HSE calculations and compared the predicted densities (Fig. 4). SevenNet-Charge, which receives per-atom POTCAR embeddings, has errors of 0.29–1.17% (median 0.61%) against the HSE ground truth on 13 crystals, and of 1.06% and 0.51% on the two crystals that do not overlap with MP training structures. In contrast, ChargE3Net and EAC-Net give 8.0–37.5% and 8.3–37.4%, failing with nearly the same values, which differ by at most 0.4 percentage points per crystal. Both models output the PBE-convention density of their training data even when the POTCAR changes, so their error is the density difference between the conventions itself. The DFT density difference obtained by switching only the functional between PBE and HSE06 with the same POTCAR has a median of only 0.04%, so this error comes mostly from the pseudopotential. The failure of two specialist models with different architectures and training data is therefore a limitation that arises from not taking the pseudopotential as input, and SevenNet-Charge uses this input to produce densities consistent with the convention. HSE06 calculations are more than ten times more expensive than PBE [17], so developing machine learning models that predict them requires much higher data efficiency. To compare the data efficiency of SevenNet-Charge on scarce HSE06 labels, we trained the same frozen backbone and readout on HSE06 labels only, either continuing from a readout trained on PBE data or from scratch (Fig. 5a). Continuing from PBE reaches the 1.23% that training from scratch obtains with all 5,644 HSE06 labels with about 2,200 labels, about 2.5 times fewer. With 2,822 labels (1.15%), it is lower than the 1.53% and 1.35% reported for ChargE3Net and ELECTRAFI trained on 5,647 HSE06 labels [13, 17]. SevenNet-Charge, trained jointly on about 114,000 PBE structures and all HSE06 labels, is the lowest, at 0.885%. Knowledge learned from PBE data can therefore transfer to HSE06, and the highest HSE06 accuracy is achieved when the data of both functionals are used together in one model. To test whether the predicted density can also be used for a functional it was not trained on, we computed fixed-density r2SCAN [40] band gaps for 50 MP test structures by combining the predicted grid density with the converged PBE PAW occupancies (Methods). These gaps have a mean absolute error of 0.17 eV against the r 2SCAN SCF gaps, 59% smaller than the error of the PBE SCF gaps (0.42 eV) (Fig. 5b). Using the predicted densities of ChargE3Net and EAC-Net in the same way gives 0.17 eV and 0.20 eV. However, the time including inference relative to r 2SCAN SCF is, in median, 0.78 times for ours, 1.20 times for ChargE3Net, and 1.52 times for EAC-Net, so only our model obtains r 2SCAN gaps faster than SCF (Fig. 5c). For a structure chosen by a predefined rule, the fixed-density r 2SCAN bands also follow the r2SCAN SCF bands (Fig. 5d). Fixing the converged PBE density gives 0.13 eV, so most of the remaining error comes not from the prediction error but from the difference between the PBE and r 2SCAN densities. A density predicted under the PBE condition alone therefore gives gaps much closer to r 2SCAN than PBE does, and among the three models only ours obtains them faster than SCF. 
+
+Vacancy-induced density changes are reproduced without defect training 
+
+The properties of real materials are often governed by defects such as vacancies rather than by the perfect crystal, but computing defects requires supercells of tens to hundreds of atoms, which makes DFT costly. To test whether the density around defects can be predicted without defect data, we applied SevenNet-Charge, which was never trained on defect structures, as is to supercells with a CaO oxygen vacancy (63 and 127 atoms), a GaN Ga vacancy (71 atoms), and a Si vacancy (63 atoms) (Methods). The whole-cell NMAE is 0.33–0.84%, on a par with the MP test-set mean (0.60%). The errors are concentrated within about 3 Å of the vacancy and return to 0.2–0.6% beyond it (Fig. 6a). Accuracy away from the defect is therefore retained even in the presence of a defect. To test whether the model reproduces the density change created by the vacancy itself, we compared with DFT the density difference ∆ρvac between the defect cell and the perfect crystal of the same cell (Fig. 6c). This difference contains both the rearrangement of bonding charge around the vacancy and the effect of the relaxation of neighbouring atoms. In the region outside the atomic cores 1.5–6 Å from the vacancy, the model reproduces this difference with correlation coefficients of 0.993–0.997 and relative errors of 0.11–0.18. The remaining error is concentrated at the 7NiSiTi Ni_pv → Ni 
+
+a ChargE3Net 
+
+Ni Si Ti 
+
+EAC-Net Ours (POTCAR input) 
+
+> Cu 4Rb 4Te 4
+> Cu_pv → Cu
+
+b
+
+Cu Rb Te 
+
+> −10 −1 −0.1 −0.01 00.01 0.1 110
+> Predicted − DFT (e Å −3 )
+> NiO Ni_pv→Ni NiPSc Ni_pv→Ni K2NiO2 Ni_pv→Ni Cl4Cu4O2 Cu_pv→Cu Cu2K4P2 Cu_pv→Cu Cu4Ga4O8 Cu_pv→Cu BeSe Be_sv→Be NiSiTi Ni_pv→Ni (unseen) Ba2Be4N4 Be_sv→Be Be2P4Sn2 Be_sv→Be Cu2Na2Se2 Cu_pv→Cu Cu4Rb4Te4 Cu_pv→Cu (unseen) Cu3Te4V Cu_pv→Cu
+
+10 0
+
+10 1
+
+> NMAE, full grid (%)
+
+c
+
+> ChargE3Net, vs HSE-POTCAR DFT ChargE3Net, vs PBE-POTCAR DFT EAC-Net, vs HSE-POTCAR DFT EAC-Net, vs PBE-POTCAR DFT Ours, vs HSE-POTCAR DFT Ours, vs PBE-POTCAR DFT
+
+Figure 4: A pseudopotential input is needed to produce densities consistent with the POTCAR convention. a ,NiSiTi and b, Cu 4Rb 4Te 4 under the POTCAR convention of the HSE calculations and the HSE06 functional: difference between the predicted and DFT densities on a cross-section through Ni or Cu. The two crystals are all of the 13 crystals in c that have no matching MP training structure. c, Full-grid NMAE of the 13 ECD-HSE06 test crystals that have an ECD-PBE entry with the same geometry and a different POTCAR variant. 8564 1,411 2,822 5,644 ECD-HSE06 training structures 0.75 1.00 1.25 1.50 1.75 2.00 2.25 2.50 ECD-HSE06 test NMAE (%) 
+
+a    
+
+> Transfer from PBE HSE06 labels only Ours (+114k PBE) 0.885% ChargE3Net, reported 1.53% ELECTRAFI, reported 1.35%
+> 02468r²SCAN SCF gap (eV) 02468Band gap (eV)
+> n = 50 MP test structures
+
+b  
+
+> Fixed-ρ r²SCAN from … (MAE, eV) PBE SCF gap (0.42) ChargE3Net density (0.17) EAC-Net density (0.20) Our density (0.17)
+> ChargE3Net EAC-Net Ours 0.5 125(Inference + fixed-ρ r²SCAN) / SCF time
+> 1.20 1.52 0.78
+> n = 50 per model dot = median, bar = 25–75 %
+
+c      
+
+> dgΓdag|a Γ
+> −2 02468E − E VBM  (eV)  CaCl 3Cs, path gap (eV) PBE 5.33, r²SCAN 6.05, ours 6.19
+
+d
+
+> PBE (SCF density) r²SCAN SCF Ours: fixed-ρ r²SCAN
+
+Figure 5: PBE data aid HSE06 training, and predicted densities give gaps for r 2SCAN, a functional not seen in training, faster than SCF. a , ECD-HSE06 test NMAE as a function of the number of HSE06 training structures. Both training continued from PBE and training from scratch use only HSE06 labels, and the star is SevenNet-Charge trained jointly on PBE and HSE06 data. Open symbols are values reported by each paper on its own split. b, Fixed-density r2SCAN gaps from the predicted densities of the three models, and PBE SCF gaps, versus r 2SCAN SCF gaps for 50 MP test structures. c, Per-structure ratio of the (inference + fixed-density r 2SCAN) time to the r 2SCAN SCF time for the same structures. d, High-symmetry-path band structure of CaCl 3Cs, chosen by a predefined rule. centre of the CaO oxygen vacancy (Fig. 6b). Electrons trapped at a neutral oxygen vacancy (F centre) are localized at a site without an atom, an environment absent from the equilibrium crystal data, and the model gives only 47–65% of the DFT density there. In GaN, by contrast, the absolute error at the vacancy centre is smaller than in the bulk. The errors also increase for non-equilibrium structures far from equilibrium (NMAE 1.99%) and for amorphous Si (5.26%) (Supplementary Note 2). The density changes created by vacancies are therefore reproduced without defect training, but extending the model to localized defect electrons and to structures far from equilibrium requires further work that adds training data from these regimes. 
+
+3 Discussion 
+
+In this work, we developed SevenNet-Charge, which trains a readout on the frozen representation of a foundation MLIP trained only on energies and forces, and showed that the electron density can be recovered from that representation. In practical terms, the gain of this approach comes not from accuracy but from speed and conditioning. Non-SCF band gaps and Bader atomic charges obtained from the predicted density were as accurate as or more accurate than those of specialist models, while inference was 10 times faster than ChargE3Net and 15 times faster than EAC-Net. NMAE differences of the order of 0.1 percentage points between models did not show up in the properties. Density models should therefore be evaluated not by their NMAE ranking but by the properties obtained from their densities, the total cost including inference, and the range of calculation conditions they can handle. By these criteria, the advantages of the frozen backbone follow directly from the design. First, inference is fast because the backbone features are computed once per structure and shared by all grid points. Second, because the backbone does not change, conditioning on the functional, the pseudopotential, and other settings is possible through the readout inputs, and density inference for expensive functionals becomes possible with far less data, which makes the approach efficient. Third, when a better foundation MLIP becomes available, only the readout needs to be retrained. Because the same backbone also outputs energies and forces, molecular dynamics and density analysis can be linked in a single 90 2 4 6 8 10 Distance from vacancy (Å) 10 −1 
+
+10 0
+
+10 1
+
+> Shell |error| / cell-mean ρ (%)
+
+MP test mean 0.60% 
+
+a
+
+CaO VO, 63 atoms (0.36%) CaO VO, 127 atoms (0.33%) GaN VGa , 71 atoms (0.34%) Si VSi , 63 atoms (0.84%) 
+
+−4 −2 0 2 4
+
+Å
+
+−4 −2 024
+
+b DFT ρ, CaO VO (63) 
+
+−4 −2 0 2 4
+
+Å
+
+−4 −2 024
+
+Ours ρ, CaO VO (63) 
+
+−4 −2 0 2 4
+
+Å
+
+−4 −2 024
+
+Ours − DFT 
+
+10 −2 
+
+10 −1 
+
+10 0
+
+> ρ (e Å −3 )
+
+−0.04 −0.02 0.00 0.02 0.04 Δ (e Å −3 )
+
+−4 −2 0 2 4−4 −2 024
+
+> DFT Δρ vac  (Å)
+
+c CaO VO, 63 atoms 
+
+−5.0 −2.5 0.0 2.5 5.0 −4 −2 024
+
+CaO VO, 127 atoms 
+
+−4 −2 0 2 4−4 −2 024
+
+GaN VGa , 71 atoms 
+
+−5.0 −2.5 0.0 2.5 5.0 −4 −2 024
+
+Si VSi , 63 atoms 
+
+−4 −2 0 2 4−4 −2 024
+
+> Ours Δρ vac  (Å)
+
+1.5–6 Å, off cores: rel. err 0.18, r = 0.996 
+
+−5.0 −2.5 0.0 2.5 5.0 −4 −2 0241.5–6 Å, off cores: rel. err 0.16, r = 0.997 
+
+−4 −2 0 2 4−4 −2 0241.5–6 Å, off cores: rel. err 0.11, r = 0.997 
+
+−5.0 −2.5 0.0 2.5 5.0 −4 −2 0241.5–6 Å, off cores: rel. err 0.14, r = 0.993 
+
+−4 −2 0 2 4
+
+Å
+
+−4 −2 024
+
+> Ours − DFT (Å)
+
+r < 1 Å: mean -0.037 e Å −3 
+
+−5.0 −2.5 0.0 2.5 5.0 
+
+Å
+
+−4 −2 024r < 1 Å: mean -0.052 e Å −3 
+
+−4 −2 0 2 4
+
+Å
+
+−4 −2 024r < 1 Å: mean +0.006 e Å −3 
+
+−5.0 −2.5 0.0 2.5 5.0 
+
+Å
+
+−4 −2 024r < 1 Å: mean +0.008 e Å −3 
+
+−0.50 −0.25 0.00 0.25 0.50 Δρ (e Å −3 ), same scale per column 
+
+−0.2 −0.1 0.0 0.1 0.2 Δρ (e Å −3 ), same scale per column 
+
+−0.50 −0.25 0.00 0.25 0.50 Δρ (e Å −3 ), same scale per column 
+
+−0.05 0.00 0.05 Δρ (e Å −3 ), same scale per column Figure 6: A model not trained on defects reproduces the density changes created by vacancies. a , Shell-averaged |error| divided by the cell-mean density as a function of distance from the vacancy centre, for supercells with a CaO oxygen vacancy (63 and 127 atoms), a GaN Ga vacancy (71 atoms), and a Si vacancy (63 atoms). Values in parentheses are whole-cell NMAEs, and the dashed line is the MP test mean. b, DFT density, predicted density, and their difference on a cross-section through the vacancy of the 63-atom CaO cell. c, Density change created by the vacancy, ∆ρvac =
+
+ρ(defect cell) − ρ(perfect crystal). From top to bottom: DFT, our model, and their difference. 10 model. The speed-up of the route through the density has limits, however. Non-SCF calculations still diagonalize a fixed Hamiltonian iteratively, so the saving relative to SCF is only about 1.6 times. Large speed-ups come from density properties that need no diagonalization and from large cells, in which the DFT cost rises steeply. These results could lead to several follow-up studies. The most direct next step, for example, is predicting the PAW occupancies. The non-SCF results of this work are an upper bound in which these occupancies are borrowed from DFT. However, the occupancies are per-atom outputs, so they can be learned by adding one more readout on the same frozen backbone, and at the accuracy of published predictors the gap error increases by only about 0.01 eV. DFT-level bands could then be obtained from the structure alone. The second is extending the training distribution beyond equilibrium crystals. Because accuracy was retained for neutral vacancies, the larger errors for amorphous structures and localized defect electrons could be reduced by adding small amounts of density labels for MD snapshots and defect supercells. The third is moving to charged defect supercells by turning the net charge into an output that is distributed over atoms according to cell size. All of these extensions can be tested by changing only the readout, without retraining the backbone. Finally, we hope that this work connects the MLIP research community and the charge density prediction community, and that the two communities will pursue follow-up research together, building on each other’s achievements. 
+
+4 Methods 
+
+SevenNet-Charge predicts the electron density ρ(r) of a periodic crystal by composing (i) a frozen pretrained MLIP that produces per-atom equivariant features in a single forward pass per structure and (ii) a lightweight probe readout that maps the cached atom features and a query coordinate to a scalar density (Fig. 1). 
+
+Frozen pretrained MLIP backbone 
+
+We use the SevenNet-Omni [20] checkpoint ( 7net-omni , modal mpa ). It is a 25.7M-parameter E(3) -equivariant message-passing network pretrained on Materials Project trajectories and additional multi-fidelity energy, force, and stress data. Its architecture follows NequIP-style [41] interaction blocks. A species one-hot embedding passes through five tensor-product convolution blocks in turn, which propagate equivariant features up to angular degree l = 3 .The public checkpoint was pretrained with a 6 Å atom–atom graph cutoff, and its fixed convolution denominator was also fitted at this radius. All models in this paper therefore build the backbone graph with the same 6 Å cutoff. For a system of N atoms, we denote the per-atom features produced by interaction block ℓ ∈ { 0, . . . , 4} by h(ℓ) 
+
+> i
+
+, and we additionally use the one-hot species embedding before message passing as h(−1)  
+
+> i
+
+. All six feature tensors are taken from SevenNet-Omni as they are, without retraining. The 25,748,877 backbone parameters are frozen during density training, and only the 6,740,894 parameters of the readout receive gradients. The grounds for reading the density out of the features without retraining the backbone are three results: the atomic configuration uniquely determines the density [1], this density is determined by the local environment within a finite range [29, 30], and equivariant features of sufficient body order can represent smooth functions of the local environment [31]. This argument is set out in Supplementary Note 3. 
+
+Probe readout 
+
+Existing probe-based networks [9, 10] treat the query coordinate r as a node of an atom–probe graph and perform several layers of message passing between probes and atoms. Our readout also uses edges between probes and atoms, but in a different way. The probe is not a node of the backbone graph, and the backbone features are computed only once per structure, independently of the probes. A probe reads the cached atom features through a single gate-weighted aggregation. The cost per probe is therefore limited to one aggregation, proportional to the number of atom images within the cutoff, and the evaluation of a small MLP. 
+
+Probe–atom edges under periodic boundary conditions. Given the probe positions {rk}, the atom positions {Ri},and a lattice matrix L whose rows are the lattice vectors, the edge set of probe k is defined as all atom images within the probe cutoff rcut .
+
+Ek = (i, n) : ∥rk − Ri − n⊤L∥ < r cut , n ∈ Z3 (1) Here n is an integer cell shift and rcut = 5 Å. The shift range along each axis is set by rounding up the cutoff divided by the cell thickness perpendicular to that axis. In large cells, only n = 0 remains, and in small cells, several images 11 of the same atom each become a separate edge. For an edge e = ( i, n), the displacement is ∆k,e = rk − Ri − n⊤L,the distance is dk,e = ∥∆k,e ∥, and the direction is ˆrk,e = ∆ k,e /d k,e . The same edge construction is used for training, validation, testing, and inference. 
+
+Radial gate and aggregation. The contribution of each edge is modulated by a scalar radial gate gk,e =MLP gate (ϕRBF (dk,e )) · fcut (dk,e ), where ϕRBF is a Bessel basis with nrbf = 64 frequencies and fcut (d) = 
+
+> 12
+
+(1 + cos( πd/r cut )) ⊮[d < r cut ]. In each block ℓ, the probe aggregation of the l = 0 scalar channels is a gate-weighted sum. 
+
+¯h(ℓ, 0)  
+
+> k
+
+= X
+
+> (i, n)∈E k
+
+gk,e h(ℓ, 0)  
+
+> i
+
+(2) For the l > 0 equivariant channels, we apply a directional projection. The c-th channel h(ℓ,l ) 
+
+> i,c
+
+∈ R2l+1 of the degree-l
+
+irreducible representation is contracted with the spherical harmonics Yl(ˆ rk,e ) of the direction from the atom image to the probe, which gives a direction-dependent, rotation-invariant scalar. 
+
+u(ℓ,l ) 
+
+> k,c
+
+= X
+
+> (i, n)∈E k
+
+gk,e h(ℓ,l ) 
+
+> i,c
+
+· Yl(ˆ rk,e ), l > 0 (3) Both gk,e and Yl(ˆ rk,e ) depend only on the edge geometry, so E(3) -equivariance is preserved. The scalar aggregates and the directional projections are concatenated to form the per-block probe invariant vector u(ℓ) 
+
+> k
+
+. The backbone features 
+
+{h(ℓ) 
+
+> i
+
+} are cached across all probe chunks of a structure. The cost of a full-grid prediction is therefore proportional to the product of the number of probes and the number of edges per probe. 
+
+Atom-side refinement. Before the gate–scatter aggregation, the per-atom features h(ℓ) 
+
+> i
+
+of each block are refined on the atom side (Fig. 1c). A nonlinear MLP is applied to the l = 0 scalar channels, with an input formed by concatenating the per-atom conditioning information (functional one-hot, charge embedding, and pseudopotential embedding) and the per-channel squared norms ∥h(ℓ,l ) 
+
+> i,c
+
+∥2 of the l > 0 channels. The l > 0 equivariant channels go through an equivariant linear transformation (channel mixing) and are then multiplied by a scalar gate derived from the refined l = 0 features. Because the per-channel squared norms are rotation-invariant scalars, this refinement preserves equivariance while injecting nonlinear interactions between different l (cross-l) into the l = 0 path. The cost of the per-atom refinement scales with the number of atoms and is independent of the number of probes. The complete specification, including the exact dimensions and initialization, is given in Supplementary Note 4. 
+
+Functional, charge, and pseudopotential conditioning 
+
+The model takes three external conditions as input. The first is the exchange–correlation functional type τ (PBE/HSE06 one-hot), the second is the net charge of the system q ∈ Z, and the third is the VASP pseudopotential (POTCAR) variant 
+
+φi of atom i.
+
+Functional and net charge. The net charge is input as the change in the number of electrons ∆ne = −q (the number of electrons added relative to the neutral state) and embedded into 8 dimensions by a linear projection without SiLU. We use no nonlinear activation to avoid the saturation of SiLU at negative inputs, which would collapse the embeddings of cations ( ∆ne < 0) into a narrow range. This charge embedding is concatenated with the functional one-hot to form the per-probe conditioning vector c.
+
+Pseudopotential. The pseudopotential has a physical meaning for each atom, so it is input per atom. The POTCAR variant identifier φi of each atom (a vocabulary of V = 200 ) is mapped to a 16-dimensional embedding and included in the conditioning vector catom  
+
+> i
+
+of the atom-side refinement. This embedding is gathered onto the probe by the same gate-weighted sum as the l = 0 channels and connected directly to the block invariants. The weights of the pseudopotential embedding are initialized to zero, so it is inactive at the start of training. 
+
+FiLM modulation. In each block ℓ, FiLM (Feature-wise Linear Modulation) [42] parameters (γℓ, β ℓ) are generated from the conditioning vector and used to apply an affine modulation to the aggregated invariant u(ℓ) 
+
+> k
+
+.
+
+˜u(ℓ) 
+
+> k
+
+=  1 + γℓ(c) ⊙ u(ℓ) 
+
+> k
+
++ βℓ(c) (4) Here ⊙ is the element-wise product. The output layer of the FiLM head is initialized to zero, so the modulation is the identity map at the start of training. The FiLM heads of the six blocks do not share weights. In this design, all 12 three conditions are used only inside the readout, and the atom features of the backbone are the same regardless of the conditions. 
+
+Output network, loss function, and training path Output network. The modulated invariants of the six blocks are concatenated to obtain the probe descriptor ˜uk ∈ RD
+
+(D = 1376 ) (Fig. 1d). The density is predicted as the sum of a linear shortcut path on this descriptor and a nonlinear residual MLP trunk. 
+
+ρ(rk) = w⊤ ˜uk + fout 
+
+ ResMLP( σ(Win ˜uk))  (5) The first term is the linear shortcut and the second term is the trunk. The trunk consists of two pre-activation residual blocks with hidden dimension h = 512 , and FiLM through c is also applied inside each block. The output has no non-negativity constraint such as a softplus, so the positive and negative contributions of the six blocks can cancel in the feature space. 
+
+Loss function. The total loss is a weighted sum of an L1 loss on the density and a directional cosine loss on the density gradient. 
+
+L = 1
+
+|P| 
+
+X
+
+> k∈P
+
+wk |ρpred (rk) − ρDFT (rk)| + λ∇
+
+1
+
+|S| 
+
+X
+
+> k∈S
+
+ 1 − cos ∠(∇ρpred (rk), ∇ρDFT (rk))  (6) Here P is the set of all probes in the batch, and ∇ρpred is computed by automatic differentiation with respect to the probe coordinates. The gradient term is evaluated only on the subset S of probes whose ground-truth gradient magnitude is at least 0.01 e/Å 4. The ground-truth gradient magnitude is clipped at 10 e/Å 4 so that outliers near the nuclei do not dominate the loss. This term supervises only the direction and not the magnitude, so it is robust to the sharp density changes near the nuclei, and its weight is fixed at λ∇ = 0 .05 . In multi-fidelity training, to compensate for the contribution of the small HSE06 dataset, the L1 term of HSE06 samples is given wk = wHSE = 3 .0 and that of the other samples wk = 1 .
+
+Probe sampling. During training, we do not evaluate the full grid. At each step, 256 probes per structure are drawn from the DFT grid points (voxels). 90% of the probes are drawn uniformly over the whole cell and 10% uniformly from grid points within 0.5 Å of any atom, and the grid point nearest to each atom is additionally included. This stratification ensures that the region near the nuclei, which occupies a small fraction of the cell volume but forms the density peaks, receives sufficient supervision. Validation and testing always use uniform samples. 
+
+Training path of SevenNet-Charge. SevenNet-Charge is trained in two stages that differ in cutoff and edge scheme. Stage 1 trains the readout from scratch for 50 epochs on a mixture of PBE, HSE06, and charged data under the earlier setting (backbone cutoff 5.0 Å, minimum-image convention for probe edges), with a learning rate of 10 −3 and cosine decay. Stage 2 starts from the stage-1 weights, reinitializes the optimizer and the learning-rate schedule, and trains for 50 more epochs on the same mixed data with a backbone cutoff of 6.0 Å, a probe cutoff of 5.0 Å, and periodic probe edges. In stage 2, the learning rate is 2 × 10 −4 (cosine decay), the EMA decay is 0.99, the batch size is 32, and there are 256 probes per structure. The loss is the L1 loss plus the cosine gradient loss with weight 0.05, and the HSE06 loss weight is 3.0. The remaining readout and conditioning settings are the same as in stage 1. All readout tensors of the stage-1 checkpoint were loaded into the stage-2 model without missing keys or shape mismatches. The final checkpoint was selected by the mixed validation loss. The reported SevenNet-Charge is therefore a model initialized from the cutoff-5.0 readout and fine-tuned at cutoff 6.0. In both stages the backbone is frozen, and only the readout parameters are updated. Stage-2 training was performed on a single NVIDIA RTX PRO 6000 Blackwell GPU. The main hyperparameters are summarized in Supplementary Table 2. 
+
+HSE06 label-efficiency experiment (Fig. 5a). We train the same frozen backbone and readout on HSE06 labels only and compare continuing from a readout trained on PBE data with training from scratch from a randomly initialized readout. The HSE06 training structures are nested subsets of 10%, 25%, 50%, and 100% of the data (564, 1,411, 2,822, and 5,644 structures), and the NMAE is measured on the 1,000 ECD-HSE06 test structures with 256 points per structure. The learning rates, the epochs, the pre-specified decision criterion, and the caveats on the comparison with literature values are given in Supplementary Note 5. 13 Datasets and splits 
+
+SevenNet-Charge is trained and evaluated on three electron density datasets that cover three axes of variation, namely the exchange–correlation functional (PBE versus HSE06), the charge state of the system (neutral versus charged), and the dataset size. 
+
+(a) Materials Project (PBE). We built a database (mp-chgcar-v2) from 117,104 CHGCAR files of the Materials Project [43]. From it, we use 116,593 structures after excluding 510 statistical outliers (structures whose minimum density is below −2 or whose fraction of grid points with negative density exceeds 5%) and one structure for which the correlation between the prediction of a preliminary model and the label is below 0.3. These were split with seed 42 into 114,081 training, 512 validation, and 2,000 test structures (the mp120k-v2 split). This split differs from the public split of ChargE3Net [10], so our numbers cannot be compared directly with literature values. The public ChargE3Net checkpoint was trained on its own split (106,171 training, 512 validation, and 2,000 test structures), and because this split is recorded by dataset index rather than by MP identifier, we cannot verify whether our test structures overlap with its training set. A comparison in which we ran this checkpoint directly on the same structures is given, with this caveat, in Supplementary Table 3. In addition, SevenNet-Omni was pretrained on Materials Project trajectory data, so the energy and force supervision used in pretraining may overlap with this benchmark at the structure level. The POTCAR variant of each atom is taken from the record of each MP calculation. 
+
+(b) ECD-HSE06. We use the hybrid-functional subset of the ECD benchmark [17]. To match the sizes of the split in the ECD paper (5,647 training, 500 validation, and 1,000 test structures), we re-split the structures that passed outlier and npy filtering, stratified by the number of elements (n_elements), with seed 42 (5,644 training, 500 validation, and 1,000 test structures). This test set is therefore not the same as the test set of the ECD paper, and only 120 of its 1,000 structures overlap with it. The literature values come from the original test set of each paper. The ECD HSE06 grids were generated with exchange mixing α = 0 .25 and range-separation parameter ω = 0 .2. The HSE06 calculations use POTCAR variants that differ from those of the PBE data (mostly variants without semicore electrons). We therefore use a map in which the per-atom POTCAR identifiers are reassigned to match the calculation records. 
+
+(c) Charged dataset. We use the charged-system density dataset released by Tawfik et al. [44]. It contains densities computed with VASP PBE under a uniform compensating background for Materials Project unit cells of at most 10 atoms assigned net charges q ∈ {− 3, . . . , +3 }. To place all charge states of the same parent structure in the same split, we grouped the data by parent MP structure (3,340 training, 418 validation, and 418 test parent structures) and, stratifying by the number of elements, split them into 9,563 training, 1,193 validation, and 1,203 test structures. The 1,203 test structures consist of 413 neutral and 790 charged states. The charged states number 125, 128, 125, 141, 136, and 135 at q = −3, −2, −1, +1 , +2 , +3 , respectively. The calculation settings, the charge-state distribution, and the filters are given in Supplementary Note 1. There is a large asymmetry in dataset size. The HSE06 and charged training sets are each more than an order of magnitude smaller than the PBE training set, which reflects the reality that high-fidelity or non-standard calculations are much more expensive. 
+
+(d) Neutral defect supercells (Fig. 6). The test structures are neutral supercells with a CaO oxygen vacancy (63 and 127 atoms), a GaN Ga vacancy (71 atoms), and a Si vacancy (63 atoms). The geometries were relaxed with SevenNet-Omni (FIRE, fmax 0.02 eV/Å, fixed cell), and the DFT calculations used O1 PBE (ISPIN = 2, ISMEAR = 0, SIGMA = 0.05 eV). SevenNet-Charge was not trained on defect structures, and its theory input is PBE. The error profile in panel a is the mean |error| in 0.5 Å shells from the vacancy centre, divided by the cell-mean density. The density at the vacancy centre is nearly zero, so dividing by the local density would inflate the values, and we therefore divide by the cell mean. The density change in panel c is ∆ρvac = ρ(defect cell) − ρ(perfect crystal of the same cell), and both the defect cell and the perfect crystal are computed with each method (DFT and our model). Because the ∆ρ of the whole cell is dominated by the missing atom itself, the colour scale saturates at the 99th percentile outside 1.5 Å from the vacancy, and each column uses the same colour range. The relative error Σ|∆ρours − ∆ρDFT | / Σ|∆ρDFT | and the correlation coefficient are computed in the region 1.5–6 Å from the vacancy that is more than 0.8 Å from every atom of both cells. The ∆ρ in this region contains both the rearrangement of bonding charge and the effect of the relaxation of neighbouring atoms. 
+
+Properties computed from predicted densities Target set. We start from the 2,000 MP test structures. First, removing structures containing elements for which the PAW data used to generate the MP labels differ from the current PBE.64 set (Li, Mg, Na, Ce, Eu, Gd, Ge, W) leaves 1,240. Further removing structures containing Be and Y, whose POTCARs are not installed in our environment, and magnetic 3d metals (V, Cr, Mn, Fe, Co, Ni) leaves 792. Of these, the 476 structures with at most 20 atoms were 14 computed in ascending order of atom count, and we report 475 (256 gapped and 219 metallic) after removing one structure whose SCF did not converge (mp-1097318). We excluded magnetic structures because the models predict only the total density and a non-SCF calculation cannot find the magnetic state on its own. Borrowing the DFT magnetization would amount to borrowing half of the answer. 
+
+Calculation settings. All calculations were performed with VASP 6.5.1. The input is a common setting based on the pymatgen MPStaticSet (PBE.64 POTCAR), namely ENCUT 520 eV, PREC Accurate, EDIFF 10 −5, and tetrahedron integration with ISMEAR = −5 (ISMEAR = 0 if the tetrahedron method fails), with ISPIN = 1 added. The reference is the SCF gap with the same settings starting from superposed atomic densities (ICHARG = 2). The FFT grid size and the PAW occupancies are taken from the converged CHGCAR of this SCF. Each density model (SevenNet-Charge with the PBE condition input, ChargE3Net, and EAC-Net) predicts the density at every point of this FFT grid. Negative predicted values are clipped to zero, the values are normalized so that the cell integral equals the number of electrons (NELECT) exactly, and the result is written in the VASP CHGCAR format. The non-SCF calculation uses ICHARG = 11 on a CHGCAR in which the converged PAW occupancy block ρij from the SCF is attached to the predicted grid density. The gap error is the non-SCF gap minus the SCF gap. For metals (SCF gap 0), we count the structures that develop a spurious gap larger than 0.05 eV. To check the procedure, we ran the same non-SCF calculation on the converged CHGCAR itself and confirmed that the SCF gap is reproduced (maximum difference 0.006 eV over the 475 structures). 
+
+Bader charges (Fig. 2c). Atomic charges are obtained by Bader partitioning [36] of the predicted and DFT densities separately (on the valence density, without AECCAR). The comparison uses the 471 structures (4,268 atoms) for which Bader partitioning succeeded for all models. 
+
+High-symmetry-path band structures (Fig. 3). For each of the 475 structures of the uniform-grid non-SCF calculations, we computed the eigenvalue MAE between our density and the DFT-converged density (within ±4 eV of the Fermi level; band MAE) and, before the band calculations, selected among the 192 structures with an SCF gap of at least 0.1 eV those closest to the 10th, 25th, 50th, 75th, 90th, and 95th percentiles of the band MAE. The path follows the Latimer–Munro convention [38], which uses the input cell as given, and the history of changes to the selection rule and the details of the path calculations are given in Supplementary Note 5. 
+
+Fixed-density r 2SCAN calculations (Fig. 5b–d). VASP 6.5.1 does not allow ICHARG = 11 for meta-GGA, so we use a fixed-density calculation in which ICHARG = 1 and AMIX = 0 tie the density to the input and the kinetic-energy density τ is rebuilt from the orbitals at every step. The input is the PBE SCF setting above with only METAGGA = R2SCAN and LASPH = True added, and the reference is the r 2SCAN SCF gap obtained with the same settings starting from ICHARG = 2 . With AMIX = 0 , the PAW occupancies ρij are fixed at their input values, so the converged PBE ρij 
+
+is attached to the predicted grid densities of the three models in the same way as in the PBE non-SCF calculations, and for comparison we also run a calculation with the converged PBE density fixed. The time ratio is the sum of the inference time and the fixed-density r 2SCAN time divided by the r 2SCAN SCF time. The selection rule for the 50 test structures and the source of the inference times are given in Supplementary Note 5. 
+
+Evaluation 
+
+Following ChargE3Net [10] and ELECTRAFI [13], we report the normalized mean absolute error (NMAE). The NMAE of structure s is defined as follows. 
+
+NMAE( s) = 
+
+P
+
+> k
+
+|ρpred (rk; s) − ρDFT (rk; s)|
+
+P
+
+> k
+
+|ρDFT (rk; s)| (7) Here the sums run over the grid points rk used for evaluation. 
+
+Full-grid protocol. The values for this work in Table 1 are obtained by computing the per-structure NMAE over all points of the full DFT grid (stride 1) of each test structure and averaging over the test structures (macro average). The uncertainty of the mean and that of the per-structure paired difference between two models are reported as 95% confidence intervals from a bootstrap that resamples structures with replacement. 
+
+256-point sample protocol. The validation during training, the 1% label control in Fig. 2a, and the breakdown by charge state in Supplementary Fig. 8e use a lighter sampling protocol. We draw 256 of the DFT grid points of each test structure uniformly at random (coordinates that lie exactly on grid points), compute the per-structure NMAE, and take the macro average. Because the sampling seed is the same, models evaluated on the same test set are compared at the same grid points. On the same test sets, the 256-point sample values of SevenNet-Charge are 0.615%, 0.895%, and 1.606% on the MP, ECD-HSE06, and charged test sets, respectively, agreeing with the full-grid values to within 15 0.01–0.02 percentage points. The curves in Fig. 5a are 256-point sample values, and the star is the full-grid value, as in Table 1. 
+
+Inference time. The inference time was measured on the same GPU (one NVIDIA RTX PRO 6000 Blackwell Max-Q), running each model in its own environment. The per-structure time includes grid coordinate generation, graph construction, the backbone (or the atomic part of ChargE3Net), probe evaluation, and copying the result to the host, and it excludes database reading, model loading, and CUDA warm-up. The speed ratio is the ratio of two times measured on the same structure, and the 100 test structures were drawn stratified by atom-count quintile and grid size. The full comparison by atom count and grid size is given in Supplementary Fig. 9. 
+
+5 Related Work 
+
+Probe-based electron density prediction 
+
+Methods that regress the density directly from atomic descriptors around a grid point [6] and methods that learn the coefficients of atom-centred bases [7, 8] showed that the density can be obtained without going through the Kohn–Sham equations, and a study followed that learned the map from superposed atomic densities to the SCF density with grid-projected atomic fingerprints and a convolutional neural network [45]. The first generation of neural density models adopted the probe-point paradigm, which treats the query coordinate r at which ρ(r) is evaluated as an explicit graph node. DeepDFT [9] introduced this design, attaching probe nodes to the atom graph with one-directional edges so that probes receive messages but do not send them, which preserves the permutation invariance of the atomic backbone. ChargE3Net [10] extended the probe formulation with higher-order E(3) -equivariant message passing using SO(3) irreducible representations and remains one of the most accurate probe-based models on the Materials Project benchmark. ChargE3Net also performed non-SCF calculations on non-magnetic Materials Project test structures with the predicted density, in which the PAW occupancies are reported to have been taken from DFT rather than predicted. EAC-Net [11] continues the probe paradigm with higher-order equivariant features. In a separate direction, CDeepDFT [44] added total-charge conditioning to DeepDFT to predict the density of charged systems, but it was trained only on small unit cells of at most 10 atoms. These studies demonstrated that grid-free, coordinate-conditioned prediction of ρ(r) is feasible, but the per-probe graph evaluation cost was a decisive limitation: ChargE3Net was reported to take about 79 seconds to predict the density of a single Materials Project test structure [13]. Our readout also evaluates the density per probe, but because the probe does not take part in the backbone graph and reads the cached atom features in a single gate aggregation, it is about 10 times faster than ChargE3Net on the same GPU. 
+
+Basis-function specialist models 
+
+The second line of work bypasses per-coordinate evaluation by predicting the coefficients of an analytic expansion of ρ(r). SCDP [12] represents the density as a sum of spherical fields centred on atoms (and optionally on bond midpoints) with a learnable basis set and predicts the basis coefficients with an eSCN [46] equivariant backbone trained from scratch. ELECTRAFI [13] parametrizes ρ(r) as a sum of anisotropic Gaussians whose weights, centres, and covariances are output by a custom EScAIP [47] attention GNN, and then recovers the periodic density analytically through a Poisson-sum Fourier transform. EdenGNN [14] introduced ∆-learning, which predicts only the difference density relative to the superposition of free-atom densities, together with fully learnable element-dependent radial basis functions. Models with other density representations have also been proposed, such as ELECTRA [48], which uses floating orbitals located away from the atoms, GPWNO [49], a neural operator that combines plane-wave and Gaussian bases, and Graph2Mat [50], which predicts a sparse density matrix instead of the density. Basis-function specialist models currently hold the accuracy and speed records: ELECTRAFI reports an NMAE of 0.58% on the Materials Project at about 0.24 seconds per structure and an NMAE of 1.35% on the hybrid-functional ECD-HSE06 benchmark [13, 17]. However, three structural rigidities accompany this advantage: (i) separate models are trained for each fidelity (the PBE and HSE06 models are not unified, whereas training several fidelities in one model is already practised for MLIPs [51]); (ii) the basis form is fixed in the architecture, which complicates extension to additional conditions such as the net charge or the pseudopotential variant; and (iii) the custom GNN backbone is trained from scratch for ρ(r) alone and shares neither weights nor data with the far larger MLIP training resources. For charged systems, ChargeFlow [52] has been proposed, which constructs charge-specific superposed atomic densities in advance and refines them with grid U-Net flow matching, but it is PBE-only and does not take functional or pseudopotential conditions. Rather than competing for the accuracy record, this work takes the route of receiving the functional, the pseudopotential, and the net charge, all as readout inputs, on the same frozen backbone. 16 Foundation MLIPs as an unexplored backbone 
+
+In parallel, a far larger investment has been made in producing foundation-scale machine-learned interatomic potentials trained on millions of DFT structures [18, 19]: SevenNet [20], NequIP [41], MACE [21], Allegro [53], M3GNet [22], CHGNet [23], MatterSim [24], Orb-v3 [25], UMA [26], and others. These networks output per-atom energies, forces, and stresses with high accuracy and have become the de facto computational basis of large-scale materials simulation pipelines. Because the atomic configuration {Ri, Z i} uniquely determines the ground-state density ρ(r) through the external potential and the Hohenberg–Kohn bijection [1], and the nearsightedness principle [29, 30] makes ρ(r) a mainly local quantity, the per-atom features of a well-trained MLIP contain, in principle, enough information to reconstruct the local density. Studies that reuse MLIP representations as descriptors for downstream property prediction [27, 28] have appeared, but existing density models train a density-only backbone from scratch (DeepDFT, ChargE3Net, SCDP, ELECTRAFI, EdenGNN), and, to the best of our knowledge, no study has decoded the density from a frozen foundation MLIP backbone. Conversely, the foundation MLIP papers [20, 25] mainly address energy and force outputs and do not present a transfer-learning path to electronic observables. SevenNet-Charge adds a lightweight probe readout on top of the frozen SevenNet-Omni [32] backbone and treats the MLIP as a pretrained foundation model for ρ(r).
+
+PAW occupancy prediction and non-SCF properties 
+
+To use a predicted density in a PAW code, the per-atom one-centre occupancies are needed together with the grid density, and studies that predict them directly have recently appeared. EdenGNN [14] predicts the PAW occupancies jointly, with a pseudo-density network and a separate augmentation network, and reports a pseudo-density NMAE of 0.67% and an occupancy mean absolute error of 0.0085 on data in which 51k non-magnetic Materials Project structures were recomputed with its own VASP settings. Because it constructs the Kohn–Sham Hamiltonian from these predictions to obtain band structures and total energies non-self-consistently, EdenGNN is the closest prior work, implementing the “density + occupancy → non-SCF property” route with a specialist model trained from scratch. AugNet [35] predicts occupancy coefficients matched to the PAW channel configuration of each element with a MACE-based equivariant network and reports a mean absolute error of 0.0041 on the Materials Project. AugNet bundles the predicted grid density, occupancies, and magnetic moments for SCF initialization and reports that replacing only the grid density, with the occupancies and spins left at their defaults, gives almost no gain for non-magnetic structures. Using a predicted density as the SCF initial value has also been pursued in density learning for catalytic crystals [54] and in a study that compared predicted densities, Hamiltonians, and density matrices as SCF initial values for periodic systems [55]. In addition, a study that solved non-SCF with an EAC-Net density trained on small supercells to obtain defect formation energies of a 360-atom supercell [56] extended the non-SCF application of density models to defects. EdenGNN and AugNet provide ways to predict the occupancies, but they did not decompose the property error into the contributions of the grid density and the occupancies. This work does not build a new occupancy predictor. Instead, with an upper bound that borrows the DFT occupancies and a noise experiment that inserts errors at the level of published predictors, it quantifies what the accuracy of these two predictors means for the non-SCF gap. The occupancy errors of the two predictors were reported under different coefficient bases and VASP settings, so our correspondence is approximate. 
+
+References 
+
+[1] P. Hohenberg and W. Kohn. Inhomogeneous Electron Gas. Physical Review , 136(3B):B864–B871, November 1964. doi:10.1103/PhysRev.136.B864. [2] Aliaksandr V. Krukau, Oleg A. Vydrov, Artur F. Izmaylov, and Gustavo E. Scuseria. Influence of the exchange screening parameter on the performance of screened hybrid functionals. The Journal of Chemical Physics , 125 (22):224106, December 2006. ISSN 0021-9606. doi:10.1063/1.2404663. [3] Mark S. Hybertsen and Steven G. Louie. Electron correlation in semiconductors and insulators: Band gaps and quasiparticle energies. Physical Review B , 34(8):5390–5413, 1986. doi:10.1103/PhysRevB.34.5390. [4] W. Kohn and L. J. Sham. Self-Consistent Equations Including Exchange and Correlation Effects. Physical Review ,140(4A):A1133–A1138, November 1965. doi:10.1103/PhysRev.140.A1133. [5] Felix Brockherde, Leslie Vogt, Li Li, Mark E. Tuckerman, Kieron Burke, and Klaus-Robert Müller. Bypassing the Kohn-Sham equations with machine learning. Nature Communications , 8(1):872, October 2017. ISSN 2041-1723. doi:10.1038/s41467-017-00839-3. [6] Anand Chandrasekaran, Deepak Kamal, Rohit Batra, Chiho Kim, Lihua Chen, and Rampi Ramprasad. Solving the electronic structure problem with machine learning. npj Computational Materials , 5(1):22, February 2019. ISSN 2057-3960. doi:10.1038/s41524-019-0162-7. 17 [7] Andrea Grisafi, Alberto Fabrizio, Benjamin Meyer, David M. Wilkins, Clemence Corminboeuf, and Michele Ceriotti. Transferable Machine-Learning Model of the Electron Density. ACS Central Science , 5(1):57–64, January 2019. ISSN 2374-7943. doi:10.1021/acscentsci.8b00551. [8] Alberto Fabrizio, Andrea Grisafi, Benjamin Meyer, Michele Ceriotti, and Clemence Corminboeuf. Electron density learning of non-covalent systems. Chemical Science , 10(41):9424–9432, November 2019. ISSN 2041-6520. doi:10.1039/c9sc02696g. [9] Peter Bjørn Jørgensen and Arghya Bhowmik. Equivariant graph neural networks for fast electron density estimation of molecules, liquids, and solids. npj Computational Materials , 8(1):183, August 2022. ISSN 2057-3960. doi:10.1038/s41524-022-00863-y. [10] Teddy Koker, Keegan Quigley, Eric Taw, Kevin Tibbetts, and Lin Li. Higher-order equivariant neural networks for charge density prediction in materials. npj Computational Materials , 10(1):161, July 2024. ISSN 2057-3960. doi:10.1038/s41524-024-01343-1. [11] Xuejian Qin, Taoyuze Lv, and Zhicheng Zhong. EAC-Net: Predicting real-space charge density via equivariant atomic contributions, September 2025. [12] Xiang Fu, Andrew Rosen, Kyle Bystrom, Rui Wang, Albert Musaelian, Boris Kozinsky, Tess Smidt, and Tommi Jaakkola. A Recipe for Charge Density Prediction, May 2024. [13] Jonas Elsborg, Felix Ærtebjerg, Luca Thiede, Alán Aspuru-Guzik, Tejs Vegge, and Arghya Bhowmik. Global Plane Waves From Local Gaussians: Periodic Charge Densities in a Blink, January 2026. [14] Xiwen Li, Zaizhou Xin, Hongyu Yu, Yang Zhong, Xingao Gong, and Hongjun Xiang. Efficient E(3)-equivariant framework for universal charge density prediction. https://arxiv.org/abs/2510.00788v2, October 2025. [15] John P. Perdew, Kieron Burke, and Matthias Ernzerhof. Generalized Gradient Approximation Made Simple. 
+
+Physical Review Letters , 77(18):3865–3868, October 1996. doi:10.1103/PhysRevLett.77.3865. [16] Jimmy-Xuan Shen, Jason M. Munro, Matthew K. Horton, Patrick Huck, Shyam Dwaraknath, and Kristin A. Persson. A representation-independent electronic charge density database for crystalline materials. Scientific Data , 9(1):661, October 2022. ISSN 2052-4463. doi:10.1038/s41597-022-01746-z. [17] Pin Chen, Zexin Xu, Qing Mo, Hongjin Zhong, Fengyang Xu, and Yutong Lu. ECD: A Machine Learning Benchmark for Predicting Enhanced-Precision Electronic Charge Density in Crystalline Inorganic Materials. In 
+
+The Thirteenth International Conference on Learning Representations , October 2024. [18] Luis Barroso-Luque, Muhammed Shuaibi, Xiang Fu, Brandon M. Wood, Misko Dzamba, Meng Gao, Ammar Rizvi, C. Lawrence Zitnick, and Zachary W. Ulissi. Open Materials 2024 (OMat24) Inorganic Materials Dataset and Models, October 2024. [19] Amil Merchant, Simon Batzner, Samuel S. Schoenholz, Muratahan Aykol, Gowoon Cheon, and Ekin Dogus Cubuk. Scaling deep learning for materials discovery. Nature , 624(7990):80–85, December 2023. ISSN 1476-4687. doi:10.1038/s41586-023-06735-9. [20] Yutack Park, Jaesun Kim, Seungwoo Hwang, and Seungwu Han. Scalable Parallel Algorithm for Graph Neural Net-work Interatomic Potentials in Molecular Dynamics Simulations. Journal of Chemical Theory and Computation ,20(11):4857–4868, June 2024. ISSN 1549-9618. doi:10.1021/acs.jctc.4c00190. [21] Ilyes Batatia, David P. Kovacs, Gregor Simm, Christoph Ortner, and Gabor Csanyi. MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields. Advances in Neural Information Processing Systems , 35:11423–11436, December 2022. [22] Chi Chen and Shyue Ping Ong. A universal graph deep learning interatomic potential for the periodic table. Nature Computational Science , 2(11):718–728, November 2022. ISSN 2662-8457. doi:10.1038/s43588-022-00349-3. [23] Bowen Deng, Peichen Zhong, KyuJung Jun, Janosh Riebesell, Kevin Han, Christopher J Bartel, and Gerbrand Ceder. CHGNet as a pretrained universal neural network potential for charge-informed atomistic modelling. 
+
+Nature Machine Intelligence , 5(9):1031–1041, 2023. [24] Han Yang, Chenxi Hu, Yichi Zhou, Xixian Liu, Yu Shi, Jielan Li, Guanzhi Li, Zekun Chen, Shuizhou Chen, Claudio Zeni, Matthew Horton, Robert Pinsler, Andrew Fowler, Daniel Zügner, Tianyidan Xie, Jake Smith, Lixin Sun, Qian Wang, Lingyu Kong, Chang Liu, Hongxia Hao, and Ziheng Lu. MatterSim: A Deep Learning Atomistic Model Across Elements, Temperatures and Pressures. arXiv preprint arXiv:2405.04967 , May 2024. [25] Benjamin Rhodes, Sander Vandenhaute, Vaidotas Šimkus, James Gin, Jonathan Godwin, Tim Duignan, and Mark Neumann. Orb-v3: Atomistic simulation at scale, April 2025. 18 [26] Brandon M. Wood, Misko Dzamba, Xiang Fu, Meng Gao, Muhammed Shuaibi, Luis Barroso-Luque, Kareem Abdelmaqsoud, Vahe Gharakhanyan, John R. Kitchin, Daniel S. Levine, Kyle Michel, Anuroop Sriram, Taco Cohen, Abhishek Das, Ammar Rizvi, Sushree Jagriti Sahoo, Zachary W. Ulissi, and C. Lawrence Zitnick. UMA: A Family of Universal Models for Atoms, June 2025. [27] Tomoya Shiota, Kenji Ishihara, and Wataru Mizukami. Universal neural network potentials as descriptors: Towards scalable chemical property prediction using quantum and classical computers. Digital Discovery , 3(9):1714–1728, 2024. doi:10.1039/D4DD00098F. [28] So Yeon Kim, Yang Jeong Park, and Ju Li. Leveraging neural network interatomic potentials for a foundation model of chemistry. npj Computational Materials , 12(1):344, June 2026. ISSN 2057-3960. doi:10.1038/s41524-026-02167-x. [29] W. Kohn. Density Functional and Density Matrix Method Scaling Linearly with the Number of Atoms. Physical Review Letters , 76(17):3168–3171, April 1996. doi:10.1103/PhysRevLett.76.3168. [30] E. Prodan and W. Kohn. Nearsightedness of electronic matter. Proceedings of the National Academy of Sciences ,102(33):11635–11638, August 2005. doi:10.1073/pnas.0505436102. [31] Ralf Drautz. Atomic cluster expansion for accurate and transferable interatomic potentials. Physical Review B , 99 (1):014104, January 2019. doi:10.1103/PhysRevB.99.014104. [32] Jaesun Kim, Jinmu You, Yutack Park, Yunsung Lim, Yujin Kang, Jisu Kim, Haekwan Jeon, Suyeon Ju, Deokgi Hong, Seung Yul Lee, Saerom Choi, Yongdeok Kim, Jae W. Lee, and Seungwu Han. Optimizing Cross-Domain Transfer for Universal Machine Learning Interatomic Potentials, November 2025. [33] P. E. Blöchl. Projector augmented-wave method. Physical Review B , 50(24):17953–17979, December 1994. doi:10.1103/PhysRevB.50.17953. [34] G. Kresse and D. Joubert. From ultrasoft pseudopotentials to the projector augmented-wave method. Physical Review B , 59(3):1758–1775, January 1999. doi:10.1103/PhysRevB.59.1758. [35] Felix Ærtebjerg, Jonas Elsborg, and Arghya Bhowmik. Complete Neural Electronic Initialization Accelerates Materials DFT. https://arxiv.org/abs/2609.21759v3, September 2026. [36] Graeme Henkelman, Andri Arnaldsson, and Hannes Jónsson. A fast and robust algorithm for Bader decom-position of charge density. Computational Materials Science , 36(3):354–360, June 2006. ISSN 0927-0256. doi:10.1016/j.commatsci.2005.04.010. [37] G. Kresse and J. Furthmüller. Efficient iterative schemes for ab initio total-energy calculations using a plane-wave basis set. Physical Review B , 54(16):11169–11186, October 1996. doi:10.1103/PhysRevB.54.11169. [38] Jason M. Munro, Katherine Latimer, Matthew K. Horton, Shyam Dwaraknath, and Kristin A. Persson. An improved symmetry-based approach to reciprocal space path selection in band structure calculations. npj Computational Materials , 6(1):112, July 2020. ISSN 2057-3960. doi:10.1038/s41524-020-00383-7. [39] Jochen Heyd, Gustavo E. Scuseria, and Matthias Ernzerhof. Hybrid functionals based on a screened Coulomb potential. The Journal of Chemical Physics , 118(18):8207–8215, May 2003. ISSN 0021-9606. doi:10.1063/1.1564060. [40] James W. Furness, Aaron D. Kaplan, Jinliang Ning, John P. Perdew, and Jianwei Sun. Accurate and Numerically Efficient r2SCAN Meta-Generalized Gradient Approximation. The Journal of Physical Chemistry Letters , 11(19): 8208–8215, October 2020. doi:10.1021/acs.jpclett.0c02405. [41] Simon Batzner, Albert Musaelian, Lixin Sun, Mario Geiger, Jonathan P. Mailoa, Mordechai Kornbluth, Nicola Molinari, Tess E. Smidt, and Boris Kozinsky. E(3)-equivariant graph neural networks for data-efficient and accurate interatomic potentials. Nature Communications , 13(1):2453, May 2022. ISSN 2041-1723. doi:10.1038/s41467-022-29939-5. [42] Ethan Perez, Florian Strub, Harm de Vries, Vincent Dumoulin, and Aaron Courville. FiLM: Visual Reasoning with a General Conditioning Layer, December 2017. [43] Anubhav Jain, Shyue Ping Ong, Geoffroy Hautier, Wei Chen, William Davidson Richards, Stephen Dacek, Shreyas Cholia, Dan Gunter, David Skinner, Gerbrand Ceder, and Kristin A. Persson. Commentary: The Materials Project: A materials genome approach to accelerating materials innovation. APL Materials , 1(1):011002, July 2013. ISSN 2166-532X. doi:10.1063/1.4812323. [44] Sherif Abdulkader Tawfik, Sunil Gupta, and Svetha Venkatesh. Predicting the Electron Density of Charged Systems Using Machine Learning. The Journal of Physical Chemistry A , 129(8):2117–2122, February 2025. ISSN 1089-5639. doi:10.1021/acs.jpca.4c08583. 19 [45] Ryong-Gyu Lee and Yong-Hoon Kim. Convolutional network learning of self-consistent electron density via grid-projected atomic fingerprints. npj Computational Materials , 10(1):1–8, October 2024. ISSN 2057-3960. doi:10.1038/s41524-024-01433-0. [46] Saro Passaro and C. Lawrence Zitnick. Reducing SO(3) Convolutions to SO(2) for Efficient Equivariant GNNs. In 
+
+Proceedings of the 40th International Conference on Machine Learning , pages 27420–27438. PMLR, July 2023. [47] Eric Qu and Aditi S. Krishnapriyan. The Importance of Being Scalable: Improving the Speed and Accuracy of Neural Network Interatomic Potentials Across Chemical Domains, October 2024. [48] Jonas Elsborg, Luca Thiede, Alan Aspuru-Guzik, Tejs Vegge, and Arghya Bhowmik. ELECTRA: A Cartesian Network for 3D Charge Density Prediction with Floating Orbitals. In The Thirty-Ninth Annual Conference on Neural Information Processing Systems , October 2025. [49] Seongsu Kim and Sungsoo Ahn. Gaussian Plane-Wave Neural Operator for Electron Density Estimation, June 2024. [50] Pol Febrer, Peter Bjørn Jørgensen, Miguel Pruneda, Alberto García, Pablo Ordejón, and Arghya Bhowmik. Graph2Mat: Universal graph to matrix conversion for electron density prediction. Machine Learning: Science and Technology , 6(2):025013, April 2025. ISSN 2632-2153. doi:10.1088/2632-2153/adc871. [51] Jaesun Kim, Jisu Kim, Jaehoon Kim, Jiho Lee, Yutack Park, Youngho Kang, and Seungwu Han. Data-Efficient Multifidelity Training for High-Fidelity Machine Learning Interatomic Potentials. Journal of the American Chemical Society , 147(1):1042–1054, January 2025. ISSN 0002-7863. doi:10.1021/jacs.4c14455. [52] Tri Minh Nguyen, Sherif Abdulkader Tawfik, Truyen Tran, and Svetha Venkatesh. ChargeFlow: Flow-Matching Refinement of Charge-Conditioned Electron Densities. Journal of Chemical Theory and Computation , 22(16): 8481–8492, August 2026. ISSN 1549-9618. doi:10.1021/acs.jctc.6c00585. [53] Albert Musaelian, Simon Batzner, Anders Johansson, Lixin Sun, Cameron J. Owen, Mordechai Kornbluth, and Boris Kozinsky. Learning local equivariant representations for large-scale atomistic dynamics. Nature Communications , 14(1):579, February 2023. ISSN 2041-1723. doi:10.1038/s41467-023-36329-y. [54] Phillip Pope and David Jacobs. Towards Combinatorial Generalization for Catalysts: A Kohn-Sham Charge-Density Approach, October 2023. [55] Pin Chen, Jiang Li, and Yutong Lu. Evaluating Predicted Densities, Hamiltonians, and Density Matrices as Periodic SCF Initializers, September 2026. [56] Junjie Zhou, Menglin Huang, and Shiyou Chen. Predicting large-supercell defect formation energies from machine-learning charge density models trained on small supercells, August 2026. [57] Mario Geiger and Tess Smidt. E3nn: Euclidean Neural Networks, July 2022. 20 Supplementary information 
+
+Contents of the Supplementary Information Supplementary Notes 
+
+Supplementary Note 1. Net-charge conditioning Supplementary Note 2. Structures far from equilibrium Supplemen-tary Note 3. Theoretical basis of the design Supplementary Note 4. Implementation details and hyperparameters Supplementary Note 5. Evaluation details Supplementary Note 6. SCF initial-density benchmark 
+
+Supplementary Figures 
+
+Supplementary Fig. 1. Element coverage and per-element error Supplementary Fig. 2. Structure with the lowest error in the MP test set Supplementary Fig. 3. Structure with the highest error in the MP test set Supplementary Fig. 4. Density and eigenvalue parity Supplementary Fig. 5. Orbital-block probe Supplementary Fig. 6. Details of the non-SCF band gap error Supplementary Fig. 7. High-symmetry-path band structures of metallic test structures Supplementary Fig. 8. Radial density by charge state and NMAE by q Supplementary Fig. 9. Inference speed comparison Supplementary Fig. 10. Charge-induced density redistribution 
+
+Supplementary Tables 
+
+Supplementary Table 1. SCF initial-density benchmark Supplementary Table 2. Training hyperparameters Supplemen-tary Table 3. Same-structure comparison with the public ChargE3Net checkpoint Supplementary Table 4. Per-block irreducible representations and invariant dimensions Supplementary Table 3: Same-structure comparison with the public ChargE3Net checkpoint. Supplementary Table 3 summarizes the accuracy and time of the two models run on the same GPU on the same 100 MP test structures as in Supplementary Fig. 9 (stratified by atom-count quintile × grid size, 2–108 atoms). The grid is stride 2 of the MP grid (every other point along each axis, 1/8 of the grid points), and the NMAE is the macro average of the per-structure NMAE.             
+
+> Model Training split macro NMAE (stride 2) Median / p90 prediction time per structure (s) Median / maximum peak GPU memory (GB) SevenNet-Charge mp120k-v2 (114,081 training) + ECD-HSE06 + charged 0.566%† 1.03 / 2.28 26.7 / 49.6 ChargE3Net (public MP checkpoint) [10] Own MP split (106,171 training) 0.500% 10.70 / 23.64 21.9 / 34.4
+
+† The NMAE of SevenNet-Charge is the full-grid (stride 1) value on the same structures. 
+
+On these 100 structures, the NMAE of ChargE3Net is 0.07 percentage points lower than that of SevenNet-Charge. However, this comparison is not controlled. The public checkpoint was trained on the MP split of the ChargE3Net paper (106,171 training, 512 validation, and 2,000 test structures), and the split file contains dataset indices rather than MP identifiers, so we could not verify whether our 100 test structures were included in its training set. The two splits were drawn independently at random from the same Materials Project, so a substantial overlap may exist, and any overlap favours ChargE3Net. The accuracy claims of the main text are therefore based not on this table but on the full-grid values of Table 1 and the literature range. 
+
+Supplementary Note 1. Net-charge conditioning Charged dataset. The charged data are the dataset released by Tawfik et al. on Zenodo (record 15726541) [44]. According to the original paper, the densities were obtained from VASP 5.4.4 PBE calculations (plane-wave cutoff 520 eV, energy convergence criterion 10 −6 eV). The 11,979 downloaded densities come from 4,180 parent structures (1–10 atoms, median 4), of which 3,813 have three states, 173 have two states, and 194 have one state. By charge state, there are 4,139 densities at q = 0 and 1,291, 1,342, 1,303, 1,324, 1,259, and 1,321 at q = −3, −2, −1, +1 , +2 , +3 ,respectively. The original paper states that the lattices and atomic positions of the charged cells were relaxed, but in the released data all 7,775 charged states that have a neutral counterpart share the cell and atomic positions of the neutral state of the same parent structure (within 10 −3). The density difference between charged and neutral states can therefore be regarded as an electronic effect at the same geometry. After removing 20 entries for which no POTCAR map could be found from the MP identifier, we grouped the remaining 11,959 by parent structure and split them into training, validation, and test sets (Methods). The per-atom POTCAR variants are taken from the Materials Project calculation records of the same MP identifier. SevenNet-Charge takes the net charge q as input and was trained with the charged dataset mixed in. The main text covers conditioning on the functional and the pseudopotential, and the results and limitations for the net charge are summarized here. 21 H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr 
+
+a
+
+10 0 10 1 10 2 10 3 10 4 10 5
+
+10 6
+
+atoms in MP training split (count, log scale) H126 He Li 314 Be 15 B85 C123 N139 O996 F160 Ne Na 107 Mg 178 Al 107 Si 151 P218 S164 Cl 95 Ar K96 Ca 109 Sc 29 Ti 119 V132 Cr 100 Mn 185 Fe 193 Co 133 Ni 114 Cu 132 Zn 89 Ga 66 Ge 79 As 47 Se 65 Br 28 Kr Rb 64 Sr 81 Y65 Zr 49 Nb 43 Mo 63 Tc 9Ru 30 Rh 39 Pd 39 Ag 47 Cd 46 In 52 Sn 74 Sb 64 Te 54 I39 Xe Cs 50 Ba 83 Hf 32 Ta 39 W51 Re 20 Os 19 Ir 32 Pt 37 Au 39 Hg 29 Tl 37 Pb 36 Bi 62 Po At Rn Fr Ra Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og La 68 Ce 45 Pr 31 Nd 35 Pm 5Sm 29 Eu 29 Gd 20 Tb 37 Dy 46 Ho 41 Er 39 Tm 24 Yb Lu 21 Ac 5Th 11 Pa 7U19 Np 4Pu 5Am Cm Bk Cf Es Fm Md No Lr number under symbol: structure count 
+
+b
+
+10 0 10 1 10 2 10 3
+
+MP test structures with element (count, log) H0.64 He Li 0.62 Be 0.77 B0.60 C0.73 N0.74 O0.56 F0.47 Ne Na 0.43 Mg 0.57 Al 0.63 Si 0.60 P0.54 S0.60 Cl 0.57 Ar K0.38 Ca 0.48 Sc 0.72 Ti 0.64 V0.88 Cr 0.67 Mn 0.51 Fe 0.66 Co 0.91 Ni 0.59 Cu 0.44 Zn 0.52 Ga 0.53 Ge 0.43 As 0.62 Se 0.69 Br 0.59 Kr Rb 0.40 Sr 0.49 Y0.57 Zr 0.65 Nb 0.61 Mo 0.72 Tc 0.99 Ru 0.72 Rh 0.67 Pd 0.60 Ag 0.41 Cd 0.44 In 0.45 Sn 0.49 Sb 0.60 Te 0.53 I0.63 Xe Cs 0.42 Ba 0.51 Hf 0.64 Ta 0.50 W0.75 Re 0.95 Os 1.05 Ir 0.87 Pt 0.79 Au 0.53 Hg 0.50 Tl 0.40 Pb 0.51 Bi 0.51 Po At Rn Fr Ra Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og La 0.63 Ce 0.82 Pr 0.47 Nd 0.42 Pm 0.33 Sm 0.45 Eu 0.41 Gd 0.34 Tb 0.47 Dy 0.45 Ho 0.52 Er 0.50 Tm 0.43 Yb Lu 0.37 Ac 0.60 Th 0.94 Pa 0.69 U1.15 Np 1.31 Pu 0.92 Am Cm Bk Cf Es Fm Md No Lr number under symbol: NMAE (%) hatched: fewer than 5 test structures 
+
+c
+
+0.3 0.6 0.9 1.2 mean NMAE (%, linear, MP test) H1.21 He 1.53 Li 0.66 Be 0.64 B1.13 C0.99 N0.88 O0.64 F0.46 Ne Na 0.41 Mg 0.86 Al 0.86 Si 1.19 P0.91 S0.76 Cl 0.79 Ar 1.27 K0.54 Ca 0.60 Sc 0.92 Ti 1.32 V0.98 Cr 1.29 Mn 1.34 Fe 2.24 Co 1.53 Ni 0.82 Cu 0.42 Zn 0.32 Ga 0.40 Ge 0.61 As 0.84 Se 0.69 Br 0.69 Kr 0.67 Rb 0.57 Sr 0.55 Y0.52 Zr 0.72 Nb 0.94 Mo 1.39 Tc 0.86 Ru 1.17 Rh 0.81 Pd 0.68 Ag 0.35 Cd 0.32 In 0.60 Sn 0.39 Sb 0.78 Te 0.93 I0.66 Xe 0.63 Cs 0.54 Ba 0.67 Hf 2.35 Ta 0.97 W3.50 Re 0.96 Os 1.39 Ir 0.92 Pt 0.73 Au 0.54 Hg 0.36 Tl 0.56 Pb 0.44 Bi 0.63 Po 1.19 At Rn Fr Ra Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og La 0.75 Ce 1.51 Pr 0.65 Nd 0.57 Pm Sm 0.76 Eu 0.69 Gd 0.84 Tb 0.79 Dy 0.64 Ho 0.53 Er 0.50 Tm 0.70 Yb 0.70 Lu 0.80 Ac 0.45 Th 0.76 Pa 0.74 U1.41 Np 1.49 Pu 1.05 Am 2.98 Cm 1.50 Bk Cf Es Fm Md No Lr number under symbol: NMAE (%) hatched: fewer than 5 test structures 
+
+d
+
+0.3 1.0 2.0 3.0 mean NMAE (%, linear, HSE test; own range) Supplementary Figure 1: Element coverage and per-element error. a , Total number of atoms per element in the Materials Project training split (114,081 structures) (log colour scale; grey = elements absent from the training data). The most abundant element is O (1.04M atoms), and He, Ne, Ar, and Kr have 37 or fewer. b, Number of the 2,000 MP test structures that contain the element (log colour scale; number below the symbol). O appears in 996, and the noble gases (He, Ne, Ar, Kr, Xe) are absent from the MP test set (grey). c, Per-element MP test NMAE of SevenNet-Charge (full grid, stride 1, linear colour scale 0.3–1.2%). The colour of each cell and the number below the element symbol are the mean (%) of the per-structure NMAE over the test structures that contain the element. d, Per-element ECD-HSE06 test NMAE of the same SevenNet-Charge (1,000 test structures, full grid, linear colour scale 0.3–3.5%). The range of HSE values (0.32–3.50%) is much wider than that of MP values (0.33–1.31%, including Np with four test structures), and using the same colour scale as in c would saturate one of them, so d uses a separate colour scale. The colours of c and d therefore cannot be compared directly, and values for the same element are compared by the numbers in the cells. The attribution in both c and d is at the structure level. That is, the error of a structure is counted equally for every element the structure contains, so the values reflect the mean difficulty of the set of structures containing the element rather than the difficulty of the element itself. For this reason, one structure enters the means of several elements at the same time. Cells (hatched) whose element appears in fewer than five test structures are unreliable (MP: the one cell for Np; HSE: He, Ar, Kr, Xe, Po, Ac, Pa, Cm). Averaging the structure-level values over all structures again recovers the headline values, 0.604% on MP for c and 0.885% on HSE for d (structure-level macro average). 22 Mg Zn O         
+
+> a
+> Ours ρpred
+> NMAE = 0.08 %
+> b
+> ChargE3Net ρpred
+> NMAE = 0.07 %
+> c
+> Ours Δρ@ 0.001 e/Å 3
+> d
+> ChargE3Net Δρ@ 0.001 e/Å 3
+> e
+> Ours Δρ@ 0.005 e/Å 3
+> f
+> ChargE3Net Δρ@ 0.005 e/Å 3
+> g
+> Reference DFT density (iso-level 1.6 e/Å 3)
+> h
+> Crystal structure Δρ> 0 (over-predicted) Δρ< 0 (under-predicted)
+
+Supplementary Figure 2: Structure with the lowest error in the MP test set. Among the 2,000 MP test structures, this is the structure with the lowest full-grid NMAE for SevenNet-Charge, Mg 2O3Zn (mp-1222123, 6 atoms, grid 48 ×48 ×112). a, b , Isosurfaces (1.6 e/Å 3, twice the cell-mean density) of the predicted densities ρpred of SevenNet-Charge and ChargE3Net, with the native full-grid NMAE (0.085% and 0.073%, respectively). c–f , Isosurfaces of 
+
+∆ρ = ρpred − ρref . The top row ( c, d ) is at ±0.001 e/Å 3 and the bottom row ( e, f ) at ±0.005 e/Å 3; vermilion is overprediction ( ∆ρ > 0) and blue is underprediction ( ∆ρ < 0). g, DFT reference density (PBE, MP). h, Crystal structure. Both models have errors far below the test-set mean (SevenNet-Charge 0.60%, median 0.47%), and the differences are confined to fine residuals. For this structure, ChargE3Net is marginally lower. The second-lowest structure is F 3Fe (mp-558852, 4 atoms), with 0.101% for SevenNet-Charge and 0.125% for ChargE3Net. The values use all grid points, and the grid was not reduced even for rendering the figure. 23 Li YGa          
+
+> a
+> Ours ρpred
+> NMAE = 4.36 %
+> b
+> ChargE3Net ρpred
+> NMAE = 7.34 %
+> c
+> Ours Δρ@ 0.001 e/Å 3
+> d
+> ChargE3Net Δρ@ 0.001 e/Å 3
+> e
+> Ours Δρ@ 0.005 e/Å 3
+> f
+> ChargE3Net Δρ@ 0.005 e/Å 3
+> g
+> Reference DFT density (iso-level 0.051 e/Å 3)
+> h
+> Crystal structure Δρ> 0 (over-predicted) Δρ< 0 (under-predicted)
+
+Supplementary Figure 3: Structure with the highest error in the MP test set. This is the structure with the highest full-grid NMAE for SevenNet-Charge, GaLi 2Y (mp-1096646, 4 atoms, grid 180 ×180 ×180). The layout is the same as in Supplementary Fig. 2. a, b , Isosurfaces of the predicted densities (0.051 e/Å 3, twice the cell-mean density) and the NMAE (SevenNet-Charge 4.36%, ChargE3Net 7.34%). c–f , ∆ρ isosurfaces ( ±0.001 and ±0.005 e/Å 3; vermilion overprediction, blue underprediction; the isosurface rendering uses every other grid point). g, DFT reference density. h,Crystal structure. This is not an error in the ground-truth label but a sparse cell. There are 4 atoms (30 electrons) in a volume of 1,183 Å 3, so the cell-mean density is only 0.025 e/Å 3 and most grid points are close to vacuum. The NMAE is normalized by the mean density, so it tends to be high for such cells. Although 92% of the grid points have a density below the mean, 78% (SevenNet-Charge) and 71% (ChargE3Net) of the absolute error comes from the remaining 8% of high-density regions (around the atoms), and SevenNet-Charge underpredicts the density at 73% of the grid points and ChargE3Net at 96% (ChargE3Net is short by 5.1% in total charge). The ∆ρ distributions of the two models concentrate in the same regions (c–f), but their magnitude is larger for ChargE3Net. The second-highest structure is LiPRu 2 (mp-1096601, 4 atoms, grid 160 3), with 3.62% for SevenNet-Charge and 4.25% for ChargE3Net. 24 0 2 4 6 8 10 12 14 DFT density (e/Å 3)0246810 12 14 predicted density (e/Å 3)            
+
+> R2= 0.9999 NMAE = 0.604% (full grid) 512,000 points: 256 per test structure 2,000 structures
+> a
+> −10 −8 −6 −4 −2 024eigenvalue, DFT density (eV) −10 −8 −6 −4 −2 024eigenvalue, predicted density (eV)
+> R2= 0.99453 MAE = 117 meV 259,713 states, 475 structures
+> E−EFfrom −10 to +5 eV
+> b
+> 10 0
+> 10 1
+> 10 2
+> 10 3
+> 10 4
+> 10 5
+> points per bin (count)
+> 10 0
+> 10 1
+> 10 2
+> 10 3
+> states per bin (count)
+
+Supplementary Figure 4: Density and eigenvalue parity. a , Two-dimensional histogram (log counts) of the predicted density versus the DFT density at 256 grid points per structure (random points aligned to voxels, 512,000 points in total) over all 2,000 MP test structures. R2 = 0 .9999 , and the mean per-structure NMAE of the sampled points is 0.615% (the headline value of 0.604% is for the full grid, whereas the points in this figure are a 256-point sample). b, Non-SCF eigenvalue parity. Eigenvalues computed with the density of SevenNet-Charge and the DFT PAW occupancies versus the eigenvalues of the converged DFT density (475 non-magnetic structures with at most 20 atoms, the same k points and bands), each aligned to its own Fermi level EF , showing the 259,713 states with E − EF from −10 eV to +5 eV. 
+
+R2 = 0 .9945 , MAE 0.117 eV. (There is no energy panel; this model does not predict energies.) 
+
+Charged test accuracy. On the full grids of the 1,203 charged test structures, the NMAE of SevenNet-Charge is 1.584% (structure-bootstrap 95% CI [1.421, 1.781]). The 1,203 charged test structures include 413 neutral structures and 790 charged states with q = ±1, ±2, ±3, and the net charge is given as input. The breakdown by q (physical charge 
+
+q = −3, −2, −1, 0, +1 , +2 , +3 ), measured with the same 256-point sample protocol as the validation during training (Methods), is 2.30, 1.77, 0.96, 1.39, 1.08, 2.09, and 2.13% (Supplementary Fig. 8e). 
+
+Error by charge state and density redistribution. Supplementary Fig. 10 uses the difference ∆ρ = ρ(q) − ρ(0) to show whether the net-charge condition actually changes the spatial distribution of the density. Because the pairs differ only in charge at the same geometry, the predicted ∆ρ directly reveals where the model adds and removes electrons in response to the charge input. To compare the errors by charge state under the same conditions as the baselines, we measured them with the same 256-point-per-structure sample protocol as the validation during training (Methods). On this sample, SevenNet-Charge gives 1.39% for the neutral state (q = 0) and 2.30% for q = −3, and the other charge states are given in Supplementary Fig. 8e. ChargE3Net and EAC-Net, which have no charge input, give the same density for the same structure regardless of charge. At the same points, their errors grow with |q|, from 2.99% and 3.10% for the neutral state to 12.19% and 12.11% at q = −3 (6.72% and 6.76% overall; Supplementary Fig. 8). The two baselines are higher than ours even for the neutral state, so the part of their error in charged states beyond the neutral error is attributable to the absence of a charge input. 
+
+Extrapolation to large cells. The net-charge condition does not extrapolate beyond the cell sizes seen in training. When one or two electrons are added to or removed from the 63–71-atom vacancy supercells, the number of electrons that SevenNet-Charge actually changes is not that number but 10–17 (NMAE 2.2–6.4%). This multiple is similar to the volume of the supercell divided by the volume of the charged cells used in training (at most 10 atoms, median volume 79 Å 3). This appears to be because the charge is a scalar input for the whole cell and is not divided according to cell size. 
+
+Charged supercells. These are single-point O1 PBE calculations at the same relaxed geometries as the neutral defect supercells in Methods, with only the number of electrons changed (uniform compensating background, no finite-size correction). The five charged cells that passed QA are the 63-atom CaO with one electron removed, the 63-atom CaO with two electrons removed, the 63-atom Si with one electron removed, the 63-atom Si with one electron added, and the 71-atom GaN with one electron added. 25 UMAP 1 UMAP 2              
+
+> HLi Be BCNOFNa Mg Al Si PSCl KCa Sc Ti VCr Mn Fe Co Ni Cu Zn Ga Ge As Br Rb Sr YZr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te ICs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Lu Hf WRe Os Ir Pt Au Hg Tl Pb Bi Th Pa
+
+a     
+
+> Pretrained backbone + trained readout
+> UMAP 1 UMAP 2
+> HLi Be BCNOFNa Mg Al Si PSCl KCa Sc Ti VCr Mn Fe Co Ni Cu Zn Ga Ge As Br Rb Sr YZr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te ICs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Lu Hf WRe Os Ir Pt Au Hg Tl Pb Bi Th Pa
+
+b       
+
+> Pretrained backbone + random-init readout
+> UMAP 1 UMAP 2
+> HLi Be BCNOFNa Mg Al Si PS Cl KCa Sc Ti VCr Mn Fe Co Ni Cu Zn Ga Ge As Br Rb Sr YZr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te ICs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Lu Hf WRe Os Ir Pt Au Hg Tl Pb Bi Th Pa
+
+c         
+
+> Shuffled backbone + trained readout
+> UMAP 1 UMAP 2
+> HLi Be BCNOFNa Mg Al Si PSCl KCa Sc Ti VCr Mn Fe Co Ni Cu Zn Ga Ge As Br Rb Sr YZr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te ICs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Lu Hf WRe Os Ir Pt Au Hg Tl Pb Bi Th Pa
+
+d     
+
+> Shuffled backbone + random-init readout 020 40 60 80 100 Leave-one-element-out block accuracy (%)
+> Pretrained backbone,
+> trained readout Pretrained backbone,
+> random-init readout Shuffled backbone,
+> trained readout Shuffled backbone,
+> random-init readout chance
+> 79% 67% 65% 24%
+
+e   
+
+> s-block p-block d-block f-block
+
+Supplementary Figure 5: Orbital-block probe (2 ×2 factorial). The periodic-table block (s/p/d/f) of the host atom is read out from the per-probe trunk hidden features with a leave-one-element-out linear probe. Four cells are compared: pretrained versus shuffled backbone, and trained versus randomly initialized readout. a–d , UMAP of the per-element centroid features. e, On 33,361 probes (77 elements) from 150 MP test structures, the readout accuracy is 79.5% (element-bootstrap 95% CI 72.0–86.2) for the pretrained backbone with the trained readout, 66.9% (61.1–72.3) for the pretrained backbone with the random readout, 64.5% (55.6–72.6) for the shuffled backbone with the trained readout, and 24.3% (19.3–29.2) for the shuffled backbone with the random readout, and the majority-block baseline is 48.8%. The cell with the shuffled backbone and the trained readout is a control in which the feature distribution does not match the one the readout expects. 
+
+Supplementary Note 2. Structures far from equilibrium 
+
+To see how the accuracy changes for geometries outside the training distribution, we applied the model as is to 178 non-equilibrium structures from the OMat24 [18] family (at most 40 atoms, O1 PBE labels) and to amorphous Si made by melt-quenching. The full-grid NMAE of the 178 non-equilibrium structures is 1.99%. Restricted to the 140 structures containing only elements whose PAW versions are the same as in MP, it is 1.07% for relaxation-path structures, 1.49% for 1000 K AIMD snapshots, and 1.83% for randomly rattled structures, so the error increases with distance from equilibrium. Amorphous Si (216 atoms, one structure) gives 5.26% (8.6% around five-coordinated atoms and 4.8% around four-coordinated atoms), about 8 times that of crystalline Si of the same size (0.69%). Both results come from small test sets and are not systematic benchmarks. 
+
+Non-equilibrium structures. We drew 200 OMat24 [18] validation frames with seed 20260927 (at most 40 atoms, energy ≤ 0, maximum force ≤ 50 eV/Å, maximum stress ≤ 80 GPa). One frame per parent structure was drawn from relaxation paths, randomly rattled structures (300, 500, and 1000 K), and 1000 K AIMD, and frames matching MP validation structures, MP test structures, or the ECD protected set were removed. This set was not used for training, selection, or tuning. It was computed with O1 PBE, 178 structures passed QA, and the 140 above are those among them whose elements have the same PAW versions as in MP. 
+
+Amorphous Si. A 3 ×3×3 conventional cell of crystalline Si (216 atoms) was melted at 3000 K with SevenNet-Omni Langevin dynamics, quenched to 300 K over 10 ps, and relaxed with FIRE, which gives a single structure (a pilot) with 26 10 −3 10 −2 10 −1 10 0
+
+> |Gap error| (eV) 0.0 0.2 0.4 0.6 0.8 1.0 Cumulative fraction
+> n = 256 gapped
+
+a
+
+> ChargE3Net (MAE 0.068 eV) EAC-Net (MAE 0.101 eV) Ours (MAE 0.062 eV)
+> ML density + atomic PAW occ. ML density + DFT PAW occ. DFT density + PAW occ. noise, MAE 0.0041 DFT density + PAW occ. noise, MAE 0.0085 10 −3
+> 10 −2
+> 10 −1
+> 10 0
+> 10 1
+> |Gap error| (eV)
+> n = 7 structures; bar = mean values < 1 meV drawn at 1 meV
+
+b
+
+> ChargE3Net Ours Gaussian noise on DFT PAW occupancies
+
+Supplementary Figure 6: Details of the non-SCF band gap error. a , Cumulative distribution of |gap error| over the 256 gapped structures (DFT ρij , the same calculation as Fig. 2b). The fractions within 0.1 eV (dotted line) are 79.3% for ChargE3Net, 76.2% for EAC-Net, and 81.6% for SevenNet-Charge. b, |Gap error| by the source of the PAW one-centre occupancies ( ρij ) (7 non-magnetic gapped pilot structures; dots = structures, bars = means). Attaching the atomic initial ρij to the same ML grid density gives gap mean absolute errors of 0.69 eV for SevenNet-Charge and 0.65 eV for ChargE3Net, but attaching the DFT-converged ρij reduces both to 0.08 eV. The two groups on the right apply additive Gaussian errors equal to the mean absolute errors of published ρij predictors (AugNet 0.0041, EdenGNN 0.0085) to the DFT-converged grid density, giving gap mean absolute errors of 0.007 eV and 0.014 eV. p1 Γ d h p|Γ d1 h1 g Γ a|Γ 
+
+> −2 024E − E F (eV)
+
+a As 3Si (25th pct., band MAE 16 meV)              
+
+> As Si
+> −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9999 qΓqceqΓa
+> −2 024E − E F (eV)
+
+b C2Sc 2 (50th pct., band MAE 40 meV)               
+
+> CSc
+> −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9990 rarΓqr|d Γq1|Γ a
+> −2 024E − E F (eV)
+
+c MoO 6OsSn 2 (75th pct., band MAE 109 meV)         
+
+> OSn Mo Os
+> −4 −2 024DFT ε − E F(eV) −4 −2 024Ours ε − E F (eV)  R² = 0.9914
+> Ours (predicted density + DFT PAW occupancies) DFT (converged density)
+
+Supplementary Figure 7: High-symmetry-path band structures of metallic test structures. The calculation and layout are the same as in Fig. 3, and because there is no gap, only R 2 is given in the parity panels. Before the band calculations, the structures were chosen as those closest to the percentile given in each panel title in the band MAE distribution of the 219 non-magnetic MP test structures with an SCF gap of 0. The band MAE distribution of metals has a long tail (mean 106 meV, 90th percentile 322 meV, maximum 0.96 eV), so structures worse than the 75th percentile have larger errors than those in this figure. 27 0 1 2 3 40123ρ (e Å −3 )
+
+> Ours 1.06% ChargE3Net 9.74% EAC-Net 7.90%
+
+a
+
+K3Sr q = -3 0 1 2 3 402468 Ours 1.72% ChargE3Net 3.42% EAC-Net 3.77% 
+
+b
+
+I6NaRb2Tl q = -3 0 1 2 3 40510 
+
+> Ours 1.31% ChargE3Net 4.22% EAC-Net 4.27%
+
+c
+
+F2N2 q = -1 0 1 2 3 4012345 Ours 1.53% ChargE3Net 4.41% EAC-Net 4.35% 
+
+d
+
+O6Y4 q = -3 0 1 2 3 40123ρ (e Å −3 )
+
+> Ours 0.57% ChargE3Net 2.81% EAC-Net 0.92%
+
+q = +0 0 1 2 3 402468 Ours 1.61% ChargE3Net 2.32% EAC-Net 2.65% 
+
+q = -2 0 1 2 3 40.0 2.5 5.0 7.5 10.0 12.5 Ours 0.45% ChargE3Net 0.65% EAC-Net 0.78% 
+
+q = +0 0 1 2 3 4012345 Ours 1.43% ChargE3Net 1.41% EAC-Net 1.46% 
+
+q = +0 0 1 2 3 4Distance to nearest Sr (Å) 01234ρ (e Å −3 )
+
+> Ours 1.65% ChargE3Net 3.77% EAC-Net 5.48%
+
+q = +2 0 1 2 3 4Distance to nearest Tl (Å) 02468 Ours 0.42% ChargE3Net 0.58% EAC-Net 0.34% 
+
+q = +0 0 1 2 3 4Distance to nearest F (Å) 0.0 2.5 5.0 7.5 10.0 12.5 Ours 5.90% ChargE3Net 14.80% EAC-Net 14.77% 
+
+q = +3 0 1 2 3 4Distance to nearest Y (Å) 012345 Ours 1.51% ChargE3Net 3.63% EAC-Net 3.67% 
+
+q = +2 DFT Ours ChargE3Net EAC-Net q = -3 (n = 135) q = -2 (n = 136) q = -1 (n = 141) q = +0 (n = 413) q = +1 (n = 125) q = +2 (n = 128) q = +3 (n = 125) Charge state; whole charged test set, 256 points per structure, mean ± 95% bootstrap CI 0.0 2.5 5.0 7.5 10.0 12.5 NMAE (%) 
+
+e
+
+Ours ChargE3Net EAC-Net Supplementary Figure 8: Radial density by charge state and NMAE by q. a–d , Each column is one crystal and each row is one charge state q, and the horizontal axis is the distance to the nearest atom of the target element (the heaviest element in the crystal). The four crystals are the first four of the charged test crystals whose neutral structure is also absent from the MP training set, listed in a hash order unrelated to the predictions, and the number in each cell is the full-grid NMAE. SevenNet-Charge follows the DFT density of each q, whereas ChargE3Net and EAC-Net have no charge input and remain fixed at their q = 0 prediction. e, NMAE by q over the whole charged test set of 1,203 structures (256 points per structure; bars = structure mean, error bars = structure-bootstrap 95% CI). For q = −3 . . . + 3 ,ours gives 2.30, 1.77, 0.96, 1.39, 1.08, 2.09, and 2.13%, ChargE3Net 12.19, 8.31, 5.29, 2.99, 5.16, 9.88, and 11.33%, and EAC-Net 12.11, 8.30, 5.27, 3.10, 5.26, 9.98, and 11.30%. 28 10 1 10 2 
+
+> Number of atoms 10 −1
+> 10 0
+> 10 1
+> 10 2
+> Prediction time per structure (s)
+> a
+> ChargE3Net Ours
+> 10 5
+> 10 6
+> Number of grid points 10 −1
+> 10 0
+> 10 1
+> 10 2
+> Prediction time per structure (s)
+> b
+> ChargE3Net, MP grid stride 2 Ours, MP grid stride 2 ChargE3Net, VASP FFT grid Ours, VASP FFT grid
+> MP grid stride 2 (n = 100) VASP FFT grid (n = 30) 0510 15 20 25 Speed-up, ChargE3Net time / our time 10.3× 10.5×
+> c
+
+Supplementary Figure 9: Inference speed comparison. The per-structure prediction times of our model and ChargE3Net on the same GPU are shown against the number of atoms ( a) and the number of grid points ( b), to-gether with the per-structure paired speed ratio ( c). In the 6.0 measurement, the median per-structure paired speed ratio is 10.3 times (100 MP test structures, stride 2) and 10.5 times on 30 structures on the full VASP FFT grid. Fig. 2d of the main text shows the same measurement as the grid-point panel ( b) of this figure. 188 four-coordinated, 27 five-coordinated, and 1 three-coordinated atoms. It was computed at the Γ point with O1 PBE (ISPIN = 1). 
+
+Supplementary Note 3. Theoretical basis of the design 
+
+The approach of reading out (decoding) the density from the features without retraining the backbone rests on three theoretical results. First, by the Hohenberg–Kohn theorem [1], the external potential v(r) and the density ρ(r) are in one-to-one correspon-dence (a bijection). Because the map from the atomic configuration to the density is unique, a deterministic decoding function that computes it exists. Second, the nearsightedness of electronic matter [29, 30] is the principle that the density ρ(r) at any point is exponentially insensitive to perturbations of the external potential beyond a finite range. This principle allows the global map above to decompose into local maps. Up to exponentially small corrections, ρ(r) near atom i is determined by the atomic environment within a radius comparable to the MLIP cutoff. Third, by the completeness of body-ordered equivariant descriptors [31], per-atom features of sufficient body order can represent any smooth function of the local environment. Together, these results imply that a deterministic function from the per-atom MLIP features to the local ρ(r) exists. The readout is designed to learn this function. 
+
+Supplementary Note 4. Implementation details and hyperparameters 
+
+The readout of SevenNet-Charge follows the architecture described in Methods, with a backbone cutoff of 6.0 Å, a probe cutoff of 5.0 Å, and probe–atom edges that include periodic-boundary images. Below we give the details of the per-block feature dimensions, the atom-side refinement, the FiLM heads, the residual MLP trunk, the radial basis, and the pseudopotential embedding, and Supplementary Table 2 summarizes the training hyperparameters. 
+
+Backbone feature structure. SevenNet-Omni [32] is a NequIP-type architecture with 128 channels and Lmax = 3 ,in which the species embedding and the five interaction blocks each output different irreducible representations. The readout uses all six of these feature tensors. In the directional projection of the probe readout, only the channels with the physical parity are used for each degree l (l = 1 odd, l = 2 even, l = 3 odd), and the opposite-parity channels that some blocks also carry are not used. The invariant dimension Dℓ of block ℓ is the sum of the number of l = 0 scalar channels, the number of channels of each degree l > 0, and the pseudopotential embedding dimension (Supplementary Table 4). The dimension of the probe descriptor that concatenates the six blocks is D = P 
+
+> ℓ
+
+Dℓ = 1376 .29 0.0 0.5 1.0 0.0 0.5 1.0 DFT Fractional coordinate b 
+
+a K3Sr, q: 0 → +2 r = 0.95, NMAE(Δρ) = 26%    
+
+> 0.0 0.5 1.0 0.0 0.5 1.0 Tl
+
+b I6NaRb2Tl, q: 0 → -2 r = 0.72, NMAE(Δρ) = 60%   
+
+> 0.0 0.5 1.0 0.0 0.5 1.0
+> N
+
+c F2N2, q: 0 → -1 r = 0.86, NMAE(Δρ) = 29%               
+
+> 0.0 0.5 1.0 Fractional coordinate a 0.0 0.5 1.0 Ours Fractional coordinate b
+> 0.0 0.5 1.0 Fractional coordinate a 0.0 0.5 1.0 Tl
+> 0.0 0.5 1.0 Fractional coordinate a 0.0 0.5 1.0
+> N
+> −0.0075 −0.0050 −0.0025 0.0000 0.0025 0.0050 0.0075
+> Δρ (e Å −3 )
+> −0.0075 −0.0050 −0.0025 0.0000 0.0025 0.0050 0.0075
+> Δρ (e Å −3 )
+> −0.100 −0.075 −0.050 −0.025 0.000 0.025 0.050 0.075 0.100
+> Δρ (e Å −3 )
+> −0.100 −0.075 −0.050 −0.025 0.000 0.025 0.050 0.075 0.100
+> Δρ (e Å −3 )
+> −0.10 −0.05 0.00 0.05 0.10
+> Δρ (e Å −3 )
+> −0.10 −0.05 0.00 0.05 0.10
+> Δρ (e Å −3 )−0.75 −0.50 −0.25 0.00 0.25 0.50 0.75 1.00 Pearson r between predicted and DFT Δρ 020 40 60 80 Number of charged test pairs
+
+d       
+
+> Unseen structure Neutral structure in MP training set 020 40 60 80 100 120 140 NMAE(Δρ) (%), values above 150 at 150 020 40 60 80 Number of charged test pairs
+
+eSupplementary Figure 10: Charge-induced density redistribution ∆ρ = ρ(q) − ρ(0) . The figure directly shows where electrons move in space when net charge is added or removed (red = electron gain, blue = loss). The top row is DFT and the bottom row is the prediction of SevenNet-Charge. The geometry and the cell are exactly the same across charge states, so ∆ρ contains only the purely electronic effect. a–c , Cross-section at the c-plane where |∆ρDFT |
+
+is largest for each crystal, with the colour range set by DFT. The three crystals (K3Sr, q: 0 → +2; I6NaRb2Tl, 0 →−2; F2N2, 0 → − 1) are the first three of the charged test crystals whose neutral structure is also absent from the MP training set, listed in a hash order unrelated to the predictions, and for each crystal the charged state with the smallest 
+
+|q| is shown. The model was trained only on the total density ρ, without orbital-level supervision. The grid-point correlation r and the relative error with respect to the difference signal itself, NMAE(∆ ρ), are 0.95 and 25.6% for K3Sr, 0.72 and 60.5% for I6NaRb2Tl, and 0.86 and 28.6% for F2N2. d, e , Distributions of r and NMAE(∆ ρ) over all 782 neutral–charged pairs of the charged test set (dark = the 32 pairs whose neutral structure is also absent from the MP training set; dotted lines = the three pairs of a–c). The median of r is 0.72 (quartiles 0.30–0.89) and the median of 
+
+NMAE(∆ ρ) is 29% (quartiles 16–50%), so the large-scale spatial pattern of the redistribution is generally followed, but the error in the difference itself, about one third of the signal, is not small. ∆ρ is a fine signal of only a few per cent of the total ρ, so it is buried under the large ρ in the absolute density but stands out clearly in the difference. Sign convention: q is the physical net charge ( q > 0 for a cation), and the model input is the change in the number of electrons ∆ne = −q.30 Supplementary Table 4: Per-block irreducible representations and invariant dimensions. Dℓ = dl=0 + nl=1 +
+
+nl=2 + nl=3 + dpc , where dpc = 16 is the pseudopotential embedding dimension. 
+
+Block ℓ Source Irreducible representations used dl=0 nl=1 nl=2 nl=3 dpc Dℓ
+
+−1 Species embedding 128 ×0e 128 — — — 16 144 
+
+0 Interaction 1 128 ×0e + 64 ×1o + 32 ×2e + 32 ×3o 128 64 32 32 16 272 
+
+1 Interaction 2 128 ×0e + 64 ×1o + 32 ×2e + 32 ×3o 128 64 32 32 16 272 
+
+2 Interaction 3 128 ×0e + 64 ×1o + 32 ×2e + 32 ×3o 128 64 32 32 16 272 
+
+3 Interaction 4 128 ×0e + 64 ×1o + 32 ×2e + 32 ×3o 128 64 32 32 16 272 
+
+4 Interaction 5 (output) 128 ×0e 128 — — — 16 144 
+
+Total 1376 
+
+The backbone outputs of interactions 2 and 3 contain both parities, but the readout uses only the physical-parity channels listed above. 
+
+Atom-side refinement. For each block ℓ, an independent refinement module is applied before the gate–scatter aggregation, and it is split into an l = 0 scalar path and an l > 0 equivariant path. The l = 0 scalar channels 
+
+h(ℓ, 0)  
+
+> i
+
+∈ R128 are concatenated with two inputs. One is the per-atom condition vector catom  
+
+> i
+
+∈ R26 , which consists of the functional one-hot (2 dimensions), the charge embedding (8 dimensions), and the pseudopotential embedding (16 dimensions). The other is the per-channel squared norms of the l > 0 channels, [∥h(ℓ,l ) 
+
+> i,c
+
+∥2]l> 0, which have 128 dimensions in blocks with l > 0 channels and 0 dimensions in scalar-only blocks. The refined scalars are 
+
+z(ℓ, 0)  
+
+> i
+
+= Linear 512 →128 
+
+
+
+SiLU  Linear din →512 (h(ℓ, 0)  
+
+> i
+
+⊕ catom  
+
+> i
+
+⊕ [∥h(ℓ,l ) 
+
+> i,c
+
+∥2]l> 0)
+
+(8) where ⊕ denotes concatenation. Because the squared norms are rotation invariants, this term injects nonlinear cross-l
+
+interactions into the scalar path without tensor products while preserving equivariance. It plays a role similar to the atomic self-correlation in MACE [21] but is implemented with norms alone and is therefore much cheaper. The equivariant channels of each l ∈ { 1, 2, 3} are mixed across channels by an e3nn [57] equivariant linear layer and then multiplied by per-channel scalar gates obtained from the refined scalars and the atom condition. 
+
+z(ℓ,l ) 
+
+> i
+
+= σ
+
+
+
+MLP gate (z(ℓ, 0)  
+
+> i
+
+⊕ catom  
+
+> i
+
+) + Linear skip (z(ℓ, 0)  
+
+> i
+
+⊕ catom  
+
+> i
+
+)
+
+
+
+⊙ Linear (l)e3nn (h(ℓ,l ) 
+
+> i
+
+) (9) 
+
+MLP gate is a two-layer perceptron with SiLU, and Linear skip is a residual term added to the gate logits. Its weights are initialized to zero, so at the start of training the gate is equivalent to a simple sigmoid gate. 
+
+FiLM heads. The model receives the net charge as the number of electrons added relative to the neutral state, ∆ne = −q
+
+(q is the physical net charge, with q > 0 for cations). The per-probe condition vector is c = [Linear(∆ ne); τ ] ∈
+
+Rdq +nτ , with dq = 8 and nτ = 2 , for 10 dimensions in total. ∆ne is embedded by a linear projection without SiLU. Because SiLU saturates at negative inputs ( SiLU( −| x|) ∈ (−0.28 , 0) ), this avoids crowding the outputs for cations (∆ne = −1, −2, −3) into a narrow range. For each block ℓ, an independent two-layer MLP generates the FiLM parameters. 
+
+[γℓ; βℓ] = Linear 512 →2Dℓ
+
+ SiLU(Linear 10 →512 (c))  (10) The weights and biases of the output layer are initialized to zero, so γℓ = βℓ = 0 at the start of training and the modulation is the identity map. The FiLM heads of the six blocks do not share weights, so each block can learn a different modulation even for the same condition c.
+
+Residual MLP trunk. The concatenated probe descriptor ˜uk ∈ R1376 is projected to the hidden dimension h = 512 
+
+by an input projection Linear(1376 → 512) followed by SiLU. Two residual blocks follow, each combining a pre-activation residual with FiLM post-processing. 
+
+x ← x + Linear 2h→h
+
+ SiLU(Linear h→2h(x)) , x ← (1 + γr (c)) ⊙ x + βr (c) (11) The second linear layer of the residual branch and the FiLM output layer are both initialized to zero, so each residual block is the identity function at the start of training. The FiLM of each residual block generates (γr , β r ) from c with a 31 two-layer structure of Linear(10 → h), SiLU, and Linear( h → 2h). The final output of the trunk, Linear( h → 1) , is added to the linear shortcut Linear(1376 → 1) to give the signed scalar density. 
+
+Radial basis and cutoff. The atom–probe distance d is expanded in a Bessel basis with nrbf = 64 frequencies and damped by a cosine cutoff with rcut = 5 .0 Å. 
+
+ϕn(d) = 
+
+r 2
+
+rcut 
+
+sin( nπd/r cut )
+
+d , fcut (d) = 12
+
+ 1 + cos( πd/r cut ) ⊮[d < r cut ] (12) The gate is g(d) = MLP( ϕ(d)) · fcut (d), where the MLP has a [64 → 64 → 1] structure with SiLU and the bias of its last layer is initialized to zero so that the initial gate output is about 1. nrbf = 64 (compared with the usual 16) was needed to reconstruct the sharp density peaks around light elements such as Li. 
+
+Pseudopotential embedding. Variants of the VASP PAW pseudopotentials (for example, Li_sv versus Li, Fe_pv versus Fe) change the valence density near the nucleus, so the ground-truth density differs between variants even for the same element. To provide this as an input, the integer identifier of the pseudopotential variant of each atom ( 0, . . . , V − 1,
+
+V = 200 ) is mapped to a dpc = 16 -dimensional embedding. The embedding weights are initialized to zero, so the embedding is inactive at the start of training and is learned gradually. The embedding is used in two paths. It is included in the condition vector catom  
+
+> i
+
+of the atom-side refinement, and it is gathered onto the probe by the same gate-weighted sum as the l = 0 channels and connected directly to the invariant descriptor. Supplementary Table 2: Training hyperparameters.                                                    
+
+> Parameter SevenNet-Charge stage 1 SevenNet-Charge stage 2 (reported model) Backbone cutoff 5.0 Å 6.0 Å Probe cutoff ( rcut )5.0 Å 5.0 Å Probe–atom edges Minimum-image convention Periodic-boundary images Training data MP + ECD-HSE06 + charged MP + ECD-HSE06 + charged Initialization From scratch Stage-1 checkpoint (optimizer reinitialized) Trainable parameters —6,740,894 Hidden dimension ( h) / number of residual blocks 512 / 2 512 / 2 Number of Bessel bases ( nrbf )64 64 Number of functionals ( nτ) / charge embedding dimension 2 / 8 2 / 8 Pseudopotential vocabulary / embedding dimension 200 / 16 200 / 16 Optimizer AdamW (AMSGrad) AdamW (AMSGrad, decay 0) Learning rate / scheduler 10 −3/ cosine 2×10 −4/ cosine Epochs 50 50 EMA decay / batch size 0.99 / 32 0.99 / 32 Number of probes (training, per structure) 256 256 Near-nucleus stratification fraction / radius —0.1 / 0.5 Å Gradient-loss weight ( λ∇) / threshold 0.05 0.05 / 0.01 e/Å 4
+> Upper limit of ground-truth gradient magnitude —10 e/Å 4
+> Parameter gradient-norm clipping 1.0 1.0 HSE loss weight ( wHSE )3.0 3.0 GPU 1 (model not recorded) 1×RTX PRO 6000 Blackwell
+
+Supplementary Note 5. Evaluation details Readout trained on MP data only. For the label-scaling curve in Fig. 2a (excluding the point for the full training set) and as the starting point of the HSE06 label-efficiency experiment, we used a readout with the same architecture as SevenNet-Charge trained from scratch on the Materials Project training set alone. The backbone cutoff is 6.0 Å, the probe cutoff is 5.0 Å, and periodic probe edges are used. The optimizer is AdamW (AMSGrad, zero weight decay), and training starts at a learning rate of 10 −3 with cosine decay for 50 epochs. The batch size is 32, the decay rate of the exponential moving average is 0.99, and the parameter gradient norm is clipped at 1.0. 
+
+Inference time in Fig. 2e. The inference times in Fig. 2e are the values recorded in the prediction step of each model during the non-SCF calculations, with other jobs running on the same GPU. 
+
+Details of the HSE06 label-efficiency experiment. We use the same frozen backbone and a readout with the same architecture as SevenNet-Charge, and the training data are HSE labels only. PBE-initialized training starts from the readout trained on MP data only, restarts the optimizer, and uses a learning rate of 2e-4 (cosine). Training from scratch 32 initializes the readout randomly and uses the same learning rate as training on MP data only, 1e-3 (cosine). The HSE training structures are nested subsets (seed 0) of 10%, 25%, 50%, and 100% of the data (564, 1,411, 2,822, and 5,644 structures), and the numbers of epochs are 400, 200, 150, and 100, respectively (the same rule as in the MP label-scaling experiment). Validation uses the 500 HSE validation structures and testing the 1,000 HSE test structures, and the NMAE is measured right after training with 256 points per structure. The number of labels at which each curve reaches the accuracy of training from scratch on all HSE labels (1.23%) is obtained by log interpolation. The decision criterion was fixed before the experiment: we state that PBE data substitute for HSE labels only if PBE-initialized training needs at least two times fewer HSE labels to reach the same test NMAE. SevenNet-Charge (star) is trained jointly on all HSE labels and about 114,000 PBE structures and its value is the full-grid value of Table 1 (0.885%). The values for ChargE3Net (1.53%) and ELECTRAFI (1.35%) are those reported, under the protocol of each paper, on the test set of the original ECD split for models trained on that split (5,647 training structures). Our HSE training structures (5,644) come from a new split of the same size, so this comparison is not controlled. 
+
+Additional measurement settings for Fig. 2. The curves in Fig. 2a were not newly trained but compiled from existing 6.0 runs, and the point for the full training set (114,081 structures) is the value of SevenNet-Charge. The test set of Fig. 2b is the 474 of the 475 structures of the non-SCF band gap procedure for which all three models finished. For one structure (Pu 3Al 9, a metal), EAC-Net predicted a density peak and VASP stopped, so this structure is excluded for all models in Fig. 2b, c. In Fig. 2d, EAC-Net was measured under a higher host load than the other two models. In Fig. 2e, the three models have the same number of non-SCF steps (mean 8.6), but the VASP runs for EAC-Net were executed on a busier GPU, so its non-SCF time was estimated from the per-step time of the other two models. Fig. 2f compares the wall-clock time of GPU VASP SCF (O1 convention, one MPI rank, vasp_gam for cells that use only the Γ point) with full-FFT-grid inference for Si and CaO crystal supercells (64, 216, 512, and 1,000 atoms). Si with 64 atoms and CaO with 64 and 216 atoms use a k-point grid, so the SCF is relatively expensive for them. 
+
+Exceptions to the NMAE protocol. In Supplementary Table 3, the ChargE3Net value is the macro NMAE evaluated on every other grid point along each axis (stride 2, 1/8 of the grid points), and the SevenNet-Charge value is the full-grid value on the same structures. The NMAE reported for the non-SCF set in Fig. 2b, e is the value compared with the SCF density of the same settings over the whole VASP FFT grid. 
+
+Non-SCF error-decomposition pilot. The error decomposition in Supplementary Fig. 6b was performed on the 7 non-magnetic gapped structures of an 8-structure pilot. We compare the predicted grid density of each model combined with (i) the atomic initial ρij (the value VASP uses when starting from superposed atomic densities) and (ii) the DFT-converged ρij .
+
+PAW occupancy noise experiment. To measure how a PAW occupancy error converts into a gap error, we fixed the converged grid densities of the 7 structures, applied errors only to the elements x of the per-atom ρij recorded in the CHGCAR, and computed the non-SCF gap. The reference is the converged SCF gap. We use three kinds of errors. The first is a relative random error, which changes each element as follows. 
+
+x 7 → x (1 + p η ), η ∼ N (0 , 1) (13) Here p ∈ { 0.01 , 0.03 , 0.1, 0.3} is the size of the relative error. Elements that are zero by symmetry remain zero. The second is a systematic mixing towards the atomic values. We mix the converged values towards the atomic initial values by t ∈ { 0.01 , 0.03 , 0.1} and use (1 − t) ρconv  
+
+> ij
+
++ t ρ atom  
+
+> ij
+
+.The third is an additive error at the level of published predictors, applied as follows. 
+
+x 7 → x + σ η, σ = MAE p 2/π (14) For this σ, E|ση | = MAE . We use an MAE of 0.0041 for AugNet [35] and 0.0085 for EdenGNN [14]. At the AugNet level, we computed two cases: a pessimistic case that applies the error to all elements, including those that are zero by symmetry, and an optimistic case that applies it only to the nonzero elements. The MAEs of the two papers were reported with their own coefficient bases, VASP settings, and data, so this correspondence is approximate. These calculations were performed with the VASP 6.5.1 GPU version (1 rank). 
+
+Details of the high-symmetry-path band structures. We first selected structures by the 25th, 50th, 75th, and 95th percentiles of the SevenNet-Charge |gap error| (256 structures with a gap above 0). However, this rule picked a nearly metallic structure with an SCF gap of 0.038 eV (BaF 4O4Pd 2Sr 3) as the 25th percentile because its gap error is trivially small. Its path band MAE (196 meV) was the largest of the four. After confirming this in the figure, we changed to the band MAE rule. The path follows the Latimer–Munro convention (pymatgen), which uses the input cell as given, 33 and because it is a line path, we used ISMEAR = 0 and SIGMA = 0.05 eV. The uniform-grid band MAE is 11, 24, 48, 97, 152, and 207 meV in a–f. The order of the path MAE differs from it (b, c) because of the reference used to align the bands. The Fermi level of a path calculation is set by the k points on the path alone (not by an integral over the Brillouin zone), so a rigid shift of several tens of meV between the two calculations is mixed in. When the path bands are aligned to the uniform-grid Fermi level of each calculation, the path MAE is 11, 23, 48, 96, 153, and 207 meV in a–f, the same as the uniform-grid values, and when they are aligned to the valence band maximum (VBM) of each calculation, it is 17, 11, 17, 86, 95, and 186 meV. Unlike the figure of the same format in EdenGNN [14], this work does not predict the PAW occupancies but borrows them from DFT. 
+
+Details of the fixed-density r 2SCAN calculations. Care is needed because a CHGCAR without the PAW block, given with ICHARG = 1 , makes VASP discard the grid without an error and start from the superposed atomic density. The 50 test structures were chosen by a rule fixed before the runs. From the 157 structures among the 475 above whose PBE SCF converged, whose PBE gap is at least 0.3 eV, that have no +U , and for which a SevenNet-Charge grid exists, we drew 10 structures for each of five gap bins, 4, 4, and 2 from the atom-count strata (6 or fewer, 7–12, and 13–20 atoms), with seed 20261111. The time ratio is the sum of the inference time and the fixed-density r 2SCAN time divided by the r2SCAN SCF time, and the inference time is, as in Fig. 2e, the value recorded in the prediction step of each model during the non-SCF calculations. 
+
+Representative structure in Fig. 5d. The representative band structure was chosen by a rule fixed before the runs. Among the 50 r 2SCAN test structures, we selected the structure with at most 8 atoms whose |gap error| along the predicted route (the predicted grid density of SevenNet-Charge with the converged PBE PAW occupancies) is closest to the median over all 50 structures (0.127 eV). The result is CaCl 3Cs (mp-1097916, gap error 0.136 eV). Because the chosen structure is a halide, the larger fixed-density r 2SCAN errors in the 18 structures containing elements whose empty d or f shells form the conduction-band edge (post hoc classification; 0.260 eV versus 0.063 eV for the other 32 structures with the converged PBE density) do not appear in this figure. 
+
+Supplementary Note 6. SCF initial-density benchmark 
+
+Supplementary Table 1 summarizes the change in time when the predicted density is used as the starting density of the VASP SCF. The targets are 30 MP test structures (from the list of 1,240 in the non-SCF target set) with at most 20 atoms and installed POTCARs, drawn one per chemical system from four classes, magnetic transition metals, metals, ionic compounds, and covalent compounds, with 7/8/8/7 structures. The calculations use the same common settings as the non-SCF calculations with spin polarization (ISPIN = 2, the ferromagnetic initial magnetic moments of the Materials Project), and the default start (ICHARG = 2) and the predicted-CHGCAR start (ICHARG = 1) differ only in the starting density. The predicted CHGCAR contains only the total density, so both starts begin from the same initial magnetization. The three starts were run side by side on the same compute node for each structure so that the time ratios are compared under the same load. Converged structures are the numbers of runs that reached EDIFF, and the runs that converged to a magnetic state different from that of the default start were 4 for ChargE3Net and 1 for SevenNet-Charge. Supplementary Table 1: SCF initial-density benchmark. The speed ratio is the sum of the times of the default start divided by the sum of the times of the ML start, and a value below 1 means that the ML start is slower.                     
+
+> Starting density Converged structures Median SCF steps VASP time ratio (default/ML) Time ratio including inference Fraction with fewer steps for the ML start Default (superposed atomic densities) 30 / 30 15 11—ChargE3Net 30 / 30 15.5 0.71 0.63 36.7% SevenNet-Charge 29 / 30 16 0.90 0.89 34.5%
+
+HSE06 SCF starting-density pilot. On five gapped non-magnetic MP test structures, starting the HSE06 SCF from the converged PBE density, the PBE-conditioned density of SevenNet-Charge, and the HSE06-conditioned density took 1.51, 1.41, and 1.31 times (median) the time of starting from superposed atomic densities, so the time increased rather than decreased. Only starting from the PBE SCF wavefunctions reduced it, to 0.75 times (including the PBE time). The exchange term of a hybrid functional depends on the orbitals rather than on the density, so HSE06 properties cannot be obtained even with a non-SCF calculation on a fixed density. 
+
+34

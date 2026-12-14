@@ -1,0 +1,843 @@
+Title: Conformal Crystal Graph Transformer with Robust Encoding of Periodic Invariance
+
+URL Source: https://arxiv.org/pdf/2612.10046v1
+
+Published Time: Tue, 08 Dec 2026 04:24:18 GMT
+
+Number of Pages: 12
+
+Markdown Content:
+# CrystalFormer: Conformal Crystal Graph Transformer with Robust Encoding of Periodic Invariance 
+
+## Yingheng Wang 1* , Shufeng Kong 1, John M. Gregoire 2, Carla P. Gomes 1
+
+> 1
+
+Department of Computer Science, Cornell University, USA 
+
+> 2
+
+Liquid Sunlight Alliance, California Institute of Technology, USA 
+
+Abstract 
+
+Machine learning techniques, especially in materials design, hold immense promise for predicting the properties of crys-tal materials and accelerating the discovery of novel crystals with desirable traits. However, crystals obey unique geometric symmetries that must be faithfully encoded in crystal repre-sentations. Although prior work has explored various graph constructions for periodic invariance, their robustness under structural perturbations remains limited. Moreover, effectively capturing 3D angular information in graph-based crystal mod-els remains challenging. We address both challenges in this work. First, we introduce a physically weighted graph con-struction on the Niggli-reduced cell that robustly encodes peri-odic invariance, together with a conformal angle-preservation strategy: each bond angle is encoded by a learnable harmonic map on its intrinsic two-dimensional chart, regularized toward conformality by a scale-invariant discrete Dirichlet energy. Second, we propose CrystalFormer, a graph transformer that is exactly E(3)- and periodically invariant. It applies a unified identity-residual attention convolution to both the atom graph and a chemistry-weighted bond-angle line graph, and incorpo-rates long-range periodic interactions via cell-size-normalized attention over infinite lattice sums of interatomic potentials. Evaluated across five JARVIS-DFT crystal property prediction benchmarks, CrystalFormer achieves the lowest test MAE on all five tasks, reducing prediction error by 4% to 42% relative to the strongest prior baselines, even with a compact 1.55M-parameter variant. Code and data are available on the project page: https://yingheng-wang.com/CrystalFormer 
+
+## Introduction 
+
+Machine learning (ML) offers a powerful means to model intricate physical and chemical interactions in crystalline materials, expediting discovery for sustainable agriculture, low-carbon energy, and electronics. Crystalline materials are governed by two fundamental geometric symmetries: E(3) invariance within the primitive unit cell and periodic invari-ance under lattice shifts and unimodular basis redefinitions. Periodic crystal graphs are widely used to encode these ge-ometric priors for graph neural networks (GNNs) (Xie and Grossman 2018; Louis et al. 2020; Brody, Alon, and Yahav 2021; Schütt et al. 2017; Chen et al. 2019; Choudhary and 
+
+> *
+
+Contact: yingheng@cs.cornell.edu Code: https://github.com/yingheng-wang/CrystalFormer 
+
+DeCost 2021; Yan et al. 2022; Lin et al. 2023). However, standard radius-based multi-edge and k-NN constructions (Xie and Grossman 2018; Ying et al. 2021; Yan et al. 2022) lack robustness across diverse crystal symmetries and small experimental perturbations, Voronoi tessellations suffer from uneven coordination numbers and heavy 3D cost (Voronoi 1908; Ruff et al. 2023), and matrix-form complete crystal invariants (Widdowson and Kurlin 2022; Widdowson et al. 2022; Balasingham, Zamaraev, and Kurlin 2022) remain dif-ficult to combine with chemical identities and compact neigh-borhoods in practice. A second major challenge is capturing 3D bond-angle geometry together with long-range periodicity in a unified architecture. Choudhary and DeCost (2021) introduce a bond-angle line graph (ALIGNN) that yields substantial accuracy gains over distance-only crystal GNNs, but represents each angle only through a fixed cosine basis expansion. Con-versely, Yan et al. (2022) incorporate spherical Bessel func-tions (SBF) and spherical harmonics into a periodic graph transformer, yet observe limited gains in practice, while Lin et al. (2023) model infinite lattice sums of pairwise potentials without explicit bond-angle message passing. This work develops an end-to-end geometric framework that addresses representation robustness, angular fidelity, and multiscale interaction modeling cohesively. Our contribu-tions are fourfold. First, we introduce a deterministic, physi-cally weighted graph construction on the Niggli-reduced cell that preserves exact periodic invariance and local topology un-der small perturbations while achieving low degree variability and 9.8× lower construction time than Voronoi tessellation. Second, we design a conformally regularized angular repre-sentation based on a learnable harmonic map over the intrin-sic 2D chart of each bond-angle triangle, guided by a scale-invariant discrete Dirichlet energy that vanishes if and only if the map is conformal. Third, we propose CrystalFormer, an exactly E(3)- and periodically invariant graph transformer combining a unified identity-residual attention convolution over both the atom graph and a chemistry-weighted bond-angle line graph (Choudhary and DeCost 2021) with a cell-size-normalized long-range potential attention track over infi-nite lattice sums (Lin et al. 2023). Fourth, we present a com-prehensive evaluation on five JARVIS-DFT tasks (Choudhary et al. 2020), achieving state-of-the-art test MAE across all five benchmarks ( 4% –42% lower error than the strongest arXiv:2612.10046v1 [cs.LG] 6 Dec 2026 prior baselines, including with a compact 1.55M-parameter variant) alongside systematic component ablations, geometric analyses, and V100 efficiency benchmarks. 
+
+## Preliminaries 
+
+Crystal Structures and Graphs 
+
+A crystal is an infinite periodic arrangement of atoms gener-ated by a Bravais lattice L and an atomic basis B within a primitive cell P:
+
+L = {T = n1l1 + n2l2 + n3l3 | (n1, n 2, n 3) ∈ Z3}, (1) 
+
+C = {(α, piα(T)) | T ∈ L , (α, riα) ∈ B} , (2) where l1, l2, l3 ∈ R3 are non-coplanar lattice vectors, B =
+
+{(α, riα)}Ni=1 specifies the N basis atoms of species α ∈ A 
+
+at positions riα ∈ R3, and piα(T) = riα + T. A periodic crystal graph G(V, E) places vertices at atomic sites V =
+
+{viα(T) | (α, piα(T)) ∈ C} and constructs edges via either a radius-based multi-edge rule ( ∥piα(T) − pjβ (T′)∥2 ≤ R) or a k-NN rule ( vjβ (T′) ∈ N k(viα(T)) ). 
+
+Physical Symmetries of Crystals 
+
+Definition 1 (E(3) Invariance) . A function f : C → X is E(3)-invariant with respect to the primitive cell iff ∀g ∈
+
+E(3) , f (C′) = f (C), where C′ = {(α, g ◦ piα(T)) | T ∈L, (α, riα) ∈ B} .
+
+Definition 2 (Periodic Invariance) . An E(3)-invariant func-tion f : P → X is periodically invariant iff f (P) =
+
+f (P′) for every unimodular integer change of lattice ba-sis Λ ∈ Z3×3 (det Λ = ±1) and origin shift o ∈ R3, where atomic fractional coordinates transform as Λr iα + o mod-ulo the lattice and the basis transforms as (l1, l2, l3) 7 →
+
+(l1, l2, l3)Λ−1.
+
+## Robust Encoding for Periodic Invariance 
+
+Limitations of Existing Graph Constructions 
+
+Existing periodic graph builders exhibit three structural weak-nesses (Figure 2). First, strict k-NN graphs (Ying et al. 2021; Yan et al. 2022; Lin et al. 2023) break distance ties arbi-trarily at the kth nearest neighbor. In symmetric crystals where multiple equidistant neighbors carry distinct species or bond directions, this introduces stochasticity that breaks peri-odic invariance. Second, hard-cutoff multi-edge graphs (Xie and Grossman 2018; Choudhary and DeCost 2021) are sen-sitive to the small atomic-position deviations common in experimental crystallography (Ackland and Jones 2006): as shown in Figure 2a, a modest displacement ∆r pushes an atom across the sharp cutoff boundary R and drops an edge discontinuously, regardless of how R is tuned. Third, parameter-free Voronoi tessellations (Voronoi 1908) elim-inate the hard cutoff but create wide coordination-number disparities across sites and introduce non-local neighbors across tiny sliver ridges (Figure 2b, Ruff et al. 2023), while incurring steep 3D geometric overhead (Vassiliades, Chatzi-lygeroudis, and Mouret 2017). Including all distance ties via 
+
+dj (i) ≤ dk-min (i) restores determinism, but it ignores chemi-cal bonding scales. We therefore combine canonical lattice reduction with smooth, chemistry-aware neighbor weighting and tie-preserving selection (Figure 2c). 
+
+Proposed Graph Construction Method 
+
+We first transform the unit cell to its canonical Niggli-reduced form (Kˇ rivý and Gruber 1976) so that every downstream geometric quantity depends solely on the underlying crys-tal and never on the arbitrary choice of lattice basis. Let 
+
+dj (i) = ∥piα(T) − pjβ (T′)∥2, with dmin (i) and dk-min (i)
+
+denoting the nearest and kth nearest neighbor distances from atom i. Following Pan et al. (2021), we score ev-ery periodic candidate neighbor within (1 + δ) dkmax -min (i)
+
+(kmax = 14 , δ = 0 .1) using three physical factors—a recip-rocal distance weight wrj , a smooth chemical-shell cutoff wdj ,and an electronegativity weight wej :
+
+wrj (i) = dmin (i)
+
+dj (i) , wej (i) = 1 + λ
+
+r |χ(i) − χ(j)|
+
+3.3 ,
+
+(3) 
+
+wdj (i) = 
+
+
+
+1, dj (i) ≤ dlow ,q
+
+cos π(dj (i)−dlow )2( dhigh −dlow ) , dlow < d j (i) < d high ,
+
+0, otherwise ,
+
+(4) where r(·) and χ(·) denote the covalent radius and Pauling electronegativity, dlow = max( r(i) + r(j) + ∆ low , d min (i)) ,and dhigh = dlow + ∆ high − ∆low . Unlike a hard radius step, 
+
+wdj (i) equals 1 within the inner covalent shell and decays continuously to 0 across (dlow , d high ) (Figure 2c), preventing abrupt edge drops under small atomic displacements while filtering out distant non-bonded neighbors. We form normalized combined weights ˜wj (i) =
+
+wj (i)/ max j′ wj′ (i) with wj (i) = wrj (i) wdj (i) wej (i) and sort the distinct weight levels 1 ≥ w(1) > · · · > w (B) > 0
+
+(w(B+1) = 0 ). Each threshold w(b) defines a tie-preserving candidate set {j | ˜wj (i) ≥ w(b)} scored by the deterministic quarter-circle area 4
+
+> π
+
+R w(b)
+
+> w(b+1)
+
+√1 − x2 dx (Pan et al. 2021), selecting the highest-scoring neighborhood in [kmin , k max ] = [12 , 14] . If fewer than kmin = 12 neighbors are selected, we deterministically top up with the nearest remaining candi-dates (including all distance ties). Finally, to explicitly en-code lattice periodicity (Yan et al. 2022), we symmetrize all edges and add 12 periodic self-loops per atom along 
+
+±l1, ±l2, ±l3, ±(l2 +l3), ±(l1 +l3), ±(l1 +l2) of the Niggli-reduced cell. Tie-breaking constants and corpus-level degree and triplet statistics are detailed in Appendix B. 
+
+## Preserving Implicit Angular Information 
+
+Although relative edge vectors ⃗ e ki ,⃗ e kj implicitly deter-mine every bond angle ∠ikj via cos ∠ikj =⃗ e ki ·⃗e kj /(∥⃗e ki ∥∥ ⃗e kj ∥), deep message-passing networks operat-ing on scalar distances alone can distort or attenuate lo-cal angular geometry across layers. In differential geom-etry, conformal maps preserve local angles and length ra-tios and arise as minimizers of the 2D Dirichlet energy 
+
+ED (u) = 12
+
+R 
+
+> Ω
+
+∥∇ u∥2 dV (Nehari 2012; Schinzinger and Laura 2012; Wu and Yau 2020). Rather than applying an ap-proximate Dirichlet penalty on the full 3D crystal graph, we Legend: Learnable layer Normalization / activation Fixed geometric op Training-only regularizer 
+
+(a) Graph & Line-Graph Construction (b) Invariant Embedding & Conformal Regularizer (c) Attention Convolution (AttnConv) (d) Overall CrystalFormer Pipeline                                                           
+
+> CNiggli cell Reciprocal wr
+> Distance wd
+> Electroneg. we
+> dij , r i, χ i
+> Product & norm. ˜w
+> Quarter-circle Top-up kmin =12
+> 12 Self-loops
+> G(V,E)
+> Chemistry-weighted triplets ( ωki,kj = ˜ wi˜wj>0)L(G)
+> xi
+> CGCNN
+> Linear ∥
+> ˜si(site pot.) MLP +h(0)
+> i
+> dij Bessel RBF (16) MLP z(0)
+> ij ⃗eki ⃗ekj
+> 2D Chart Harmonic f
+> (H+ MLP) Proj Wt
+> [eki ∥ekj ∥⊙ ]
+> eki ,ekj
+> t(0)
+> ki,kj
+> Dirichlet energy RDadded to loss as λRD
+> h(l)
+> u
+> h(l)
+> v
+> z(l)
+> uv
+> QKVWz
+> ∥∥∥
+> ×3
+> ⊙LN
+> ασ
+> W1⊙W2LN Σ
+> ∑
+> vwuv (·)
+> BN SiLU
+> +
+> identity skip h(l+1)
+> u
+> Ah u+Bh v+Cz uv BN SiLU +z(l+1)
+> uv
+> Graph construction Embedding block Line + Atom + Pot. Line + Atom block Atom block Mean pool + MLP
+> C×2
+> ×2
+> ×4ˆy
+> Line + Atom Block
+> AttnConv on L(G)
+> AttnConv on G
+> z
+> Atom block applies Gstep only
+> Long-Range Track (Blocks 1–2)
+> ˜Φij
+> lattice sums MLP AttnConv (mean, N×N)
+> WoSiLU(BN( ·)) (zero-init) +hi
+
+Figure 1: Architecture overview of CrystalFormer. (a) Deterministic Niggli-reduced graph G and chemistry-weighted line graph L(G). (b) Invariant atom, bond, and harmonic-chart triplet embeddings with the training-only Dirichlet regularizer RD.(c) Unified identity-residual attention convolution ( AttnConv ) shared in form across L(G) and G. (d) Full 8-block pipeline combining four line-graph blocks, four atom-graph blocks, a cell-size-normalized long-range potential track after blocks 1–2, and mean-pool readout. apply conformal mapping theory directly where it is exact: on the intrinsic 2D Euclidean chart of each bond-angle triangle. 
+
+Intrinsic Chart and Harmonic Map For an ordered pair of distinct edges ⃗e ki ,⃗ e kj sharing source vertex vk, we embed triangle (vk, v i, v j ) in R2 up to isometry: 
+
+ck = (0 , 0) , ci = ∥⃗e ki ∥ (1 , 0) ,
+
+cj = ∥⃗e kj ∥ (cos ∠ikj, sin ∠ikj ). (5) A shared learnable map f : R2 → Rd (linear map H plus bias-free two-layer MLP) embeds the chart into feature space, producing strictly E(3)-invariant edge images: 
+
+eki = f (ci) − f (ck), ekj = f (cj ) − f (ck). (6) 
+
+Discrete Dirichlet Conformal Regularizer Let fT be the unique affine map agreeing with f on triangle T =(ck, ci, cj ). Its discrete Dirichlet energy is 
+
+ED,T = 14
+
+
+
+cot ∠ikj ∥ekj − eki ∥2
+
++ cot ∠kij ∥ekj ∥2 + cot ∠kji ∥eki ∥2
+
+,
+
+(7) and the area of its image triangle (Eck et al. 1995) is AT = 
+
+> 12
+
+(∥eki ∥2∥ekj ∥2 − (eki · ekj )2)1/2.
+
+Proposition 1 (Conformal Optimality and Scale Invariance) .
+
+For every non-degenerate intrinsic chart triangle T with domain area Adom > 0 and affine interpolant fT having Jacobian singular values σ1 ≥ σ2 ≥ 0,
+
+ED,T − AT = 12 (σ1 − σ2)2Adom ≥ 0, (8) 
+
+with equality if and only if fT is conformal ( σ1 = σ2). More-over, the normalized distortion 1 − AT /E D,T = ( σ1 −
+
+σ2)2/(σ21 + σ22 ) ∈ [0 , 1] is strictly invariant under global rescaling f 7 → γf (γ > 0), preventing trivial collapse to a constant map. 
+
+(Proof in Appendix A.) Averaging the normalized distor-tion over non-collinear triplets ( sin ∠ikj > 10 −3) in a batch with triplet weights ωT yields the training regularizer 
+
+RD =
+
+P  
+
+> T∈T
+
+ωT (1 − AT /E D,T )
+
+P  
+
+> T∈T
+
+ωT
+
+∈ [0 , 1] , (9) added to the task loss with weight λ = 0 .1 during training and omitted at inference. 
+
+Chemistry-Weighted Triplets Rather than capping triplets by an arbitrary rank cutoff ( k shortest bonds), we reuse the normalized physical neighbor weights ˜w from our graph (a) Hard-Cutoff Multi-Edge ( R = 0.70 ) (b) Voronoi Tessellation (c) Ours (Smooth wd)  
+
+> Unperturbed (CN = 4)
+> CAB
+> CA
+> R
+> Perturbed (CN: 4 → 3)
+> CAB
+> CA
+
+×                          
+
+> Unequal CN & Sliver Faces
+> CCCAB
+> CA
+> CN=4 CN=6
+> Perturbed (CN: 4 → 4, Preserved)
+> CAB
+> CA
+> dlow
+> dhigh
+> Small displacement Δrbreaks bonds across RJARVIS-1k: CV 0.24, CN 4–30, 117.5 ms JARVIS-1k: CV 0.14, CN ≥12, 12.0 ms
+> Δr
+> Legend: Atom AAtom B(center) Atom C(perturbed) Unit cell Cutoff R×Broken edge Sliver ridge ABC
+
+Figure 2: Comparison of periodic crystal graph constructions on an identical 2D ternary crystal. (a) Hard-cutoff multi-edge (R=0 .70 ): a small displacement ∆r of species C pushes a neighbor across the sharp boundary R, breaking a bond ( ×, CN 
+
+4 → 3). (b) Exact Voronoi tessellation: distinct sites inside the same cell receive markedly different coordination numbers (CN 
+
+= 4 vs. 6), and tiny sliver ridges connect distant non-bonded atoms (JARVIS-1k: degree CV 0.24 , CN 4–30 , 117 .5 ms/structure). (c) Our physically weighted construction under the exact same perturbation ∆r: the smooth chemical-shell decay wd from 
+
+dlow to dhigh avoids sharp step discontinuities and excludes distant sliver neighbors, preserving local topology (CN 4 → 4, with JARVIS-1k degree CV 0.14 , CN ≥ 12 , and 12 .0 ms/structure). construction to define continuous triplet weights: 
+
+ωki,kj = ˜ wi(k) ˜ wj (k). (10) All ordered distinct pairs at vk with ωki,kj > 0 (bonds within the chemical first shell d < d high ) form the edges of the bond-angle line graph L(G). Because wd decays smoothly to zero at dhigh , triplets fade continuously without rank discontinu-ities while reducing the average triplet count on JARVIS-DFT by 38% compared to a cap-12 rule (Appendix B). 
+
+## CrystalFormer 
+
+CrystalFormer (Figure 1) brings together our Niggli-reduced graph construction and conformally regularized harmonic chart features within a unified multiscale graph transformer. It comprises three coupled architectural building blocks: (i) a chemistry-weighted bond-angle line graph (Choudhary and DeCost 2021), (ii) a unified identity-residual attention convo-lution ( AttnConv ) shared in form across both L(G) and G,and (iii) a cell-size-normalized long-range potential attention track over infinite lattice sums (Lin et al. 2023). To examine accuracy–efficiency trade-offs, we study two model widths: a compact CrystalFormer-S ( d = 76 , 1.55M parameters) and a full-width CrystalFormer-L ( d = 128 , 4.35M parameters). 
+
+Embedding Block Atoms are initialized from 92-dimensional CGCNN chemical descriptors (Xie and Gross-man 2018) projected to h(0)  
+
+> i
+
+∈ Rd. Bond distances dij are expanded into z(0)  
+
+> ij
+
+∈ Rd via 16 learnable radial Bessel func-tions (Gasteiger, Groß, and Günnemann 2020) followed by a 2-layer SiLU MLP. Each bond-angle triplet receives an initial feature from the harmonic edge images (Equation (6)): 
+
+t(0)  
+
+> ki,kj
+
+= Wt (eki ∥ ekj ∥ eki ⊙ ekj ) , (11) where ∥ denotes concatenation and ⊙ element-wise product. 
+
+Attention Convolution ( AttnConv ) For a generic graph with node states hu and edge states zuv (instantiated with dis-tinct parameters on G and L(G)), we form triple-concatenated queries, keys, and values capturing self, neighbor, and edge interactions jointly: 
+
+q(l) 
+
+> uv
+
+=
+
+
+
+Q(l)h(l) 
+
+> u
+
+∥ Q(l)h(l) 
+
+> u
+
+∥ Q(l)h(l)
+
+> u
+
+
+
+,
+
+k(l) 
+
+> uv
+
+=
+
+
+
+K(l)h(l) 
+
+> u
+
+∥ K(l)h(l) 
+
+> v
+
+∥ W(l) 
+
+> z
+
+z(l)
+
+> uv
+
+
+
+,
+
+v(l) 
+
+> uv
+
+=
+
+
+
+V(l)h(l) 
+
+> u
+
+∥ V(l)h(l) 
+
+> v
+
+∥ W(l) 
+
+> z
+
+z(l)
+
+> uv
+
+
+
+.
+
+(12) Attention gates and edge-conditioned messages are computed over four heads ( dk = 3 d/ 4 per head) as 
+
+α(l) 
+
+> uv
+
+= q(l) 
+
+> uv
+
+⊙ k(l)
+
+> uv
+
+√dk
+
+,
+
+m(l) 
+
+> uv
+
+= W(l)1 v(l) 
+
+> uv
+
+⊙ σ
+
+
+
+fLN 
+
+
+
+α(l)
+
+> uv
+
+ 
+
+,
+
+(13) 0 1 2 3 4 5 6 7 8              
+
+> Layer index ℓ(0 = input, 8 = output)
+> 0.00 0.25 0.50 0.75 1.00 1.25 1.50
+> ‖∇ h(ℓ)̄ h(8) ‖2
+> 7.8 ×stronger gradient at ℓ= 0
+> (a) Backward Gradient Flow Across 8 AttnConv Layers
+> Identity residual (CrystalFormer) Learned linear skip
+> 216 32 48 64
+> Primitive unit-cell size N(atoms)
+> 010 20 30
+> Pre-BN aggregate RMS
+> 20.9 ×RMS growth (N= 2 → 64 )
+> Cell-size invariant
+> O(1) (0.5–0.8)
+> (b) Potential-Track Pre-BN RMS vs. Unit-Cell Size
+> Unnormalized sum aggregation Mean aggregation (CrystalFormer)
+
+Figure 3: Gradient-flow and unit-cell scaling properties of CrystalFormer’s architectural choices (mean ± std over 20 random trials, d=76 ). (a) Identity residuals in AttnConv (Equation (14)) maintain uniform backward gradient norms across 8 layers, delivering a 7.8× stronger gradient signal at layer 0 than learned linear skip projections ( 1.030 vs. 0.131 ). (b) Mean aggregation in the N × N complete-graph potential track keeps pre-BN aggregate RMS bounded at O(1) across unit-cell sizes N ∈ [2 , 64] ,whereas unnormalized summation scales by 20 .9×.followed by weighted aggregation, an identity-residual node update, and an edge-state update: 
+
+m(l) 
+
+> u
+
+= X
+
+> v∈N u
+
+wuv fLN 
+
+
+
+W(l)2 m(l)
+
+> uv
+
+
+
+,
+
+h(l+1)  
+
+> u
+
+= h(l) 
+
+> u
+
++ SiLU 
+
+
+
+fBN 
+
+
+
+m(l)
+
+> u
+
+ 
+
+,
+
+z(l+1)  
+
+> uv
+
+= z(l) 
+
+> uv
+
++ SiLU  fBN 
+
+ A(l)h(l)
+
+> u
+
++ B(l)h(l) 
+
+> v
+
++ C(l)z(l)
+
+> uv
+
+ ,
+
+(14) where wuv is the smooth cosine envelope 12 (cos( πd uv /c ) + 1) I[duv < c ] (c = 8 Å) on G and the chemistry-weighted triplet weight ωki,kj (Equation (10)) on L(G). Passing h(l)
+
+> u
+
+through an identity residual rather than a learned linear pro-jection W(l) 
+
+> s
+
+h(l) 
+
+> u
+
+avoids compounding random matrix con-tractions Q
+
+> l
+
+(W(l) 
+
+> s
+
+)⊤ during backpropagation, maintaining 
+
+7.8× stronger gradient signal at layer 0 across eight blocks (Figure 3a). 
+
+Block Schedule, Long-Range Track, and Readout Crys-talFormer stacks four line-graph blocks—each updating bond representations via AttnConv on L(G) followed by atom representations via AttnConv on G—and four subsequent atom-graph blocks. To capture long-range periodic electro-statics and dispersion beyond local cutoffs, we compute the infinite lattice sums of Coulomb ( 1/r ), London dispersion (1/r 6), and Pauli repulsion ( e−αr ) potentials Φij ∈ R3 over all N × N atom pairs in the primitive cell (Lin et al. 2023), transformed via signed-log, winsorization, and training-set standardization into ˜Φij and site sums ˜si (Appendix B). Site potentials refine the initial atom embeddings via a zero-initialized residual MLP, h(0)  
+
+> i
+
+← h(0)  
+
+> i
+
++ MLP (h(0)  
+
+> i
+
+∥ ˜si).After each of the first two blocks, we apply AttnConv 
+
+(Equations (12) and (13)) on the N × N complete cell graph with edge features ϕij = MLP ( ˜Φij ) and mean aggrega-tion mi = 1
+
+> N
+
+PNj=1 fLN (W2mij ), adding a zero-initialized residual hi ← hi + Wo SiLU (fBN (mi)) . Because each pairwise message is normalized by fLN to O(1) norm, aver-aging over the N basis atoms ensures consistent activation scale across primitive cells of vastly different sizes, avoiding the 20 .9× pre-BN RMS growth from N =2 to N =64 that arises under unnormalized summation (Figure 3b). Finally, crystal-level properties are predicted by mean-pooling atom embeddings followed by a 2-layer SiLU MLP. 
+
+Proposition 2 (Exact Geometric Invariance) . CrystalFormer defines a function F (P) that is strictly E(3)-invariant with respect to the primitive cell, strictly periodically invariant (Definitions 1 and 2), and invariant to permutations of the basis atoms. 
+
+The stage-by-stage proof and float64 numerical verifica-tion across seven prototype crystals under simultaneous 3D rotation, reflection, origin shift, unimodular basis change, and atom permutation (maximum discrepancy 2.44 × 10 −15 )appear in Appendix A. 
+
+## Experiments 
+
+Experimental Setup 
+
+We evaluate CrystalFormer on five JARVIS-DFT (Choudhary et al. 2020) tasks (DFT-2021.8.18 3D, 55,723 entries): OPT and MBJ bandgaps, total energy, formation energy, and en-ergy above hull (Ehull), following the exact 80/10/10 splits of Yan et al. (2022); Lin et al. (2023) (44,578 training crystals on OPT/total/formation energy, 44,296 on Ehull, and 14,537 on MBJ). We compare against seven representative crystal models—CGCNN (Xie and Grossman 2018), SchNet (Schütt et al. 2017), MEGNet (Chen et al. 2019), GATGNN (Louis et al. 2020), ALIGNN (Choudhary and DeCost 2021), Mat-former (Yan et al. 2022), and PotNet (Lin et al. 2023)—repro-ducing the three strongest baselines (ALIGNN, Matformer, and PotNet) using their official implementations on our exact verified split. CrystalFormer uses a single unified AdamW + OneCycleLR recipe across all tasks (L1 loss + 0.1 RD,Bandgap (OPT) Bandgap (MBJ) Total Energy Formation Energy Ehull Method Params eV eV eV/atom eV/atom eV CGCNN (2018) 0.08M 0.20 0.41 0.078 0.063 0.17 SchNet (2017) 0.46M 0.19 0.43 0.047 0.045 0.14 MEGNet (2019) 0.17M 0.15 0.34 0.058 0.047 0.08 GATGNN (2020) 0.13M 0.17 0.51 0.056 0.047 0.12 ALIGNN (2021) 4.03M 0.1241 0.3342 0.0311 0.0305 0.0667 Matformer (2022) 2.88M 0.1392 0.3080 0.0357 0.0321 0.0670 PotNet (2023) 1.75M 0.1216 0.2883 0.0296 0.0283 0.0558 
+
+CrystalFormer-S 1.55M 0.1162 ±0.0023 0.2688 ±0.0128 0.0276 ±0.0004 0.0271 ±0.0001 0.0341 ±0.0002 
+
+CrystalFormer-L 4.35M 0.1180 ±0.0018 0.2690 ±0.0048 0.0274 ±0.0002 0.0269 ±0.0001 0.0322 ±0.0010 
+
+Table 1: Test MAE ( ↓) on the five JARVIS-DFT tasks using the splits of Yan et al. (2022). Models above the first rule show published results. Models below are evaluated on the exact same split using their official implementations (four decimal places), with CrystalFormer reporting mean ± sample std over three seeds. Params lists trainable parameters of each model’s released default configuration (full reproduction details in Appendix C). Best in bold, second best underlined. Bandgap (OPT) Bandgap (MBJ) Total Energy Form. Energy Ehull 
+
+> 0.50 0.75 1.00 1.25
+> MAE / best prior baseline (  ↓ )
+> -42%
+
+(a) Normalized Test MAE Across Five JARVIS-DFT Tasks           
+
+> ALIGNN (4.03M) Matformer (2.88M) PotNet (1.75M) CrystalFormer-S (1.55M) CrystalFormer-L (4.35M)
+> 123456
+> Inference throughput ( ×10 3crystals/s, V100, ↑)
+> 0.03 0.04 0.05 0.06 0.07
+> Ehull test MAE (eV,  ↓ )
+> ↘Better (faster & lower MAE)
+> ALIGNN (4.03M, 0.0667) Matformer (2.88M, 0.0670) PotNet (1.75M, 0.0558)
+> CrystalFormer-S (1.55M, 0.0341) CrystalFormer-L (4.35M, 0.0322)
+
+(b) V100 Accuracy–Throughput Frontier (Ehull) 
+
+Figure 4: Performance and efficiency summary on JARVIS-DFT. (a) Test MAE of modern crystal models normalized to the strongest prior baseline on each task (lower is better, with error bars showing three-seed std for CrystalFormer). Both CrystalFormer-S (1.55M) and CrystalFormer-L (4.35M) improve upon all prior models across all five properties, cutting Ehull error by 42% . (b) V100 accuracy–throughput Pareto frontier on Ehull (inference throughput from Table 4, marker area scaled by parameter count): both CrystalFormer-S and CrystalFormer-L lie strictly on the frontier. batch size 64, max LR 10 −3, 300 epochs on the four 44k tasks, and 600 epochs with EMA 0.999 on the smaller MBJ task), reporting mean ± sample std over three model seeds ({42 , 7, 123 }) selected by validation MAE. Complete dataset statistics, hyperparameters, baseline reproduction protocols, and exact parameter breakdowns appear in Appendix C. 
+
+Main Results 
+
+Table 1 and Figure 4a show that CrystalFormer achieves the lowest test MAE across all five JARVIS-DFT tasks, out-performing distance-only crystal GNNs (CGCNN, SchNet, MEGNet, GATGNN), explicit line-graph models (ALIGNN), periodic graph transformers (Matformer), and infinite-potential models (PotNet). Relative to the strongest prior baseline on each task, CrystalFormer reduces MAE by 42 .3% 
+
+on Ehull ( 0.0322 vs. 0.0558 , CrystalFormer-L), 7.4% on to-tal energy ( 0.0274 vs. 0.0296 , L), 6.8% on MBJ bandgap (0.2688 vs. 0.2883 for S, while L reaches 0.2690 with 2.7×
+
+tighter seed variance), 4.9% on formation energy ( 0.0269 vs. 
+
+0.0283 , L), and 4.4% on OPT bandgap ( 0.1162 vs. 0.1216 ,S). These improvements stem from combining robust periodic geometry, conformal angular features, and multiscale atten-tion rather than model size or training budget: CrystalFormer-S ( 1.55 M parameters) is smaller than ALIGNN ( 4.03 M), Matformer ( 2.88 M), and PotNet ( 1.75 M), and trains for 300 epochs on the four large tasks, yet surpasses every prior base-line on all five tasks across every individual random seed (per-seed breakdown in Appendix D). Scaling width from d=76 
+
+to d=128 (CrystalFormer-L, 4.35 M) further lowers error on all three thermodynamic energy tasks—most prominently on Ehull ( 0.0322 vs. 0.0341 )—while maintaining strong accu-racy with reduced variance on both bandgaps. Bandgap (OPT) Bandgap (MBJ) Total Energy Formation Energy Ehull Variant Params eV eV eV/atom eV/atom eV 
+
+CrystalFormer-L 4.35M 0.1180 ±0.0018 0.2690 ±0.0048 0.0274 ±0.0002 0.0269 ±0.0001 0.0322 ±0.0010 
+
+linear skip & sum pot. aggr. 4.65M 0.1235 ±0.0008 0.2871 ±0.0063 0.0299 ±0.0006 0.0291 ±0.0004 0.0359 ±0.0011 
+
+triplets among 12 shortest bonds 4.65M 0.1249 ±0.0015 0.2975 ±0.0062 0.0307 ±0.0007 0.0288 ±0.0005 0.0329 ±0.0004 
+
+w/o long-range potential track 4.07M 0.1232 ±0.0001 0.3001 ±0.0135 0.0293 ±0.0003 0.0287 ±0.0003 0.0406 ±0.0009 
+
+edge-gated conv., matched params 4.72M 0.1256 ±0.0022 0.2966 ±0.0045 0.0345 ±0.0003 0.0331 ±0.0005 0.0441 ±0.0009 
+
+CrystalFormer-S 1.55M 0.1162 ±0.0023 0.2688 ±0.0128 0.0276 ±0.0004 0.0271 ±0.0001 0.0341 ±0.0002 
+
+linear skip & sum pot. aggr. 1.66M 0.1244 ±0.0028 0.2723 ±0.0089 0.0298 ±0.0007 0.0295 ±0.0003 0.0379 ±0.0020 
+
+triplets among 12 shortest bonds 1.66M 0.1198 ±0.0026 0.2969 ±0.0007 0.0312 ±0.0006 0.0289 ±0.0004 0.0387 ±0.0005 
+
+w/o line graph, matched params 1.70M 0.1273 ±0.0027 0.2984 ±0.0051 0.0319 ±0.0003 0.0307 ±0.0007 0.0379 ±0.0016 
+
+edge-gated conv., matched params 1.68M 0.1281 ±0.0025 0.2929 ±0.0009 0.0351 ±0.0003 0.0338 ±0.0003 0.0496 ±0.0024 
+
+Table 2: Component ablations on JARVIS-DFT (test MAE, same split as Table 1, three-seed mean ± std). Indentation shows the reference variant modified by each ablation. Specifically, “linear skip & sum pot. aggr.” replaces the identity residual (Equation (14)) and mean potential aggregation, and doubly indented rows ablate individual components relative to that variant (single-factor controls in Appendix D). 
+
+Time ( ↓) Graph Size Variability ( ↓)Methods ms/structure # edges CV of degree Voronoi 117.5 150.3 0.24 
+
+Ours 12.0 138.1 0.14 
+
+Table 3: Graph construction efficiency on 1,000 random JARVIS crystals (single CPU thread). Here, # edges counts directed neighbor edges (excluding our 12 self-loops/atom), and CV of degree measures neighborhood-size variability. 
+
+Params MAE ( ↓) Train ( ↓) Infer ( ↑)Methods eV s/epoch samples/s ALIGNN 4.03M 0.3342 23.1 1,374 Matformer 2.88M 0.3080 17.7 2,721 PotNet 1.75M 0.2883 9.4 5,669 CrystalFormer-S 1.55M 0.2688 10.0 5,265 
+
+CrystalFormer-L 4.35M 0.2690 14.2 4,044 
+
+Table 4: Efficiency on bandgap (MBJ) on one NVIDIA V100 (16 GB), batch size 64. MAE is from Table 1, Train reports mean s/epoch over 14,537 crystals, and Infer reports forward throughput over 1,817 test crystals. Best in bold, second best underlined. 
+
+Ablation Studies 
+
+Architecture Components (Table 2) Each core compo-nent of CrystalFormer contributes meaningfully across elec-tronic and thermodynamic targets. First, explicit bond-angle message passing is indispensable: removing the line graph at matched parameter count raises error by 10% on MBJ (0.2984 vs. 0.2723 ), 7% on total energy, 4% on formation en-ergy, and 2% on OPT bandgap. Second, chemistry-weighted triplets match or outperform cap-12 rank triplets on average (improving MBJ by 4% –9% and total energy by 3% –5% )while requiring 38% fewer triplets per atom. Third, unified attention convolution outperforms ALIGNN’s edge-gated 
+
+Graph Construction Robustness Edges/atom MAE ( ↓)Multi-edge ( R=4 Å) × 28.8 0.2993 ±0.0090 
+
+Multi-edge ( R=5 Å) × 45.1 0.2796 ±0.0068 
+
+k-NN ( k=12 ) × 24.3 0.2857 ±0.0059 
+
+Modified k-NN ( k=12 ) ✓ 24.7 0.2814 ±0.0033 
+
+Ours ✓ 24.3 0.2723 ±0.0089 
+
+Table 5: Graph-construction ablation on bandgap (MBJ) us-ing the linear-skip / sum-aggregation CrystalFormer-S variant of Table 2 (three-seed test MAE in eV, where edges/atom include 12 self-loops). With the full CrystalFormer-S archi-tecture, our graph reaches 0.2688 ± 0.0128 eV (Table 1). convolution at matched parameters on every task—by 14% –
+
+31% across the three energy tasks—demonstrating that the attention mechanism’s advantage is architectural rather than parametric. Fourth, the long-range potential track captures global electrostatic and dispersion physics critical for stabil-ity and electronic structure, with its removal degrading Ehull by 13% and MBJ by 5% . Fifth, identity residuals and mean potential aggregation are vital for deep gradient propaga-tion and cell-size invariance (Figure 3): replacing them with learned linear skip projections and unnormalized summa-tion increases parameter count ( 1.55 M → 1.66 M for S and 
+
+4.35 M → 4.65 M for L) while degrading MAE by 5% –11% 
+
+across tasks (single-factor controls in Appendix D). 
+
+Graph Construction (Table 5) Holding architecture, triplet weighting, self-loops, and data split fixed on MBJ, our physically weighted graph achieves the lowest er-ror ( 0.2723 eV), outperforming size-matched multi-edge (R=4 Å, +10% , Welch t=3 .7) and strict k-NN ( +5% ,
+
+t=2 .2) graphs as well as tie-inclusive k-NN and dense 
+
+R=5 Å graphs ( +3% ). Notably, among size-matched graphs, the two deterministic, periodically invariant constructions are also the two most accurate. Efficiency 
+
+Graph Construction (Table 3) On 1,000 random JARVIS crystals (single CPU thread), our Niggli-reduced graph con-struction takes 12 .0 ms/structure— 9.8× faster than Voronoi tessellation ( 117 .5 ms)—while producing slightly fewer di-rected neighbor edges ( 138 .1 vs. 150 .3) and much lower degree variability (CV 0.14 vs. 0.24 , never fewer than 12 neighbors vs. as few as 4). 
+
+Model Training and Inference (Table 4 and Figure 4b) 
+
+On one NVIDIA V100 (16 GB, batch size 64) on MBJ, CrystalFormer-S trains in 10 .0 s/epoch— 2.3× faster than ALIGNN ( 23 .1 s), 1.8× faster than Matformer ( 17 .7 s), and within 7% of PotNet ( 9.4 s, which omits explicit bond-angle updates). At inference, CrystalFormer-S achieves 
+
+5, 265 crystals/s ( 3.8× ALIGNN, 1.9× Matformer, and 93% 
+
+of PotNet), while CrystalFormer-L reaches 4, 044 crystals/s. Details are summarized in Appendix D. 
+
+## Related Work 
+
+Crystal Graph Neural Networks and Periodic Invariance 
+
+Early crystal property predictors such as CGCNN (Xie and Grossman 2018), SchNet (Schütt et al. 2017), MEGNet (Chen et al. 2019), and GATGNN (Louis et al. 2020) represent peri-odic solids as radius-cutoff or k-NN multi-edge graphs over the unit cell, encoding pairwise interatomic distances via radial basis expansions. Because hard cutoffs are fragile un-der atomic displacements and strict k-NN breaks distance ties non-deterministically, subsequent works have explored Voronoi tessellations (Ruff et al. 2023), tie-inclusive k-NN with lattice self-loops in Matformer (Yan et al. 2022), and mathematically complete point-set invariants such as Point-wise Distance Distributions (Widdowson and Kurlin 2022; Balasingham, Zamaraev, and Kurlin 2022). Our Niggli-reduced, physically weighted construction combines the determinism and exact periodic invariance of canonical representations with smooth chemical-shell weight-ing and bounded coordination numbers at 9.8× lower cost than Voronoi tessellation. 
+
+Angular Geometry and Long-Range Interactions Cap-turing three-body bond angles markedly improves crystal property prediction, as demonstrated by ALIGNN (Choud-hary and DeCost 2021) via an edge-gated atomistic line graph and by directional message passing in molecular graphs (Gasteiger, Groß, and Günnemann 2020). However, ALIGNN encodes angles through a fixed cosine basis with substantial runtime overhead, whereas periodic graph trans-formers such as Matformer (Yan et al. 2022) observed limited benefit from spherical-harmonic angular terms. In parallel, PotNet (Lin et al. 2023) captures infinite-range periodic in-teractions through Ewald-style lattice sums of Coulomb, dis-persion, and repulsion potentials without explicit angular message passing. CrystalFormer unifies all three axes—conformal harmonic-chart angular encodings over a chemistry-weighted line graph, unified identity-residual attention convolutions, and cell-size-normalized infinite-potential attention—within a single coherent, strictly invariant architecture. 
+
+## Conclusion 
+
+We presented a robust, deterministic crystal graph con-struction on the Niggli-reduced cell, a conformally regular-ized harmonic chart encoding for bond angles, and Crystal-Former—an exactly E(3)- and periodically invariant graph transformer combining unified identity-residual attention convolutions over the atom graph and chemistry-weighted line graph with cell-size-normalized long-range potential attention. Across all five JARVIS-DFT benchmarks, Crys-talFormer achieves state-of-the-art accuracy—reducing test MAE by 4% to 42% relative to the strongest prior base-lines—while maintaining fast training and inference even in a compact 1.55M-parameter configuration. Extending confor-mal harmonic angle charts and cell-size-normalized potential attention to equivariant interatomic potentials and generative crystal modeling is a promising direction for future work. 
+
+## Acknowledgements 
+
+This project is partially supported by the Eric and Wendy Schmidt AI in Science Postdoctoral Fellowship (a Schmidt Futures program), the National Science Foundation, the Air Force Office of Scientific Research, the Department of Energy (DOE), and the Toyota Research Institute (TRI). 
+
+## References 
+
+Ackland, G.; and Jones, A. 2006. Applications of local crystal structure measures in experiment and simulation. Physical Review B , 73(5): 054104. Balasingham, J.; Zamaraev, V.; and Kurlin, V. 2022. Compact Graph Representation of molecular crystals using Point-wise Distance Distributions. arXiv preprint arXiv:2212.11246 .Brody, S.; Alon, U.; and Yahav, E. 2021. How Attentive are Graph Attention Networks? In International Conference on Learning Representations .Chen, C.; Ye, W.; Zuo, Y.; Zheng, C.; and Ong, S. P. 2019. Graph Networks as a Universal Machine Learning Frame-work for Molecules and Crystals. Chemistry of Materials ,31(9): 3564–3572. Choudhary, K.; and DeCost, B. 2021. Atomistic Line Graph Neural Network for improved materials property predictions. 
+
+npj Computational Materials , 7(1): 1–8. Choudhary, K.; Garrity, K. F.; Reid, A. C.; DeCost, B.; Biac-chi, A. J.; Hight Walker, A. R.; Trautt, Z.; Hattrick-Simpers, J.; Kusne, A. G.; Centrone, A.; et al. 2020. The joint auto-mated repository for various integrated simulations (JARVIS) for data-driven materials design. npj Computational Materi-als , 6(1): 1–13. Eck, M.; DeRose, T.; Duchamp, T.; Hoppe, H.; Lounsbery, M.; and Stuetzle, W. 1995. Multiresolution analysis of arbi-trary meshes. In Proceedings of the 22nd annual conference on Computer graphics and interactive techniques , 173–182. Gasteiger, J.; Groß, J.; and Günnemann, S. 2020. Direc-tional message passing for molecular graphs. arXiv preprint arXiv:2003.03123 .Kˇ rivý, I.; and Gruber, B. 1976. A unified algorithm for de-termining the reduced (Niggli) cell. Acta Crystallographica Section A , 32(2): 297–298. Lévy, B.; Petitjean, S.; Ray, N.; and Maillot, J. 2023. Least squares conformal maps for automatic texture atlas genera-tion. In Seminal Graphics Papers: Pushing the Boundaries, Volume 2 , 193–202. ACM. Lin, Y.; Yan, K.; Luo, Y.; Liu, Y.; Qian, X.; and Ji, S. 2023. Efficient Approximations of Complete Interatomic Potentials for Crystal Property Prediction. arXiv preprint arXiv:2306.10045 .Louis, S.-Y.; Zhao, Y.; Nasiri, A.; Wang, X.; Song, Y.; Liu, F.; and Hu, J. 2020. Graph convolutional neural networks with global attention for improved materials property prediction. 
+
+Physical Chemistry Chemical Physics , 22(32): 18141–18148. Nehari, Z. 2012. Conformal mapping . Courier Corporation. Pan, H.; Ganose, A. M.; Horton, M.; Aykol, M.; Persson, K. A.; Zimmermann, N. E.; and Jain, A. 2021. Benchmark-ing coordination number prediction algorithms on inorganic crystal structures. Inorganic chemistry , 60(3): 1590–1603. Ruff, R.; Reiser, P.; Stühmer, J.; and Friederich, P. 2023. Connectivity Optimized Nested Graph Networks for Crystal Structures. arXiv preprint arXiv:2302.14102 .Schinzinger, R.; and Laura, P. A. 2012. Conformal mapping: methods and applications . Courier Corporation. Schütt, K.; Kindermans, P.-J.; Sauceda Felix, H. E.; Chmiela, S.; Tkatchenko, A.; and Müller, K.-R. 2017. SchNet: A Continuous-filter Convolutional Neural Network for Model-ing Quantum Interactions. Advances in Neural Information Processing Systems , 30. Vassiliades, V.; Chatzilygeroudis, K.; and Mouret, J.-B. 2017. Using centroidal voronoi tessellations to scale up the multi-dimensional archive of phenotypic elites algorithm. IEEE Transactions on Evolutionary Computation , 22(4): 623–630. Voronoi, G. 1908. Nouvelles applications des paramètres continus à la théorie des formes quadratiques. Deuxième mé-moire. Recherches sur les parallélloèdres primitifs. Journal für die reine und angewandte Mathematik (Crelles Journal) ,1908(134): 198–287. Widdowson, D.; and Kurlin, V. 2022. Resolving the data am-biguity for periodic crystals. Advances in Neural Information Processing Systems , 35: 24625–24638. Widdowson, D.; Mosca, M. M.; Pulido, A.; Cooper, A. I.; and Kurlin, V. 2022. Average Minimum Distances of peri-odic point sets-foundational invariants for mapping periodic crystals. MATCH Communications in Mathematical and in Computer Chemistry , 87(3): 529–559. Wu, T.; and Yau, S.-T. 2020. Computing harmonic maps and conformal maps on point clouds. arXiv preprint arXiv:2009.09383 .Xie, T.; and Grossman, J. C. 2018. Crystal Graph Convo-lutional Neural Networks for an Accurate and Interpretable Prediction of Material Properties. Physical review letters ,120(14): 145301. Yan, K.; Liu, Y.; Lin, Y.; and Ji, S. 2022. Periodic graph trans-formers for crystal material property prediction. Advances in Neural Information Processing Systems , 35: 15066–15080. Ying, C.; Cai, T.; Luo, S.; Zheng, S.; Ke, G.; He, D.; Shen, Y.; and Liu, T.-Y. 2021. Do Transformers Really Perform Badly for Graph Representation? Advances in Neural Information Processing Systems , 34. 
+
+## Appendix 
+
+A. Mathematical Proofs and Geometric Analysis 
+
+A.1 Proof of Proposition 1 (Conformal Bound and Scale Invariance) 
+
+Proof. Let T = ( ck, ci, cj ) ⊂ R2 have domain area Adom = 
+
+> 12
+
+∥ci∥∥ cj ∥ sin ∠ikj > 0, and write the affine interpolant as 
+
+fT (p) = f (ck) + Jp with constant Jacobian J ∈ Rd×2
+
+and singular values σ1 ≥ σ2 ≥ 0. Evaluating the cotangent Dirichlet energy (Equation (7)) via linear finite elements (Eck et al. 1995) gives 
+
+ED,T = 12
+
+Z
+
+> T
+
+∥∇ fT ∥2 
+
+> F
+
+dA 
+
+= 12 ∥J∥2 
+
+> F
+
+Adom = σ21 + σ22
+
+2 Adom .
+
+(15) Meanwhile, the image vectors eki = Jc i and ekj = Jc j
+
+span a triangle of area 
+
+AT = 12
+
+q
+
+det( J⊤J) ∥ci∥∥ cj ∥ sin ∠ikj 
+
+= σ1σ2 Adom .
+
+(16) Subtracting yields the least-squares conformal energy (Lévy et al. 2023): 
+
+ED,T − AT = 12 (σ1 − σ2)2Adom ≥ 0, (17) with equality iff σ1 = σ2 (J⊤J = σ2I2, i.e., fT is conformal). Dividing by ED,T gives 1 − AT /E D,T =(σ1 − σ2)2/(σ21 + σ22 ) ∈ [0 , 1] . Under f 7 → γf (γ > 0), 
+
+(σ1, σ 2) 7 → (γσ 1, γσ 2), leaving 1 − AT /E D,T strictly un-changed. 
+
+A.2 Proof of Proposition 2 (Exact Geometric Invariance) 
+
+Proof. We verify invariance stage by stage: (i) Canonical cell and edges. Niggli reduction (Kˇ rivý and Gruber 1976) maps any unimodularly equivalent lattice basis (l1, l2, l3)Λ−1 to the same canonical basis up to Q ∈ O(3) and origin shifts 
+
+o. Pairwise distances dj (i), covalent radii r(·), and elec-tronegativities χ(·) are strictly E(3)- and shift-invariant. Con-sequently, wrj , w dj , w ej , ˜wj , the tie-preserving quarter-circle rule, the tie-inclusive kmin = 12 top-up, and the 12 symmet-ric Niggli self-loops yield an invariant graph G(V, E) up to isomorphism. (ii) Triplets and chart features. Every triplet weight ωki,kj = ˜ wi(k) ˜ wj (k) is invariant, and Equation (5) depends solely on (∥⃗e ki ∥, ∥⃗e kj ∥, cos ∠ikj, sin ∠ikj ), where 
+
+sin ∠ikj = ∥⃗e ki ×⃗e kj ∥/(∥⃗e ki ∥∥ ⃗e kj ∥) ≥ 0 is invariant under both rotations and reflections ( det Q = ±1). Thus 
+
+eki , ekj , t(0)  
+
+> ki,kj
+
+, RD are strictly invariant. (iii) Long-range potentials. The infinite lattice sums Φij sum radial kernels (1/r, 1/r 6, e −αr ) over T ∈ L , depending only on the infi-nite set of interatomic distances. Therefore, ˜Φij and ˜si are strictly E(3)- and periodically invariant. (iv) Message passing Property Unit Total N Train / Val / Test Train Mean Train Std Bandgap (OPT) eV 55,723 44,578 / 5,572 / 5,572 0.6847 1.4064 Bandgap (MBJ) eV 18,172 14,537 / 1,817 / 1,817 1.4988 2.3169 Total Energy eV/atom 55,723 44,578 / 5,572 / 5,572 −3.2094 2.1284 Formation Energy eV/atom 55,723 44,578 / 5,572 / 5,572 −0.8326 1.0836 Ehull eV 55,371 44,296 / 5,537 / 5,537 1.7725 1.3931 
+
+Table 6: JARVIS-DFT 3D-2021.8.18 dataset splits and training-target statistics. 
+
+and readout. Every AttnConv layer on L(G), G, and the 
+
+N × N complete cell graph aggregates messages symmetri-cally over neighborhoods, yielding permutation-equivariant and E(3)/periodically invariant representations. Mean pool-ing over basis atoms then produces a strictly invariant scalar output. We verified Proposition 2 numerically in float64 across seven prototype crystals (Si, NaCl, ZnO, TiO 2,MgO, CaTiO 3, Fe) under five simultaneous transforma-tions—random 3D rotation, reflection, origin shift, uni-modular lattice change ( det Λ = ±1), and atom permuta-tion—using geometric stand-ins transforming identically to the lattice sums. Across all 35 tests, the maximum prediction discrepancy was 2.44 × 10 −15 (< 10 −14 ). 
+
+A.3 Measurement Protocol for Figure 3 In Figure 3a, we stack 8 AttnConv layers ( d=76 , 4 heads, 64 nodes, degree 12) under default Kaiming initialization and measure the nor-malized backward Jacobian norm √n ∥∇ h(ℓ) ⟨v, ¯h(8) ⟩∥ 2 for a unit probe vector v across 20 random trials: identity resid-uals maintain 1.030 ± 0.002 at ℓ=0 versus 0.131 ± 0.008 
+
+with learned linear skips ( 7.8×). In Figure 3b, we evaluate the pre-BN aggregate RMS of the complete-graph potential attention layer ( d=76 ) over random N × N complete graphs for N ∈ { 2, 4, 8, 12 , 16 , 24 , 32 , 48 , 64 } across 20 trials: un-normalized sum aggregation grows from 1.578 to 32 .945 
+
+(20 .9×), whereas mean aggregation remains bounded within 
+
+0.515 –0.789 .
+
+B. Graph Construction and Implementation Details 
+
+B.1 Quarter-Circle Selection Constants and Triplet Statis-tics In Equations (3) and (4), we use default constants δ =0.1, λ = 3 , and CrystalNN distance offsets (∆ low , ∆high ) = (0 .5, 1.0) Å (Pan et al. 2021). Atomic radii follow the pri-ority order ionic (when oxidation states are provided) →
+
+covalent → atomic. Because JARVIS structures carry no oxidation states, covalent radii are used throughout. Candi-dates within (1 + δ)dkmax -min (i) (kmax = 14 ) are grouped by identical normalized weights ˜wj (i). Among candidate thresholds with CN b ∈ [12 , 14] (or closest to this interval), the maximum quarter-circle area set is selected (ties bro-ken toward smaller CN b), and neighborhoods with fewer than kmin = 12 atoms are topped up deterministically with nearest remaining candidates (relative tie tolerance 10 −6). Across JARVIS-DFT, this yields 13.5 neighbor edges/atom (24.3 directed edges/atom with 12 Niggli self-loops) and 91 chemistry-weighted triplets/atom— 38% fewer than the 148 triplets/atom of a cap-12 rule, of which 48% involve bonds beyond the chemical first shell ( d ≥ dhigh ). 
+
+B.2 Embedding, Potential Preprocessing, and Architec-tural Details Bond distances dij are expanded via 16 radial Bessel functions p2/c sin( ωndij /c )/d ij (c = 8 Å, learnable frequencies initialized to nπ ) passed through a 2-layer SiLU MLP. In the harmonic map f (p) = H(p/4) + MLP (p/4) 
+
+(hidden width 64), the final MLP linear layer omits its bias because any additive constant cancels identically in 
+
+f (ci) − f (ck). Likewise, the final line-graph block (block 4) and final atom-graph block (block 8) omit the edge-state update in Equation (14) because updated edge features are not consumed downstream, leaving zero unused parame-ters in both S and L. For the long-range potential track, each of the three infinite lattice-sum channels ( Φij ∈ R3
+
+and site sums si = P 
+
+> j
+
+Φij ) is transformed via signed-log sign( x) log(1 + |x|), winsorized at the 0.5 and 99.5 training-set percentiles, and z-score standardized using train-ing statistics only. Both site_mlp and the complete-graph output projections Wo are zero-initialized so training starts smoothly from the local geometric backbone. 
+
+C. Datasets, Hyperparameters, and Baseline Reproductions 
+
+C.1 JARVIS-DFT Splits and Hyperparameters All experiments use JARVIS-DFT 3D-2021.8.18 (Choudhary et al. 2020) with the exact random split convention (split_seed=42 , contiguous tail val/test slices) of Yan et al. (2022); Lin et al. (2023) (Table 6). Because the released 55,723-entry table contains 11 duplicate JID entries (55,712 unique JIDs), rows are indexed strictly by table position, and every test slice has unique JIDs with zero overlap against training rows. Table 7 lists the unified training hyperparam-eters. Targets are z-score standardized during training and mapped back to physical units for evaluation, and all three model seeds vary only weight initialization and minibatch order. Using pct_start=0.3 gives the zero-initialized potential track adequate warmup to co-adapt with the lo-cal backbone, and vectorized EMA ( decay=0.999 with warmup min(0 .999 , (1 + t)/(10 + t)) ) stabilizes evaluation on MBJ. 
+
+C.2 Baseline Reproductions and Exact Parameter Counts 
+
+For Table 1, ALIGNN ( alignn_atomwise , 4 ALIGNN + 4 GCN layers, hidden 256, 300 epochs, L1, best-val checkpoint), official OpenMat Matformer (500 epochs, MSE, use_lattice=True, use_angle=False ,final-epoch evaluation per official code), and official Open-Hyperparameter Value Hyperparameter Value Width d (S / L) 76 / 128 Batch size / Grad clip 64 / 1.0 Blocks (line + atom) 4 + 4 (4 heads) Epochs (44k / MBJ) 300 / 600 Potential track After blocks 1–2 (drop 0.1) EMA (44k / MBJ) Off / 0.999 (every 4 steps) Loss L1 + 0.1 RD Checkpoint selection Lowest validation MAE Optimizer AdamW (wd 10 −5, pot. 10 −4) Model / split seeds {42 , 7, 123 } / 42 LR schedule OneCycle (max 10 −3, pct 0.3) Precision / compile FP32 + TF32 / torch.compile 
+
+Table 7: Unified training hyperparameters for CrystalFormer across all five JARVIS-DFT tasks. Mat PotNet (500 epochs, MSE, 3 local + 3 infinite layers, final-epoch evaluation per official code) were reproduced on our exact verified split (zero target deviation across all test rows). On OPT bandgap and Ehull, official Matformer collapsed to a constant prediction under its default seed, so we report a rerun with seed 7 (pre-specified prior to inspecting results). Literature numbers for CGCNN, SchNet, MEGNet, and GATGNN are from Choudhary and DeCost (2021); Yan et al. (2022); Lin et al. (2023). Table 8 lists exact trainable parameter counts of each model’s released default configuration. 
+
+D. Per-Seed Results, Design-Space Ablations, and Efficiency Notes 
+
+D.1 Per-Seed Results and Design-Space Ablations Ta-ble 9 lists individual test and validation MAEs across all three seeds of CrystalFormer-S and CrystalFormer-L, showing that every individual seed surpasses all prior baselines on every task. Table 10 examines single-factor architectural and train-ing variations (seed 42, width 76) on formation energy and Ehull starting from the linear-skip / sum-aggregation refer-ence variant. Combining identity residuals with mean poten-tial aggregation improves both tasks synergistically, whereas removing the smooth distance cosine envelope, normalizing away bond coordination counts in the line graph, adding a redundant angle-RBF head to the harmonic chart, shifting potential layers deeper to (1 , 5) , or shortening OneCycle warmup to pct_start=0.05 each degrade accuracy. 
+
+D.2 V100 Efficiency Notes On MBJ (NVIDIA V100-16GB, batch size 64), CrystalFormer-S evaluates ≈ 587 
+
+messages/atom per forward pass (four line-graph layers 
+
+×91 triplets, eight atom layers ×24 .8 edges, two po-tential layers ×12 .7 pairs) versus ≈ 137 for PotNet (three local layers ×33 .1 edges, three infinite layers ×12 .7
+
+pairs). Fusing memory-bound element-wise and scatter kernels via torch.compile(dynamic=True) reduces CrystalFormer-S training time from 17 .1 to 10 .0 s/epoch (with peak GPU memory 2.35 GB vs. ALIGNN’s 3.33 GB) and reduces CrystalFormer-L training time from 23 .4 to 
+
+14 .2 s/epoch ( 3.77 GB). At inference, compilation increases forward throughput from 2, 467 to 5, 265 crystals/s for CrystalFormer-S ( 4, 688 end-to-end with GPU batch store vs. 869 –1, 377 for baselines with CPU DataLoaders) and from 1, 786 to 4, 044 crystals/s for CrystalFormer-L ( 3, 694 
+
+end-to-end), while preserving identical test MAE ( 0.27562 
+
+eager vs. 0.27562 compiled on seed 42, max prediction diff 1.1 × 10 −5). Official PotNet and Matformer run on Py-Torch 1.13 (predating torch.compile ) and are timed as released. Model Released Default Configuration Exact Params CGCNN n_conv=3 , atom_fea_len=64 , h_fea_len=128 , n_h=1 80,833 GATGNN nl=3 , neurons=64 , heads=4 , xtra_layers=True 134,151 MEGNet nblocks=3 , hidden=(64,32,16) , npass=3 167,761 SchNet num_interactions=6 , hidden_channels=128 , num_filters=128 455,809 PotNet conv=3 , inf=3 , hidden=256 (OpenMat default) 1,751,809 Matformer layers=5 , hidden=128 , use_lattice=True (OpenMat default) 2,880,641 ALIGNN alignn_layers=4 , gcn_layers=4 , hidden=256 (alignn_atomwise ) 4,026,753 
+
+CrystalFormer-S line_layers=4 , atom_layers=4 , d=76 , potential track (2) 1,550,001 CrystalFormer-L line_layers=4 , atom_layers=4 , d=128 , potential track (2) 4,354,257 
+
+Table 8: Exact trainable parameter counts of released default configurations reported in Table 1. 
+
+Model Seed Bandgap (OPT) Bandgap (MBJ) Total Energy Formation Energy Ehull CrystalFormer-S (1.55M) 42 0.1172 (0.1206) 0.2756 (0.2528) 0.0272 (0.0283) 0.0272 (0.0274) 0.0343 (0.0326) 7 0.1178 (0.1218) 0.2768 (0.2558) 0.0278 (0.0282) 0.0270 (0.0281) 0.0341 (0.0333) 123 0.1136 (0.1214) 0.2541 (0.2499) 0.0278 (0.0281) 0.0271 (0.0277) 0.0339 (0.0343) CrystalFormer-L (4.35M) 42 0.1175 (0.1165) 0.2727 (0.2524) 0.0274 (0.0275) 0.0268 (0.0275) 0.0318 (0.0325) 7 0.1200 (0.1216) 0.2636 (0.2531) 0.0276 (0.0276) 0.0269 (0.0268) 0.0313 (0.0333) 123 0.1165 (0.1173) 0.2708 (0.2535) 0.0272 (0.0280) 0.0269 (0.0273) 0.0333 (0.0333) 
+
+Table 9: Per-seed test MAE (validation MAE in parentheses) for CrystalFormer-S and CrystalFormer-L across all five JARVIS-DFT tasks. 
+
+Single-Factor Variant (Width 76, Seed 42) Form. E. Ehull Observed Effect Reference (linear skip + sum pot. aggr.) 0.0293 0.0361 Baseline reference variant + identity skip only 0.0273 0.0404 Restores gradient flow, but exposes pot. scale blowup on Ehull + mean potential aggr. only 0.0284 0.0350 Removes 20 .9× unit-cell RMS growth 
+
++ both (CrystalFormer-S) 0.0272 0.0343 Jointly improves both tasks (default design) 
+
++ remove cosine envelope 0.0295 0.0418 Sharp cutoff boundary hurts distance smoothness + degree-norm. line-graph BN 0.0304 0.0412 Erases informative bond coordination-count signal + redundant angle RBF in chart 0.0286 0.0402 Extra angle-RBF head degrades Ehull vs. pure chart + potential track at layers (1, 5) 0.0291 0.0393 Deeper placement weakens early local/global coupling + shorter warmup ( pct=0.05 ) 0.0286 0.0451 LR decays before zero-init potential track adapts 
+
+Table 10: Single-factor design-space ablations (test MAE, eV) examining individual architectural and training choices.
