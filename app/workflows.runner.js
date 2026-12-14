@@ -38,6 +38,16 @@ window.DPRWorkflowRunner = (function () {
         run_llm_refine: 'true',
       },
     },
+    {
+      key: 'maintain-openalex',
+      id: 'maintain-openalex.yml',
+      name: '同步 OpenAlex 期刊库',
+      desc: '抓取 Nature / Science / JACS / JCTC 最新论文并同步到你自己的 Supabase（需先运行 scripts/setup_openalex_supabase.sh）。',
+      dispatchInputs: {
+        fetch_days: '9',
+        force_full_window: 'false',
+      },
+    },
   ];
 
   const QUICK_FETCH_PRESETS = {

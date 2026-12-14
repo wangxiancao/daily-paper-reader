@@ -10,6 +10,8 @@ require('../app/subscriptions.manager.js');
 
 const {
   normalizeSubscriptions,
+  ensureSourceBackendsForProfiles,
+  buildDefaultSourceBackend,
   isConferenceYearSelectable,
   refreshQuickRunButtons,
   clearQuickRunUnsavedMessage,
@@ -118,6 +120,69 @@ function testNormalizeSubscriptionsPreservesCustomBiorxivBackendFields() {
   assert.equal(backend.anon_key, 'sb_publishable_demo');
   assert.equal(backend.vector_rpc, 'match_biorxiv_papers_exact');
   assert.equal(backend.vector_rpc_exact, 'match_biorxiv_papers_exact');
+}
+
+function testChemrxivAndOpenalexVisibleAndBackendDefaults() {
+  const config = buildBaseConfig();
+  config.subscriptions.intent_profiles[0].paper_sources = ['arxiv', 'biorxiv', 'chemrxiv', 'openalex'];
+  const normalized = normalizeSubscriptions(config);
+  const chemrxiv = normalized.source_backends.chemrxiv;
+  assert.ok(chemrxiv, '勾选 chemrxiv 后应自动补齐 backend');
+  assert.equal(chemrxiv.url, 'https://example.supabase.co');
+  assert.equal(chemrxiv.papers_table, 'chemrxiv_papers');
+  assert.equal(chemrxiv.vector_rpc_exact, 'match_chemrxiv_papers_exact');
+  assert.equal(chemrxiv.bm25_rpc, 'match_chemrxiv_papers_bm25');
+
+  // openalex 存于用户个人 Supabase：不继承 legacy.supabase，但允许显式配置 supabase_shared
+  const openalex = normalized.source_backends.openalex;
+  assert.ok(openalex, '勾选 openalex 后应生成 backend 占位');
+  assert.equal(openalex.url, 'https://example.supabase.co');
+  assert.equal(openalex.anon_key, 'sb_publishable_demo');
+  assert.equal(openalex.papers_table, 'openalex_papers');
+
+  const legacyOnly = buildBaseConfig();
+  delete legacyOnly.supabase_shared;
+  legacyOnly.supabase = { url: 'https://public.supabase.co', anon_key: 'public-key' };
+  legacyOnly.subscriptions.intent_profiles[0].paper_sources = ['openalex'];
+  const legacyNormalized = normalizeSubscriptions(legacyOnly);
+  assert.equal(legacyNormalized.source_backends.openalex.url, '');
+  assert.equal(legacyNormalized.source_backends.openalex.anon_key, '');
+  assert.equal(legacyNormalized.source_backends.openalex.enabled, false);
+
+  const preserved = ensureSourceBackendsForProfiles({
+    supabase: { url: 'https://public.supabase.co', anon_key: 'public-key' },
+    subscriptions: { intent_profiles: [{ tag: 'chem', paper_sources: ['openalex'] }] },
+    source_backends: {
+      openalex: { enabled: true, url: 'https://personal.supabase.co', anon_key: 'personal-key' },
+    },
+  });
+  assert.equal(preserved.source_backends.openalex.url, 'https://personal.supabase.co');
+  assert.equal(preserved.source_backends.openalex.anon_key, 'personal-key');
+  assert.equal(preserved.source_backends.openalex.enabled, true);
+}
+
+function testValidateDraftConfigRequiresOpenalexSupabaseSetup() {
+  const config = buildBaseConfig();
+  delete config.supabase_shared;
+  config.supabase = { url: 'https://public.supabase.co', anon_key: 'public-key' };
+  config.subscriptions.intent_profiles[0].paper_sources = ['arxiv', 'chemrxiv', 'openalex'];
+
+  global.window.SubscriptionsManager.updateDraftConfig(() => config);
+  const missingMsg = global.window.SubscriptionsManager.validateDraftConfig();
+  assert.match(missingMsg, /OpenAlex 期刊源/);
+  assert.match(missingMsg, /setup_openalex_supabase\.sh/);
+
+  const ready = buildDefaultSourceBackend('openalex', config);
+  assert.equal(ready.enabled, false);
+
+  config.source_backends.openalex = {
+    enabled: true,
+    url: 'https://personal.supabase.co',
+    anon_key: 'sb_publishable_personal',
+  };
+  global.window.SubscriptionsManager.updateDraftConfig(() => config);
+  assert.equal(global.window.SubscriptionsManager.validateDraftConfig(), '');
+  __setUnsavedChanges(false);
 }
 
 function testNormalizeSubscriptionsConvertsChineseTagToEnglishFallback() {
@@ -566,6 +631,8 @@ async function testLongRangeSelectionDispatchesAndCanCancel() {
 (async () => {
   testNormalizeSubscriptionsAddsBiorxivBackend();
   testNormalizeSubscriptionsPreservesCustomBiorxivBackendFields();
+  testChemrxivAndOpenalexVisibleAndBackendDefaults();
+  testValidateDraftConfigRequiresOpenalexSupabaseSetup();
   testNormalizeSubscriptionsConvertsChineseTagToEnglishFallback();
   await testRunProfileQuickFetchPassesProfileTagToWorkflow();
   testConferenceCurrentYearDisabledForPendingSources();

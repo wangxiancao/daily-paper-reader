@@ -1,0 +1,134 @@
+name: maintain-openalex
+
+on:
+  schedule:
+    - cron: "0 2 * * *" # 北京时间 10:00（UTC 02:00），在每日推荐前完成入库
+  workflow_dispatch:
+    inputs:
+      fetch_days:
+        description: "回溯抓取天数（默认 9；首次回填可填 30）"
+        required: false
+        default: "9"
+      force_full_window:
+        description: "是否忽略 seen 状态并全量回补当前窗口（true/false）"
+        required: false
+        default: "false"
+      skip_cleanup:
+        description: "是否跳过超期历史论文清理（true/false，默认保留 365 天）"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-paper-reader-maintain-openalex
+  cancel-in-progress: false
+
+jobs:
+  maintain_openalex:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DPR_MODELS_REMOTE_ONLY: "1"
+      DPR_EMBED_ALLOW_LOCAL_FALLBACK: "0"
+      DPR_EMBED_API_URL: ${{ secrets.DPR_EMBED_API_URL || 'https://zwwen.online/embed' }}
+      DPR_EMBED_API_KEY: ${{ secrets.DPR_EMBED_API_KEY }}
+      DPR_EMBED_API_TIMEOUT: "60"
+      SUPABASE_URL: ${{ secrets.DPR_OPENALEX_SUPABASE_URL || vars.DPR_OPENALEX_SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.DPR_OPENALEX_SUPABASE_SERVICE_KEY }}
+      SUPABASE_BACKEND_KEY: openalex
+      SUPABASE_PAPERS_TABLE: openalex_papers
+      OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+      OPENALEX_MAILTO: ${{ vars.OPENALEX_MAILTO || secrets.OPENALEX_MAILTO }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Check OpenAlex backend readiness
+        id: readiness
+        run: |
+          python - <<'PY'
+          import os
+          import yaml
+
+          with open("config.yaml", "r", encoding="utf-8") as f:
+              cfg = yaml.safe_load(f) or {}
+          backend = ((cfg.get("source_backends") or {}).get("openalex") or {})
+          url = os.environ.get("SUPABASE_URL") or backend.get("url") or ""
+          key = os.environ.get("SUPABASE_SERVICE_KEY") or ""
+          ready = bool(backend.get("enabled")) and bool(url) and bool(key)
+          if not ready:
+              print("::notice::OpenAlex 个人 Supabase 尚未配置完成（缺少 enabled/url 或 DPR_OPENALEX_SUPABASE_SERVICE_KEY），已跳过。请先运行 scripts/setup_openalex_supabase.sh。")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"ready={str(ready).lower()}\n")
+          PY
+
+      - name: Setup Python
+        if: steps.readiness.outputs.ready == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Cache Python deps
+        if: steps.readiness.outputs.ready == 'true'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/uv
+          key: ${{ runner.os }}-dpr-openalex-deps-v1-${{ hashFiles('requirements.txt') }}
+
+      - name: Install deps (skip sqlite3)
+        if: steps.readiness.outputs.ready == 'true'
+        run: |
+          python - <<'PY'
+          import re
+          lines = open("requirements.txt", "r", encoding="utf-8").read().splitlines()
+          lines = [l for l in lines if l.strip() and not re.match(r"^sqlite3\b", l)]
+          open("/tmp/req.txt", "w", encoding="utf-8").write("\n".join(lines))
+          PY
+          python -m pip install --upgrade pip
+          python -m pip install uv
+          uv pip install --system -r /tmp/req.txt
+
+      - name: Check cloud embedding
+        if: steps.readiness.outputs.ready == 'true'
+        run: python scripts/check_cloud_models.py --require-lightweight
+
+      - name: Restore OpenAlex crawl state
+        if: steps.readiness.outputs.ready == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: archive/openalex_seen.json
+          key: openalex-seen-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            openalex-seen-
+
+      - name: Run OpenAlex Maintain Pipeline
+        if: steps.readiness.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          FETCH_DAYS="${{ github.event.inputs.fetch_days }}"
+          FORCE_FULL_WINDOW="${{ github.event.inputs.force_full_window }}"
+          SKIP_CLEANUP="${{ github.event.inputs.skip_cleanup }}"
+          if [ -z "$FETCH_DAYS" ]; then
+            FETCH_DAYS="9"
+          fi
+          ARGS=(--fetch-days "$FETCH_DAYS")
+          if [ "${FORCE_FULL_WINDOW:-false}" = "true" ]; then
+            ARGS+=(--force-full-window)
+          fi
+          if [ "${SKIP_CLEANUP:-false}" = "true" ]; then
+            ARGS+=(--skip-cleanup)
+          fi
+          python src/maintain/openalex.py "${ARGS[@]}"
+
+      - name: Save OpenAlex crawl state
+        if: always() && steps.readiness.outputs.ready == 'true' && hashFiles('archive/openalex_seen.json') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: archive/openalex_seen.json
+          key: openalex-seen-${{ github.run_id }}-${{ github.run_attempt }}

@@ -65,6 +65,10 @@ def resolve_multi_source_vector_backend(config: Dict[str, Any], queries: List[di
   all_sources = normalize_source_list(all_sources)
   if len(all_sources) <= 1:
     return None
+  # multi_source_papers 视图目前仅包含 arxiv_papers + biorxiv_papers；
+  # 其它源（如 chemrxiv / openalex）必须回退到按源独立 RPC 召回。
+  if not set(all_sources).issubset({"arxiv", "biorxiv"}):
+    return None
 
   backends = []
   for source_key in all_sources:

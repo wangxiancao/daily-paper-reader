@@ -27,6 +27,7 @@ DEFAULT_SUPPORTED_SOURCES = (
     "biorxiv",
     "medrxiv",
     "chemrxiv",
+    "openalex",
     "neurips",
     "iclr",
     "icml",

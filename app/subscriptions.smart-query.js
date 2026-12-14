@@ -87,6 +87,7 @@ window.SubscriptionsSmartQuery = (function () {
     'biorxiv',
     'medrxiv',
     'chemrxiv',
+    'openalex',
     'neurips',
     'iclr',
     'icml',
@@ -94,12 +95,13 @@ window.SubscriptionsSmartQuery = (function () {
     'emnlp',
     'aaai',
   ];
-  const VISIBLE_PAPER_SOURCES = ['arxiv', 'biorxiv'];
+  const VISIBLE_PAPER_SOURCES = ['arxiv', 'biorxiv', 'chemrxiv', 'openalex'];
   const PAPER_SOURCE_LABELS = {
     arxiv: 'arXiv',
     biorxiv: 'bioRxiv',
     medrxiv: 'medRxiv',
     chemrxiv: 'ChemRxiv',
+    openalex: 'OpenAlex',
     neurips: 'NeurIPS',
     iclr: 'ICLR',
     icml: 'ICML',

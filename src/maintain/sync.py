@@ -148,6 +148,8 @@ def resolve_default_raw_path(date_str: str, backend_key: str) -> str:
         prefix = "medrxiv_papers"
     elif safe_backend == "chemrxiv":
         prefix = "chemrxiv_papers"
+    elif safe_backend == "openalex":
+        prefix = "openalex_papers"
     elif safe_backend == "iclr":
         prefix = "iclr_openreview_papers"
     elif safe_backend == "icml":

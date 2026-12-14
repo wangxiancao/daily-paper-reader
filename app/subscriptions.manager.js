@@ -427,6 +427,7 @@ window.SubscriptionsManager = (function () {
     'biorxiv',
     'medrxiv',
     'chemrxiv',
+    'openalex',
     'neurips',
     'iclr',
     'icml',
@@ -434,7 +435,7 @@ window.SubscriptionsManager = (function () {
     'emnlp',
     'aaai',
   ];
-  const VISIBLE_PAPER_SOURCES = ['arxiv', 'biorxiv'];
+  const VISIBLE_PAPER_SOURCES = ['arxiv', 'biorxiv', 'chemrxiv', 'openalex'];
   const SOURCE_BACKEND_DEFAULTS = {
     arxiv: {
       papers_table: 'arxiv_papers',
@@ -454,6 +455,25 @@ window.SubscriptionsManager = (function () {
       vector_rpc_exact: 'match_biorxiv_papers_exact',
       use_bm25_rpc: true,
       bm25_rpc: 'match_biorxiv_papers_bm25',
+      schema: 'public',
+    },
+    chemrxiv: {
+      papers_table: 'chemrxiv_papers',
+      use_vector_rpc: true,
+      vector_rpc: 'match_chemrxiv_papers_exact',
+      vector_rpc_exact: 'match_chemrxiv_papers_exact',
+      use_bm25_rpc: true,
+      bm25_rpc: 'match_chemrxiv_papers_bm25',
+      schema: 'public',
+    },
+    openalex: {
+      enabled: false,
+      papers_table: 'openalex_papers',
+      use_vector_rpc: true,
+      vector_rpc: 'match_openalex_papers_exact',
+      vector_rpc_exact: 'match_openalex_papers_exact',
+      use_bm25_rpc: true,
+      bm25_rpc: 'match_openalex_papers_bm25',
       schema: 'public',
     },
   };
@@ -531,13 +551,17 @@ window.SubscriptionsManager = (function () {
     const cfg = isPlainObject(config) ? config : {};
     const shared = isPlainObject(cfg.supabase_shared) ? cfg.supabase_shared : {};
     const legacy = isPlainObject(cfg.supabase) ? cfg.supabase : {};
+    // openalex 存储在用户自己的 Supabase 实例中，不能回退继承公共库 legacy.supabase 的连接信息。
+    const useLegacyConnection = normalizedKey !== 'openalex';
 
     let base = {
-      kind: normalizeText(shared.kind || legacy.kind || 'supabase') || 'supabase',
-      enabled: shared.enabled !== false && legacy.enabled !== false,
-      url: normalizeText(shared.url || legacy.url || ''),
-      anon_key: normalizeText(shared.anon_key || legacy.anon_key || ''),
-      schema: normalizeText(shared.schema || legacy.schema || defaults.schema || 'public') || 'public',
+      kind: normalizeText(shared.kind || (useLegacyConnection ? legacy.kind : '') || 'supabase') || 'supabase',
+      enabled: useLegacyConnection
+        ? (shared.enabled !== false && legacy.enabled !== false)
+        : Boolean(normalizeText(shared.url || '')),
+      url: normalizeText(shared.url || (useLegacyConnection ? legacy.url : '') || ''),
+      anon_key: normalizeText(shared.anon_key || (useLegacyConnection ? legacy.anon_key : '') || ''),
+      schema: normalizeText(shared.schema || (useLegacyConnection ? legacy.schema : '') || defaults.schema || 'public') || 'public',
     };
 
     if (normalizedKey === 'arxiv') {
@@ -1312,6 +1336,12 @@ window.SubscriptionsManager = (function () {
       const unknownSources = paperSources.filter((item) => !availableSources.includes(item));
       if (unknownSources.length) {
         return `词条「${tag}」包含未配置的论文源：${unknownSources.join(', ')}。`;
+      }
+      if (paperSources.includes('openalex')) {
+        const openalexBackend = (cfg.source_backends && cfg.source_backends.openalex) || {};
+        if (!normalizeText(openalexBackend.url) || !normalizeText(openalexBackend.anon_key)) {
+          return `词条「${tag}」勾选了 OpenAlex 期刊源，但尚未配置个人 Supabase。请先运行 scripts/setup_openalex_supabase.sh 完成初始化。`;
+        }
       }
       if (!keywords.length) {
         return `词条「${tag}」至少需要 1 条关键词。`;

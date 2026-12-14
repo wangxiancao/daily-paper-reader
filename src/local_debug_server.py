@@ -357,6 +357,14 @@ def build_command(workflow_key: str, workflow_file: str, inputs: dict[str, str])
     if workflow_file == "reset-content.yml" or workflow_key == "reset-content":
         return [python, "-c", "import shutil, pathlib; root=pathlib.Path('.'); shutil.rmtree(root/'docs', ignore_errors=True); shutil.copytree(root/'docs_init', root/'docs'); print('docs reset from docs_init')"]
 
+    if workflow_file == "maintain-openalex.yml" or workflow_key == "maintain-openalex":
+        cmd = [python, "src/maintain/openalex.py"]
+        if inputs.get("fetch_days"):
+            cmd.extend(["--fetch-days", str(inputs["fetch_days"])])
+        if as_bool(inputs.get("force_full_window"), False):
+            cmd.append("--force-full-window")
+        return cmd
+
     if workflow_file == "sync.yml" or workflow_key == "sync":
         return ["git", "status", "--short"]
 
