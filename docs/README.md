@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-05 ~ 2026-12-14</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-15</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 18 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 8 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>5</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>4</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>4</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-14 02:48:57 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 04:09:18 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本期（12/05–12/14）共筛出 18 篇文献，精读 5 篇、速读 13 篇，聚焦机器学习原子间势与训练数据设计。</p>
-<p>最值得关注的是满分综述性工作《Force-Field-Aligned Equivariant Path Complex Neural Networks》以及 9 分的《Identifying Informative Configurations for Training Machine Learning Potentials》，两者分别指向“力场对齐的等变网络结构”和“训练构型如何挑选”这两条提升势函数精度的关键路径。</p>
-<p>普通读者可先从“哪些构型真正值得算”入手，再对照等变网络的设计思路，理解数据与模型如何共同决定势函数质量。</p>
+<p>今日 8 篇论文聚焦机器学习原子间势与物理模拟，精读 4 篇、速读 4 篇，主线是势函数加速与可泛化模拟。最值得看的是 9.0 分的《Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials》（稀疏专家混合加速 MLIP）和 8.0 分的《Generalizable Physics Simulation through Compositional Energy Minimization》（可泛化物理模拟思路）。普通读者建议先读这两篇精读摘要，再按兴趣速览光子系统分子动力学、固体表面热力学评估等 7.0 分速读文章。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">5 篇</strong>
+    <strong class="dpr-home-dashboard-count">4 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials">Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Identifying Informative Configurations for Training Machine Learning Potentials">Identifying Informative Configurations for Training Machine Learning Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="GPTFF-metal: A machine learning interatomic potential for metals and alloys validated across multiple properties">GPTFF-metal: A machine learning interatomic potential for metals and alloys validated across multiple properties</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials">Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Generalizable Physics Simulation through Compositional Energy Minimization">Generalizable Physics Simulation through Compositional Energy Minimization</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning Potential-Only Hamiltonian Neural Networks from Position-Only Data">Learning Potential-Only Hamiltonian Neural Networks from Position-Only Data</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-potential <strong>5</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-potential <strong>4</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">13 篇</strong>
+    <strong class="dpr-home-dashboard-count">4 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Machine-Learned Potentials for Accelerated CCSD(T)-Level Evaluations: Applications to OH–(H2O) n (n = 2–5) Complexes">Machine-Learned Potentials for Accelerated CCSD(T)-Level Evaluations: Applications to OH–(H2O) n (n = 2–5) Complexes</span></li><li><span class="dpr-home-dashboard-paper-title" title="Magnetic-Moment-Conditioned Machine Learning Potentials for Electronic-State-Dependent Surfaces in Catalytic Systems">Magnetic-Moment-Conditioned Machine Learning Potentials for Electronic-State-Dependent Surfaces in Catalytic Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="On Data Sets for Machine-Learned Energy Functions">On Data Sets for Machine-Learned Energy Functions</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Configurational spread and machine-learning potential error in a defective calcium silicate hydrate">Configurational spread and machine-learning potential error in a defective calcium silicate hydrate</span></li><li><span class="dpr-home-dashboard-paper-title" title="Evaluating foundational machine learning interatomic potentials on solid-state surface thermodynamics">Evaluating foundational machine learning interatomic potentials on solid-state surface thermodynamics</span></li><li><span class="dpr-home-dashboard-paper-title" title="Machine-learned molecular dynamics on a photonic processor">Machine-learned molecular dynamics on a photonic processor</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-potential <strong>11</strong></span><span class="dpr-home-dashboard-tag">ml-namd <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-potential <strong>4</strong></span></div>
 </section>
 </div>
 

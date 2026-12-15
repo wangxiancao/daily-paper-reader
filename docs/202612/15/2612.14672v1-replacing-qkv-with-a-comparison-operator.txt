@@ -1,0 +1,381 @@
+Title: Replacing QKV with a Comparison Operator
+
+URL Source: https://arxiv.org/pdf/2612.14672v1
+
+Published Time: Thu, 10 Dec 2026 02:45:39 GMT
+
+Number of Pages: 7
+
+Markdown Content:
+# Replacing QKV with a Comparison Operator 
+
+Lei Zhang ∗
+
+School of Economics and Management Beijing Jiaotong University 
+
+Beijing, China zhlei@bjtu.edu.cn 
+
+Zhaoen Qu 
+
+School of Computer Software Tianjin University 
+
+Tianjin, China quzhaoen111@gmail.com 
+
+Abstract —Query-key-value (QKV) attention is the default prim-itive for modeling systems of interacting entities. We replace the entire QKV machinery—three projections, a bilinear score, and a softmax normalizer—with a single antisymmetric comparison operator 𝑐 𝑖 𝑗 = 12 [𝜓 (𝜙 𝑖 𝑗 ) − 𝜓 (𝜙 𝑗𝑖 )] , antisymmetric by construction, evaluated by one shared network 𝜓 on both orderings of each pair. From the single axiom 𝑐 𝑖 𝑗 = −𝑐 𝑗𝑖 , exact discrete conservation (Newton’s third law), exact translation invariance, and layer-wise momentum conservation follow as theorems—true for any weights, before any training—and the antisymmetrization forfeits nothing within the pairwise interaction class. The operator strictly generalizes its predecessors: dot-product attention, Bradley–Terry comparison, Plackett–Luce ranking, and Saaty’s reciprocal AHP judgments are all special cases of a common antisymmetric core. A second decomposition splits 𝜓 into odd (interaction) and even (shared environment) channels, matching the standard force-field ansatz 𝐸 =∑︁ 𝑖 𝐸 𝑖 +∑︁ 𝑖< 𝑗 𝑉 𝑖 𝑗 while leaving every conservation guarantee untouched. Empirically, the resulting Comparison Machine attains a conservation residual 5×10 6-fold below attention baselines on 𝑁 -body dynamics and is translation-invariant to float32 precision on all three benchmarks tested ( 𝑁 -body, QM9, MD17 ethanol), bit-exact on the first. At initialization—before any training—the fixed variant is exactly rotation-invariant (rotation gap 0), where the attention baseline already drifts by 0.35 –0.43 .On QM9 molecular energies our recommended rotation-invariant variant reaches 2.11 MAE— 7.4× below the 15 .62 of an identically configured Transformer; on MD17 the baseline’s apparent energy advantage is falsified as an optimization artifact of the fixed loss weighting (after gradient balancing, 2.30 vs. 2.45 , a 6% single-seed effect that we report as hypothesis-generating only, with forces still favouring the baseline). On padded batches, antisymmetry must be paired with a message mask 𝑚 𝑖 𝑗 = mask 𝑖 · mask 𝑗 , or phantom atoms silently corrupt every guarantee. We position the comparison operator as a drop-in dynamical component for neural world models, and state precisely which guarantees are structural and which remain empirical. 
+
+Index Terms —antisymmetric comparison operator, attention replacement, structural conservation, translation invariance, rotation invariance, molecular property prediction, neural world models 
+
+I. Introduction In 2017, Vaswani et al. [1] replaced recurrence with attention. The mechanism they introduced has a precise anatomy: three linear projections (𝑊 𝑄 , 𝑊 𝐾 , 𝑊 𝑉 ) that map each entity’s state to a query, a key, and a value; a bilinear score 𝑞 ⊤ 
+
+> 𝑖
+
+𝑘 𝑗 ; and a softmax normalizer that turns scores into convex aggregation weights. Nearly a decade later this QKV machinery is the default not only for language but for any system of interacting 
+
+> ∗Corresponding author: Lei Zhang (zhlei@bjtu.edu.cn).
+
+entities: particles, atoms, agents, users, suppliers. The original claim, however, was empirical—a strong result on translation benchmarks—not structural. Nothing in the QKV anatomy guarantees that the machinery respects the symmetries of the systems it models. This matters most where interactions are governed by physics or by structured judgment. Physical interactions are 
+
+pairwise and relative (displacement, distance, relative velocity); their laws are antisymmetric (if 𝑗 acts on 𝑖 , 𝑖 acts equally and oppositely on 𝑗 ); isolated systems conserve momentum. Decision-theoretic interactions are reciprocal —Saaty’s 1980 axiom 𝑎 𝑖 𝑗 = 1/𝑎 𝑗𝑖 [2] is, in log domain, exactly antisymmetry. The QKV machinery honors none of this structurally: its scores are asymmetric, absolute, and unnormalized in the conservative sense. Practitioners patch the gaps after the fact with data augmentation, relative-position encodings, equivariant layers [3], [4], or conservation penalties. We take the opposite route: remove the QKV machinery entirely . All inter-entity information flows through one object— the antisymmetric comparison 𝑐 𝑖 𝑗 = −𝑐 𝑗𝑖 —and aggregation is a plain sum. The correspondence is exact and local: the bilinear score 𝑞 ⊤ 
+
+> 𝑖
+
+𝑘 𝑗 is replaced by the antisymmetric comparison 𝑐 𝑖 𝑗 ;the value projection is replaced by the message content itself; the softmax-weighted average is replaced by a masked sum; and three learned projections are replaced by one shared network 𝜓 
+
+evaluated on both orderings of each pair (Section III-A). This paper makes five contributions: 1) A QKV-free architecture. The Comparison Machine contains no queries, keys, values, softmax, or attention scores; a single shared network 𝜓 evaluated on both order-ings of each pair replaces the entire QKV machinery, with an explicit operator-level correspondence (Section III-A). 2) Structural rather than learned guarantees. From the single axiom 𝑐 𝑖 𝑗 = −𝑐 𝑗𝑖 , exact discrete conservation, exact translation invariance, and layer-wise momentum conservation follow as theorems—true for any weights, before any training (Section III-C). We also identify and fix two conditions these theorems require in practice: bias-free message aggregation and exclusion of raw coordinates from the initial embedding. 3) A generalization theorem. Dot-product attention, Bradley–Terry [5], Plackett–Luce [6], and Saaty’s re-ciprocal judgments [2] are all special cases of the antisymmetric comparison core (Section III-E). The arXiv:2612.14672v1 [cs.AI] 9 Dec 2026 operator is not an alternative to these traditions; it is their common denominator. 4) Validation on synthetic and real data, at initialization and after training. At initialization the guarantees hold to floating-point precision and the fixed variant is exactly rotation-invariant (gap 0), where attention already drifts (Section IV-B). After training: on QM9 the model reaches 2 .11 MAE vs. 15 .62 for an identically configured Transformer; on MD17 ethanol with DFT energy and force supervision, the baseline’s apparent advantage is falsified as an optimization artifact of fixed loss weighting—and we report this 6% single-seed reversal honestly (Section IV). 5) Two production lessons. On padded batches, messages involving padding atoms must be masked by 𝑚 𝑖 𝑗 =
+
+mask 𝑖 · mask 𝑗 ; and the even half of the learned signal, discarded by antisymmetrization, is not always waste— on energy-only tasks it is capacity, and we quantify the trade-off rather than hide it (Sections III-B and IV). II. Related Work 
+
+Attention and its alternatives. Successors to the Transformer—linear attention, sparse attention, efficient variants—almost invariably retain the query/key/value decom-position. We remove it. Unlike architectural efficiency work, our goal is exactness: structural guarantees that survive any training regime. 
+
+Equivariant and geometric networks. Tensor Field Net-works and SE(3)-Transformers [3] obtain symmetry from group representation theory; Equiformer [4] scales this to atomistic graphs. We obtain a subset of the same symmetries from comparison algebra —a substantially lighter construction whose rotation behavior we design for explicitly (Section III-D) and measure honestly (Section IV-B). 
+
+Pairwise comparison in decision science. Saaty’s AHP [2] builds priorities from reciprocal matrices; Bradley–Terry [5] and Plackett–Luce [6] cast comparison as probability models; RankNet [7] made comparison differentiable. Our operator is this lineage’s high-dimensional generalization, and Section III-E makes the special-case relationship exact. 
+
+Physics-informed learning. Hamiltonian-style networks and conservation-penalty methods impose conservation through soft penalties or constrained parametrizations; penalties are violated by construction and reduced only by optimization, whereas our conservation law is a hard architectural invariant— one line of algebra, zero training cost. Machine-learning force fields (DTNN, SchNet [8], benchmarked on MD17 [9]) inject priors through hand-designed interaction blocks; we derive the interaction block itself from a single antisymmetry axiom, and our odd–even decomposition recovers the same local-environment / pairwise-interaction split that the classical force-field ansatz assumes. III. The Comparison Operator 
+
+A. From QKV to Comparison 
+
+Let entity 𝑖 carry a latent state ℎ𝑖 ∈ R𝑑 , a position 𝑥 𝑖 ∈ R𝑝 ,and a scalar attribute 𝑎 𝑖 (e.g., mass). An attention layer forms 
+
+𝑄 = ℎ𝑊 𝑄 , 𝐾 = ℎ𝑊 𝐾 , 𝑉 = ℎ𝑊 𝑉 , scores each pair by 𝑞 ⊤ 
+
+> 𝑖
+
+𝑘 𝑗 ,normalizes by softmax, and aggregates values. We replace each component in turn. For every ordered pair (𝑖, 𝑗 ) we form the pairwise feature 
+
+𝜙 𝑖 𝑗 =[︁ ℎ𝑖 , ℎ 𝑗 , 𝑥 𝑖 − 𝑥 𝑗 , ∥𝑥 𝑖 − 𝑥 𝑗 ∥, |𝑎 𝑖 − 𝑎 𝑗 |]︁ , (1) evaluate a single shared MLP 𝜓 , and define the antisymmetric comparison 
+
+𝑐 𝑖 𝑗 = 12[︁ 𝜓 (𝜙 𝑖 𝑗 ) − 𝜓 (𝜙 𝑗𝑖 )]︁ , 𝑐 𝑖 𝑗 = −𝑐 𝑗𝑖 , 𝑐 𝑖𝑖 ≡ 0. (2) The correspondence to QKV is operator-for-operator: (i) the bilinear score 𝑞 ⊤ 
+
+> 𝑖
+
+𝑘 𝑗 is replaced by the antisymmetric compar-ison 𝑐 𝑖 𝑗 —a learned function of both states and the relative geometry, rather than of two separately projected states; (ii) the value projection 𝑊 𝑉 is replaced by the message content 
+
+𝑊𝑐 𝑖 𝑗 —the interaction itself carries what is transmitted; (iii) the softmax-weighted average is replaced by a masked plain sum; (iv) the three projections (𝑊 𝑄 , 𝑊 𝐾 , 𝑊 𝑉 ) are replaced by one shared 𝜓 evaluated twice per pair, which is the source of the parameter difference reported below. A Comparison Layer then updates the latent state by summation, not a softmax-weighted average: 
+
+ℎ𝑖 ← ℎ𝑖 + 𝑊 ∑︁ 
+
+> 𝑗
+
+𝑚 𝑖 𝑗 𝑐 𝑖 𝑗 , ℎ𝑖 ← ℎ𝑖 + MLP point (ℎ𝑖 ), (3) where MLP point acts per entity and 𝑚 𝑖 𝑗 ∈ { 0, 1} is the padding mask of Section IV-D. 
+
+Antisymmetry holds by construction : 𝜙 𝑗𝑖 is 𝜙 𝑖 𝑗 with the roles of 𝑖 and 𝑗 exchanged, so evaluating the same network on both orderings and subtracting can only produce an antisymmetric quantity—regardless of the weights of 𝜓 .
+
+B. Odd–Even Decomposition 
+
+Antisymmetrization is a projection: it keeps the odd part of 
+
+𝜓 and discards the even part. In our runs the retained signal is 
+
+∥𝑐 ∥/∥ 𝜓 ∥ = 0.384—61% of the raw output norm is projected away. On symmetric-noise filtering this is a virtue (arbitrarily large symmetric noise cancels exactly); on force-field fitting, where the even part carries the shared chemical environment, it is a capacity bottleneck, and we quantify this honestly in Section IV. The odd–even variant (CM-OE) therefore evaluates both halves of 𝜓 on independent channels: 
+
+𝑐 𝑖 𝑗 = 12[︁ 𝜓 (𝜙 𝑖 𝑗 ) − 𝜓 (𝜙 𝑗𝑖 )]︁ (odd: interaction) ,𝑠 𝑖 𝑗 = 12[︁ 𝜓 (𝜙 𝑖 𝑗 ) + 𝜓 (𝜙 𝑗𝑖 )]︁ (even: shared environment) , (4) aggregating the odd channel by masked sum and the even channel by symmetric (e.g., mean) pooling into a per-entity environment term. This is exactly the classical force-field ansatz 𝐸 =∑︁ 𝑖 𝐸 𝑖 (local environment) +∑︁ 𝑖< 𝑗 𝑉 𝑖 𝑗 (pair): the even channel plays 𝐸 𝑖 , the odd channel plays 𝑉 𝑖 𝑗 . CM-Odd keeps only the latter; CM-OE keeps both. Every conservation (a) Standard QKV attention                          
+
+> hi,hj
+> Q=hW Q
+> K=hW K
+> V=hW V
+> q⊤
+> ikj
+> softmax ∑jαij vj
+> + MLP
+> odd: cij =12(ψij −ψji )
+> even: sij =12(ψij +ψji )
+> hi
+> (b) Antisymmetric comparison layer (QKV-free)
+> ϕij
+> (hi,hj, Δ xij )
+> ϕji
+> (hj,hi, Δ xji )
+> ψ(ϕij )
+> ψ(ϕji )
+> W∑jmij cij
+> bias = False mean j(mij sij )
+> symmetric
+> hi+ Δ hi
+> + MLP pt
+> shared
+
+−++Fig. 1. Operator-level comparison between (a) standard QKV attention and (b) the QKV-free Antisymmetric Comparison Layer, which evaluates one shared MLP 𝜓 on both pair orderings and decomposes the output into odd interaction ( 𝑐 𝑖 𝑗 = −𝑐 𝑗𝑖 ) and even environment ( 𝑠 𝑖 𝑗 ) channels. 
+
+guarantee is untouched, because conservation depends only on the odd channel’s antisymmetry (Section III-C, Fig. 1). 
+
+A bias that broke a theorem. CM-Odd initially claimed layer-wise conservation ∑︁ 𝑖 Δℎ𝑖 = 0 but measured 1 .584, not 0. The cause was the message projection’s default bias: ∑︁ 𝑖 Δℎ𝑖 =
+
+𝑊 (︁∑︁ 𝑖, 𝑗 𝑐 𝑖 𝑗 )︁ + 𝑁 · 𝑏 = 𝑁 · 𝑏 . Setting bias = False on the odd channel restores the theorem exactly. We document this because it is the cheapest possible counterexample to “the math is right, the code is fine”: a single default flag silently voided a structural guarantee. 
+
+C. Structural Guarantees 
+
+Theorem 1 (Exact discrete conservation). Define the output as a generalized force ˆ 𝑎 𝑖 = 1
+
+> 𝜇 𝑖
+
+∑︁ 𝑗 𝑚 𝑖 𝑗 𝑐 𝑖 𝑗 with 𝜇 𝑖 the mass of entity 𝑖 . Then the mass-weighted total force vanishes identically: ∑︁  
+
+> 𝑖
+
+𝜇 𝑖 ˆ𝑎 𝑖 =∑︁ 𝑖, 𝑗 𝑚 𝑖 𝑗 𝑐 𝑖 𝑗 =∑︁ 𝑖< 𝑗 (𝑐 𝑖 𝑗 + 𝑐 𝑗𝑖 ) ≡ 0. This is the discrete statement of Newton’s third law. It is not a property to be learned; it is a property of the sum of an antisymmetric matrix. 
+
+Theorem 2 (Exact translation invariance). If every per-entity feature depends on positions only through differences 𝑥 𝑖 −
+
+𝑥 𝑗 , then for any 𝑡 ∈ R𝑝 , 𝑓 (𝑥 1 + 𝑡, . . . , 𝑥 𝑁 + 𝑡 ) = 𝑓 (𝑥 1, . . . , 𝑥 𝑁 ).We enforce the hypothesis by construction: every comparison feature uses 𝑥 𝑖 − 𝑥 𝑗 and ∥𝑥 𝑖 − 𝑥 𝑗 ∥.
+
+Theorem 3 (Layer-wise conservation). With bias-free message aggregation, each layer’s summed-message channel satisfies ∑︁ 𝑖 𝑊 ∑︁ 𝑗 𝑚 𝑖 𝑗 𝑐 𝑖 𝑗 = 0, since ∑︁ 𝑖 ∑︁ 𝑗 𝑐 𝑖 𝑗 = 0 at every depth. Momentum is conserved at every layer, not merely at the output; the pointwise MLP term is unconstrained and makes no claim. 
+
+Theorem 4 (Expressivity: the constraints are free within the pairwise class). Construction (2) realizes every antisym-metric pairwise function. Specifically, for any 𝐴 with 𝐴 (𝜙 𝑗𝑖 ) =
+
+−𝐴 (𝜙 𝑖 𝑗 ), choosing 𝜓 = 𝐴 yields 12 [ 𝐴 (𝜙 𝑖 𝑗 ) − 𝐴 (𝜙 𝑗𝑖 )] = 𝐴 (𝜙 𝑖 𝑗 ).The proof of Theorem 4 is one line, but the consequence is not cosmetic: the antisymmetrization does not shrink the representable class of pairwise interaction functions— the symmetry constraints are free within the pairwise class . What 
+
+is forfeited is the even half of the signal, and Section III-B prices that honestly instead of pretending it is free at the model level. 
+
+D. Rotation Invariance by Construction 
+
+Translation invariance is structural; rotation invariance is not automatic, and the failure mode is instructive. The base CM-Odd variant fed the raw relative vector 𝑥 𝑖 − 𝑥 𝑗 into the initial embedding: under rotation this vector rotates with the molecule, so the predicted energy is not a rotation-invariant quantity. This is coordinate leakage —the absolute orientation of the frame leaking into the representation through the input channel. The fix follows SchNet [8]: the initial embedding receives atom types only, and positional information enters exclusively through the rotation-invariant channels of 𝜙 𝑖 𝑗 —the difference 𝑥 𝑖 − 𝑥 𝑗 
+
+inside 𝜓 and the norm ∥𝑥 𝑖 − 𝑥 𝑗 ∥—so every input to 𝜓 is itself a rotation-invariant function of the configuration. We call this variant CM-RI and verify the property at initialization, where it is a pure architectural statement (Section IV-B), and after training (Section IV-F). 
+
+E. A Generalization Theorem 
+
+Theorem 5 (Special cases). The following are special or degenerate cases of the antisymmetric comparison core (2): 
+
+(a) Saaty’s reciprocal judgment. Setting 𝜓 (𝜙 𝑖 𝑗 ) = log 𝑎 𝑖 𝑗 
+
+with the reciprocal axiom 𝑎 𝑖 𝑗 = 1/𝑎 𝑗𝑖 gives 𝑐 𝑖 𝑗 = 12 (log 𝑎 𝑖 𝑗 −
+
+log 𝑎 𝑗𝑖 ) = log 𝑎 𝑖 𝑗 : the AHP pairwise matrix is the antisymmet-ric core in log domain [2]. 
+
+(b) Bradley–Terry and Plackett–Luce. The log-odds of the pairwise preference model, log 𝑃 (𝑖 ≻ 𝑗 )    
+
+> 𝑃 (𝑗 ≻𝑖 )
+
+= 𝑠 𝑖 − 𝑠 𝑗 , is the one-dimensional, linear special case with 𝜓 affine in the states [5], [6]. 
+
+(c) Linear rank scoring. Any separable score 𝑠 𝑖 −𝑠 𝑗 used by learning-to-rank [7] is the case where 𝜓 ignores the interaction terms of 𝜙 𝑖 𝑗 .
+
+(d) Dot-product attention. An attention layer restricted to antisymmetric scores—i.e., with 𝑞 ⊤ 
+
+> 𝑖
+
+𝑘 𝑗 replaced by any 𝑠 (ℎ𝑖 , ℎ 𝑗 )
+
+with 𝑠 (ℎ𝑖 , ℎ 𝑗 ) = −𝑠 (ℎ 𝑗 , ℎ 𝑖 )—is the comparison core followed by a softmax renormalization. Attention is what remains of comparison when the symmetry is discarded and a convex normalizer is applied; conversely, comparison is attention’s structural skeleton with the normalizer removed. The point of Theorem 5 is not nostalgia. It says that a 1980 decision-science axiom, the workhorse of discrete choice, and the dominant interaction primitive of deep learning are 
+
+one algebraic object viewed at three levels of generality .The Comparison Machine is that object made learnable and high-dimensional. IV. Experiments 
+
+A. Setup 
+
+𝑁 -body task. 2D trajectories under softened gravity ( 𝐺 = 1, 
+
+𝜖 = 0.15), Δ𝑡 = 0.01, 40 steps, observation noise 2 × 10 −4;supervision is acceleration estimated by central differences of observed velocities. 𝑁 = 5; 150 training / 40 test trajectories. 
+
+QM9 task. Predict the 0 K internal energy 𝑈 0 of small organic molecules from atom types and 3D coordinates alone (standard QM9 split [10], H/C/N/O/F chemistry), parsed from raw SDF with no bond graph. 10 ,000 training / 2 ,000 test molecules; sizes up to 29 atoms, so both models operate on padded masked batches. We report the MSE and MAE on the regression target as used by both models, without post-hoc unit conversion, so all four rows are directly comparable. 
+
+MD17 task. Ethanol (9 atoms) from MD17 [9]—ab initio molecular dynamics trajectories with DFT energies and per-atom forces , the standard few-configuration benchmark for machine-learning force fields. Loss is joint, 𝐿 = MSE (𝐸 ) + 
+
+50 MSE (𝐹 ), with forces obtained by autodifferentiation of the predicted energy ( 𝐹 = −𝜕𝐸 /𝜕𝑥 ), so conservation is exercised through the gradient channel. 950 training / 1 ,000 test configurations, 150 epochs for the fixed-weighting runs; the gradient-balanced control of Section IV-F uses a per-step adaptive 𝜆 and 200 epochs. 
+
+Protocol. 3-layer stacks, AdamW, cosine annealing, gradient clipping at 1 .0; single seed; last checkpoint of the schedule is always reported. Both models embed coordinates relative to the molecular centroid, so translation invariance at the input is 
+
+given to both models for free —a deliberately hard setting for us. The baseline is the standard TransformerEncoder with 4 heads and identical embedding and readout. Three Comparison Machine variants are evaluated: CM-Odd (the odd channel only), CM-OE (odd–even decomposition), and CM-RI (CM-OE plus the type-only embedding of Section III-D). 
+
+B. Structural Invariance at Initialization 
+
+Before any training, the differences between models can only come from the architecture—no data, no optimizer, no tuning is involved. This is the cleanest evidence in the paper. Three readings. First, translation gaps are at float32 rounding for all models—but the Transformer’s is small only because its input is already centroid-centered: translation invariance is fed to it, not learned, and the moment the perturbation is rotation—equally unsupervised, equally geometric—it drifts by 0.35–0 .43. Second, CM-Odd and CM-OE inherit exactly the translation guarantee of Theorem 2 but leak coordinates through                                              
+
+> TABLE I Maximum prediction gap under geometric perturbation, untrained (random initialization). Translation applies a global shift; rotation applies 90 ◦/180 ◦about 𝑧 .
+> Model Translation 90 ◦180 ◦Verdict
+> CM-Odd 2.15 ×10 −61.223 1.168 translation only CM-OE 4.29 ×10 −60.656 0.894 translation only CM-RI 1.91 ×10 −69.54 ×10 −70.000 translation + rotation Std. Transformer 9.54 ×10 −70.350 0.429 translation only TABLE II Conservation residual ∥∑︁ 𝑖 𝜇 𝑖 ˆ𝑎 𝑖 ∥(𝑁 -body, trained).
+> Model Residual Comparison Machine 1.54 ×10 −7
+> C-Transformer 0.763 Standard Transformer 0.770
+
+the initial embedding and drift under rotation. Third, CM-RI— the same stack with the embedding fix of Section III-D—is exactly invariant under both: rotation gap 0 at 180 ◦ and float32 rounding at 90 ◦. The guarantees are architectural, and they arrive before the first gradient step (Table I). 
+
+C. 𝑁 -body: Conservation Is Structural, Not Learned 
+
+The Comparison Machine’s residual sits at float32 rounding— a 5 × 10 6-fold improvement (Table II). The attention models train to convergence, but nothing in their architecture penalizes a nonzero net force. One number is a theorem ; the others are 
+
+hopes .To three decimals the antisymmetric columns are constant— which is the result—but the drift formulation makes it quan-titative: the antisymmetric models move by 10 −6 absolute (floating-point noise), with the Comparison Machine bit-exact 
+
+under (5, 5), while the standard Transformer inflates 57-fold 
+
+(15 .4 → 874 .3): it has silently memorized the absolute frame of the training distribution (Table III, Fig. 2). 
+
+D. A Production Lesson: Antisymmetry Meets Padding 
+
+Our first QM9 deployment reported a paradox: the Compar-ison Machine’s translation error rose under shifts, violating Theorem 2. The cause was not the theory but the padding .Molecules of different sizes were padded to a common length; padded atoms carried coordinates fixed at the origin, so after centroid-centering they sat at − ¯𝑥 , which changes under a global translation. Fig. 3(b) sketches the failure mode: a global shift 𝑡 
+
+leaves the real atoms unchanged after centering, but it displaces each phantom padding atom to − ¯𝑥 − 𝑡 . Every message 𝑐 𝑖 𝑗 
+
+emitted by a phantom atom therefore depends on ∥𝑡 ∥, and the corruption grows with the shift. The data in Fig. 3(a) confirm the diagnosis: without the mask the error climbs monotonically with the shift magnitude—the signature of a moving phantom reference. The fix is one line: every message involving a padding atom is masked, 𝑚 𝑖 𝑗 =
+
+mask 𝑖 · mask 𝑗 , as already written in (3). Because the mask is symmetric in the pair, antisymmetry survives; because the 𝑁 -body system is equal-length, nothing changes there ( 𝑚 𝑖 𝑗 ≡ 1). CM-Odd CM-OE Std. Transf. CM-RI 0.0 0.5 1.0                                                                  
+
+> Max rotation gap
+> 0.000
+> (a) Untrained rotation gap
+> 90° 180°
+> Comp. Mach. C-Transf. Std. Transf. 10 −8
+> 10 −6
+> 10 −4
+> 10 −2
+> 10 0
+> Residual  ‖∑i μî ai‖
+> 1.54 × 10 −7
+> 0.763 0.770
+> 5 × 10 6×
+> (b) N-body conservation
+> (0.5, 0.5) (2.0, −1.0) (5.0, 5.0)
+> Input shift
+> 0
+> 10 −5
+> 10 −2
+> 10 1
+> 10 3
+> ΔMSE  (log)
+> +858.9
+> (c) Translation drift
+> Std. Transf. C-Transf. Comp. Mach. 0 (exact) Fig. 2. Structural guarantees at initialization and on 𝑁 -body dynamics: (a) untrained rotation prediction gap at 90 ◦and 180 ◦(Table I), (b) trained 𝑁 -body conservation residual attaining a 5 ×10 6-fold reduction over attention baselines (Table II), and (c) 𝑁 -body MSE drift under input translation (Table III). TABLE III
+> 𝑁 -body MSE drift under test-input translation:
+> ΔMSE =MSE (shifted ) − MSE (unshifted ).
+> Translation Comp. Machine C-Transformer Std. Transformer
+> unshifted MSE 15 .8076 33 .9713 15 .3866
+> (0.5,0.5)+1.9×10 −6+3.8×10 −6+11 .23
+> (2.0,−1.0)+2.9×10 −6+3.8×10 −6+104 .4
+> (5.0,5.0)0 (bit-exact) 0+858 .9TABLE IV QM9 𝑈 0prediction (test MSE / MAE on the regression target).
+> Model Params MSE MAE
+> CM-Odd (odd only) 121,442 13.727 1.842
+> CM-OE (odd–even) 191,426 26.370 2.532 CM-RI (rot.-inv.) 188,930 21.705 2.112 Standard Transformer 150,722 436.716 15.623
+
+After the fix the error is constant to seven decimal places for every shift. The lesson generalizes: an architectural guarantee is only as strong as the data pipeline feeding it ; on ragged real-world batches, symmetry axioms must be paired with explicit padding discipline. 
+
+E. QM9 Molecular Energies: Accuracy and the Price of the Even Channel 
+
+All three Comparison Machine variants outperform the identically configured Transformer by large margins (Table IV)— the lowest MAE is CM-Odd’s 1 .842 (8 .5× below 15 .623), and our recommended rotation-invariant variant CM-RI reaches 2.112 (7 .4× below) while additionally carrying exact rotation invariance—confirming that the antisymmetric core, not extra capacity, carries the gain on this energy-only task. The ordering 
+
+within the family is the honest part: CM-Odd beats CM-OE here (1 .842 vs. 2 .532), because QM9 supervises energies only and the even channel adds parameters (121 ,442 → 191 ,426) whose environment signal has no force channel to serve. The even decomposition is not a universal improvement; it is a targeted restoration of capacity for tasks that supervise forces.                                 
+
+> TABLE V MD17 ethanol: energy MAE (kcal/mol) and force MAE (kcal/mol/Å), 950 training configurations, 150 epochs, and conservation residual max |∑︁ 𝑖 𝐹 𝑖 |.
+> Model Params Energy Forces max |∑︁ F|
+> CM-Odd 121,442 6.4946 17.8623 7.63 ×10 −6
+> CM-OE 191,426 6.2644 16.6836 1.53 ×10 −5
+> CM-RI 188,930 3.0175 9.6571 3.05 ×10 −5
+> Standard Transformer 150,722 2.3599 5.5298 2.48 ×10 −5
+
+We state this per-task rather than claiming across-the-board superiority. 
+
+F. MD17 Ethanol: Forces, Rotation, and a Falsified Gap 
+
+MD17 [9] is the canonical few-configuration benchmark in machine-learning force fields: DFT is expensive, so the operative regime is hundreds of configurations, not tens of thousands—exactly where structural bias should matter most. Read plainly: at the fixed weighting 𝐿 = MSE (𝐸 ) + 
+
+50 MSE (𝐹 ) the Transformer fits better on both quantities (Table V). We report this first, not last. But the loss weighting is itself a confound: in our runs the force-gradient norm dominates the energy gradient by 9 .4× and the two gradients are nearly orthogonal (cos = −0.148), so the fixed 𝜆 = 50 drags the energy channel wherever the force channel points—for either model, but asymmetrically. 
+
+Gradient balancing falsifies the gap. Table V uses a fixed 𝜆 = 50 over 150 epochs. Re-running with a per-step adaptive 𝜆 that holds ∥∇( 𝜆𝐿 𝐹 )∥ = 5∥∇ 𝐿 𝐸 ∥ over 200 epochs, the Comparison Machine reaches energy MAE 2 .302 against the baseline’s 2 .453—and the baseline degrades from its own 2.360, while the Comparison Machine improves from 3 .018. The apparent 2 .36 vs. 3 .02 gap is therefore an artifact of the fixed weighting, not an architectural shortcoming. Two honesty caveats: the force MAE still favours the baseline (8 .99 vs. 6.97 kcal/mol/Å), and the energy reversal is only 6%, from a single seed and a single split. The correct claim is the energy gap is falsified as an optimization artifact , not the comparison operator is more accurate .0 1.0 3.74 7.68                                                             
+
+> Translation magnitude ‖t‖(Bohr)
+> 10 0
+> 10 1
+> 10 2
+> QM9  U0 MAE (Hartree)
+> (a) Translation sensitivity on QM9
+> Std. Transf. (15.01)
+> w/o mask with mij mask
+> 0.76 → 2.67 (3.5 × )
+> 0.344 (constant)
+> x′
+> y′
+> padding ( −̄ x)
+> −t
+> −̄ x−t
+> (b) Phantom-atom drift in centered frame
+> Real atoms (centered)
+> masked: mij cij = 0 Fig. 3. (a) QM9 𝑈 0error (log scale) vs. translation magnitude ∥𝑡 ∥: without the padding mask the error rises 3 .5×—a phantom-atom reference frame; with
+> 𝑚 𝑖 𝑗 =mask 𝑖 ·mask 𝑗 it is constant to seven decimals. The Transformer’s flat line is translation-blindness, not invariance. (b) Mechanism: centering leaves real atoms invariant but moves padding atoms to −¯𝑥 −𝑡 , so their phantom messages vary with the shift; masking removes them. TABLE VI MD17 energy MAE under rotation about 𝑧 (no rotational augmentation at training). Relative degradation from the unrotated baseline in parentheses.
+> Rot. CM-Odd CM-OE CM-RI Std. Transf.
+> 30 ◦9.267 (+43% )10 .563 (+69% )3.018 (+0%) 3.398 (+44% )
+> 90 ◦22 .711 (+250% )29 .922 (+378% )3.018 (+0%) 11 .324 (+380% )
+> 180 ◦30 .982 (+377% )50 .732 (+710% )3.018 (+0%) 17 .582 (+645% )
+> TABLE VII
+> 𝑁 -body MSE, full and 10% data.
+> Setting Comp. Machine C-Transformer Std. Transformer
+> Full data 15 .81 33 .97 15.39
+> 10% data 695 .5146.9 255 .5
+
+Invariances. Translation invariance holds to seven significant figures (3 .0175 kcal/mol, unchanged under shifts of (1, 0, 0),
+
+(3, −2, 1), (5, 5, −3))—Theorem 2 verified on a third, inde-pendent benchmark, through an energy-with-forces objective. Rotation is where the embedding fix earns its keep (Table VI): CM-RI is exactly unchanged at every angle—3 .0175 at 0 ◦,30 ◦, 90 ◦, and 180 ◦—because every input to 𝜓 is a rotation-invariant function of the configuration; there is nothing to degrade. The other models degrade between 43% and 710%, the Transformer included. Neither CM-Odd/CM-OE nor attention is rotation-safe; only the leak-free embedding is (Fig. 4). 
+
+G. The Honest Trade-Off ( 𝑁 -body) 
+
+On full data the Comparison Machine matches the standard Transformer (2 .7% gap; Table VII). On 10% data it is the worst of the three—we do not dress this up. The apparent tension with the MD17 gradient-balanced result, where it wins ,reconciles through supervision richness: the 𝑁 -body budget is 570 samples, 60 epochs, and a single derivative channel, whereas MD17 couples energy and force supervision over 150 epochs. Structural bias pays off when supervision is rich enough to constrain the interaction surface—as real DFT forces are—and is neutral-to-costly under thin supervision where every model is far from convergence. We flag this as an open empirical question. 
+
+H. Summary of Findings  
+
+> •
+
+Conservation : exact and structural—1 .5 × 10 −7 vs. 0 .77, a 5 × 10 6-fold gap.  
+
+> •
+
+Translation invariance : exact on all three benchmarks at floating-point precision; attention degrades 57 × (𝑁 -body) or is translation-blind (QM9).  
+
+> •
+
+Rotation invariance : exactly zero gap at initialization and after training, conditional on excluding coordinates from the initial embedding—a condition we state rather than bury.  
+
+> •
+
+Accuracy : up to 8 .5× lower MAE on QM9 (7 .4× for the recommended rotation-invariant variant) than an identi-cally configured Transformer; on MD17, the baseline’s apparent energy advantage is falsified as an optimization artifact of fixed loss weighting (6% single-seed reversal, hypothesis-generating only, forces still lagging). The first three are theorems or initialization-time identities; the fourth is empirical and honestly bounded—and padding discipline ( 𝑚 𝑖 𝑗 = mask 𝑖 · mask 𝑗 ) plus bias-free aggregation are the price of the guarantees on ragged batches. V. Limitations 
+
+What is structural and what is not. Conservation and translation invariance are unconditional theorems. Rotation invariance is conditional : it holds exactly when raw coordinates are excluded from the initial embedding, and the conditional clause must travel with the claim—this is precisely the kind of fine print that CM-Odd’s “layer-wise conservation” claim lacked when a default bias silently voided it. 
+
+The even channel is task-dependent. CM-OE helps where forces are supervised (MD17 energy 6 .49 → 3.02) and hurts where they are not (QM9 1 .84 → 2.11–2 .53), and it increases the parameter count (121 ,442 → 188 ,930). Choosing between CM-Odd and CM-OE is a modeling decision, not a default. CM-Odd CM-RI CM-OE Std. Transf. 0510 15          
+
+> QM9  U0 MAE
+> 1.84 2.11 2.53 15.62
+> 7.4 ×
+> (a) QM9 energy accuracy
+> 0° 30° 90° 180°
+> Rotation about z
+> 020 40
+> Energy MAE (kcal/mol)
+> +0%
+> (b) MD17 rotation test
+> CM-OE CM-Odd Std. Transf. CM-RI
+> Fixed λ=50 Adaptive λ
+> Loss weighting
+> 2.0 2.5 3.0
+> Energy MAE (kcal/mol)
+> 3.02 2.30
+> 2.36 2.45
+> (c) MD17 gradient balance
+> Std. Transf. CM-RI
+
+Fig. 4. Molecular benchmark results: (a) QM9 𝑈 0 test MAE across variants (Table IV), (b) MD17 ethanol energy MAE under 𝑧 -axis rotation showing exact invariance for CM-RI (Tables V–VI), and (c) MD17 energy MAE under fixed ( 𝜆 = 50) versus gradient-balanced adaptive 𝜆 weighting. 
+
+Scale and single seed. QM9 and MD17 address realism but not scale; OC20, long-horizon rollouts, and language-scale interaction modeling remain untested. Every number comes from one run at a fixed seed—the reported effects that are architectural (conservation residuals, invariance gaps) are far too large to be seed artifacts, but the accuracy reversal on MD17 (6%) is explicitly single-seed and hypothesis-generating. The cost is structural, not computational: 𝑂 (𝑁 2) pairs, matching attention’s asymptotics—the gain is exactness, not speed. 
+
+No equivariance claim beyond invariance. The model is rotation-invariant in its scalar outputs; vector-output equivari-ance (predicting forces as vectors rather than by autodifferen-tiation) is not claimed and is the natural next step, in direct comparison with SE(3)-Transformers [3]. VI. Conclusion We asked what remains of interaction modeling when the QKV machinery—three projections, a bilinear score, a softmax—is removed, and answered with an architecture in which a single antisymmetric comparison operator does all the inter-entity work. The operator’s guarantees are structural: exact conservation, exact translation invariance, layer-wise momentum conservation, and full expressivity within the pairwise class, each delivered at initialization rather than fitted. The same operator is the common denominator of Saaty’s AHP, Bradley–Terry comparison, linear rank scoring, and the antisymmetric skeleton of attention itself. Empirically it survives contact with real molecular data—exact invariances on all three benchmarks, up to 8 .5× lower MAE on QM9 (7 .4× for the rotation-invariant variant), and on MD17 a falsification: the baseline’s apparent energy advantage dissolves under gradient balancing, though the 6% reversal is single-seed and forces still favour the baseline, so we decline to overclaim it. Two engineering disciplines—symmetric padding masks and bias-free aggregation—are the price of the theorems in practice, and we have documented what happens when either is omitted. An interaction predictor with architecture-level conservation and frame invariances is a natural dynamical component for neural world models; extending the comparison operator from molecular configurations to long-horizon rollouts, with SE(3)-equivariance as the next structural target, is where this work is headed. Acknowledgment This work originated in a line of research on judgment-augmented Bayesian prediction carried out with Thomas L. Saaty; the authors thank the AHP tradition he founded for the reciprocity axiom that, in log domain, is the antisymmetry at the core of this paper. References 
+
+[1] A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, L. Kaiser, and I. Polosukhin, “Attention is all you need,” in Adv. Neural Inf. Process. Syst. , 2017. [2] T. L. Saaty, The Analytic Hierarchy Process . New York: McGraw-Hill, 1980. [3] F. B. Fuchs, D. E. Worrall, V. Fischer, and M. Welling, “SE(3)-transformers: 3D rototranslation-equivariant attention networks,” in Adv. Neural Inf. Process. Syst. , 2020. [4] Y.-L. Liao and T. Smidt, “Equiformer: Equivariant graph attention transformer for 3D atomistic graphs,” in Int. Conf. Learn. Represent. (ICLR) , 2023. [5] R. A. Bradley and M. E. Terry, “Rank analysis of incomplete block designs: I. The method of paired comparisons,” Biometrika , vol. 39, no. 3/4, pp. 324–345, 1952. [6] R. L. Plackett, “The analysis of permutations,” J. R. Stat. Soc. Ser. C (Appl. Stat.) , vol. 24, no. 2, pp. 137–153, 1975. [7] C. Burges, T. Shaked, E. Renshaw, A. Lazier, M. Deeds, N. Hamilton, and G. Hullender, “Learning to rank using gradient descent,” in Proc. 22nd Int. Conf. Mach. Learn. (ICML) , 2005, pp. 89–96. [8] K. T. Schütt, F. Arbabzadah, S. Chmiela, K. R. Müller, and A. Tkatchenko, “Quantum-chemical insights from deep tensor neural networks,” Nat. Commun. , vol. 8, p. 13890, 2017. [9] S. Chmiela, A. Tkatchenko, H. E. Sauceda, I. Poltavsky, K. T. Schütt, and K.-R. Müller, “Machine learning of accurate energy-conserving molecular force fields,” Sci. Adv. , vol. 3, no. 5, p. e1603015, 2017. [10] R. Ramakrishnan, P. O. Dral, M. Rupp, and O. A. von Lilienfeld, “Quantum chemistry structures and properties of 134 kilo molecules,” 
+
+Sci. Data , vol. 1, p. 140022, 2014.

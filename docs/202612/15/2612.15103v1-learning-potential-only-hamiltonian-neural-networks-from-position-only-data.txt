@@ -1,0 +1,323 @@
+Title: Learning Potential-Only Hamiltonian Neural Networks from Position-Only Data
+
+URL Source: https://arxiv.org/pdf/2612.15103v1
+
+Published Time: Thu, 10 Dec 2026 03:32:19 GMT
+
+Number of Pages: 9
+
+Markdown Content:
+# Learning Potential-Only Hamiltonian Neural Networks from Position-Only Data 
+
+Yiping Cheng 
+
+School of Automation and Intelligence Beijing Jiaotong University, Beijing 100044, China 
+
+ypcheng@bjtu.edu.cn 
+
+Abstract 
+
+Hamiltonian neural networks typically require both positions and momenta as inputs. In many practical settings, however, only position trajectories are observed. To recover the velocities and accelerations required by a Hamiltonian formulation we fit a natural cubic spline to each observed trajectory and evaluate its first and second derivatives at interior knots. In addition, the great majority of classical Hamiltonian systems are separable and possess linear momenta, so that the kinetic energy is completely determined by a small set of constant masses. We therefore introduce Potential-only Hamiltonian Neural Networks (P-HNNs), in which those masses are treated as fixed parameters and a neural network is used solely to represent the potential energy. The network is trained by matching the accelerations implied by Hamilton’s equations to the spline-derived target accelerations. Because the kinetic energy is analytic, the model contains far fewer parameters than a full or fully networked separable Hamiltonian network, yet it retains the long-horizon energy conservation characteristic of Hamiltonian models. Experiments on standard synthetic benchmarks confirm that the resulting P-HNNs preserve energy over long horizons while remaining accurate under position-only observations. Code is available at https://github.com/cnruster/potential-only-hnn .
+
+1 Introduction 
+
+Hamiltonian Neural Networks (HNNs) [1] and Lagrangian Neural Networks (LNNs) [2] provide a principled means of embedding exact energy conservation into learned dynamical models. By parameterizing a Hamiltonian or Lagrangian and deriving the equations of motion from Hamilton’s equations or the Euler–Lagrange equation, respectively, these architectures guarantee that the learned vector field is conservative. In contrast, baseline neural ordinary differential equations and residual networks impose no such structural constraint; any apparent conservation they exhibit is accidental and typically degrades over long roll-outs. HNNs and LNNs therefore complement generic sequence models precisely on those systems for which conservation laws are known to hold, supplying an inductive bias that improves long-term stability and data efficiency when the underlying physics is conservative. We have experimented on LNN. On the same position trajectories used throughout our work, an LNN exhibited energy conservation that was not clearly superior to that of an unconstrained baseline network. The additional cost of evaluating the Euler–Lagrange equation at every step also appeared to offer little practical gain under our experimental conditions. These observations led us to set the Lagrangian formulation aside and to focus instead on Hamiltonian models. A classic HNN represents the full Hamiltonian H(q, p) by a single neural network that receives the concatenated state (q, p). When the underlying system is known to be additively separable, 
+
+H(q, p) = T (p) + V (q), this joint network must discover the separability from data. Separable HNNs remove that burden by construction: two independent networks are used, one for the kinetic arXiv:2612.15103v1 [cs.LG] 9 Dec 2026 term and one for the potential, and their outputs are simply added [3, 4]. The resulting inductive bias reduces the effective dimensionality of the regression problem, improves sample efficiency, and yields more accurate long-horizon energy conservation than a monolithic HNN on systems that are in fact separable. The two-network separable architecture can itself be simplified further. For the large class of classical mechanical systems whose kinetic energy is quadratic in the linear momenta, T (p) = 12 p⊤M −1p
+
+with constant diagonal mass matrix M [5], the kinetic network is unnecessary. This is precisely the structure of a linear-momentum separable Hamiltonian system. In principle one would like to learn the masses jointly with the potential. In the present framework, however, we found that joint optimization of the masses is very difficult (if not impossible). Consequently the masses must be determined beforehand by a separate procedure; once they are fixed, only a neural network for the potential 
+
+V (q) remains to be trained [6, 7]. The resulting model, which we call a Potential-only Hamiltonian Neural Network (P-HNN), contains far fewer parameters, the kinetic energy is guaranteed to be positive-definite, and the only quantity that must be learned from data is the potential. We adopt the P-HNN and adapt it to the setting in which only position measurements are available. Following the velocity-inference principle of Xu et al. [8], we construct a natural cubic spline through each observed position trajectory and evaluate its first derivative at interior knots; the resulting velocities stand in for the unobserved linear momenta. The network that represents V (q) is then trained by matching the accelerations implied by Hamilton’s equations to the second derivatives of the same spline. The procedure therefore combines the simplicity of a pre-determined mass matrix with a practical, spline-based route from raw position data to a fully trained Potential-only Hamiltonian Neural Network. 
+
+2 The Method 
+
+2.1 Prediction of the Acceleration Using Natural Cubic Splines 
+
+Let a measured position trajectory be given by discrete samples {ti, q i}Ni=0 , where qi = q(ti) ∈ Rd
+
+and the time instants ti are strictly increasing. We fit a natural cubic spline s(t) that passes exactly through every sample ( s(ti) = qi) and satisfies the natural boundary conditions s′′ (t0) = s′′ (tN ) = 0 .Once the spline is built, its first and second derivatives can be evaluated by simple differentiation of the cubic pieces. At every interior knot we therefore obtain clean estimates 
+
+˙qspl  
+
+> i
+
+= s′(ti), ¨qspl  
+
+> i
+
+= s′′ (ti), i = 1 , . . . , N − 1.
+
+These two quantities become the velocity input and the acceleration target for the neural network. (The two end knots are discarded because the natural boundary conditions force their second derivatives to zero, rendering them useless as acceleration targets.) 
+
+2.2 Rationale for the Spline Approach 
+
+A curious omission in the HNN/LNN literature is the near-absence of any discussion of how the required derivative labels are obtained. In [1] the derivatives are computed analytically from the known equations of motion, and it is reasonable to suspect that the majority of subsequent works follow the same practice. Even when authors acknowledge that derivative data may be noisy, the noise is typically injected by software into otherwise exact simulation outputs. We regard this protocol as unrealistic. In any genuine experimental setting the only directly observed quantities are positions; velocities and accelerations must be inferred. Consequently, we treat both first and second derivatives as unobserved. In the controlled simulations reported below we deliberately refrain from using the analytic velocities and accelerations that the ground-truth models would otherwise supply. Cubic-spline interpolation is adopted for four reasons. First, a natural cubic spline is substantially more robust to measurement noise than finite-difference stencils of comparable order. Second, once the spline is constructed, its analytic first and second derivatives are available at every interior knot, furnishing consistent velocity and acceleration targets in a single step. Third, training is performed on complete trajectories; a global interpolant therefore exploits the entire time series, whereas local finite-difference schemes discard all but a handful of neighboring samples. The spline is fitted once per trajectory, after which the extracted interior derivatives serve as fixed targets for 2the subsequent acceleration-matching loss. Fourth, spline interpolation accommodates non-uniform sampling intervals without modification, whereas the great majority of finite-difference stencils are derived under the assumption of a constant time step. 
+
+2.3 Prediction of the Acceleration Using the Linear Momentum Separable Hamiltonian Formulation 
+
+Consider a classical mechanical system with configuration coordinates q ∈ Rn and conjugate momenta p ∈ Rn. When the kinetic energy is quadratic in the linear momenta and the mass matrix is constant, diagonal, and positive-definite, the Hamiltonian takes the separable form 
+
+H(q, p) = T (p) + V (q),
+
+where 
+
+T (p) = 
+
+> n
+
+∑︂ 
+
+> i=1
+
+p2
+
+> i
+
+2mi
+
+and V : Rn → R is the potential energy. The masses mi > 0 are treated as known constants (determined by a separate procedure prior to training), so that 
+
+M = diag( m1, . . . , m n).
+
+Hamilton’s equations then reduce to 
+
+˙qi = pi
+
+mi
+
+, (1) 
+
+˙pi = − ∂V ∂q i
+
+. (2) Substituting the first equation into the time derivative of the second immediately yields Newton’s second law componentwise, 
+
+mi ¨qi = − ∂V ∂q i
+
+, (3) or, equivalently, 
+
+¨qi = − 1
+
+mi
+
+∂V ∂q i
+
+. (4) Thus the acceleration depends only on the position (through the gradient of the potential) and on the pre-determined masses; it is independent of velocity. In the Potential-only Hamiltonian Neural Network the potential is represented by a neural network 
+
+Vθ (q). The model acceleration is therefore obtained directly by automatic differentiation: 
+
+¨qmodel  
+
+> i
+
+= − 1
+
+mi
+
+∂V θ
+
+∂q i
+
+(q). (5) No linear system needs to be solved. In the present training procedure the position qi that enters (5) is taken directly from the observed trajectory. The acceleration target is the second derivative of the spline evaluated at the interior knots. The spline-derived velocity does not enter the acceleration-matching loss and is not required for time integration; it may be used when one approximately evaluates the Hamiltonian (energy). 
+
+2.4 Architecture of the P-HNN 
+
+The Potential-only Hamiltonian Neural Network takes the concatenated state (q, ˙q) as input (the same interface used by the baseline network, so that a single training script can serve both models). Internally the network ignores the velocity component and maps only the position q to a scalar potential Vθ (q). The acceleration is then obtained from this scalar by the linear-momentum form of Newton’s second law, 
+
+¨qi = − 1
+
+mi
+
+∂V θ
+
+∂q i
+
+,
+
+where the masses mi are pre-determined constants. No additional parameters are introduced for the acceleration; it is produced by automatic differentiation of Vθ followed by element-wise scaling by the inverse masses. 3We examine two realizations of the potential network. The first is a classical multilayer perceptron. The second is a residual network of comparable capacity. In both cases every partial derivative required by the acceleration formula is obtained by reverse-mode automatic differentiation; no analytic form is imposed on the potential. The two architectures are trained under identical conditions so that differences in predictive accuracy, long-horizon energy conservation, and sample efficiency can be attributed to the choice of backbone. Because the velocity channel is never used by the P-HNN, the same code path also supports an ablation in which the network is presented with position alone. 
+
+2.5 Formulation of the Loss Function 
+
+Let I be the set of interior knots that appear in a mini-batch and let M = |I| . The training loss is the mean squared error between the acceleration predicted by the linear-momentum form of Newton’s second law and the acceleration supplied by the cubic spline: 
+
+L(θ) = 1
+
+M∑︂ i∈I ⃦⃦ 
+
+¨qmodel  
+
+> i
+
+(θ) − ¨qspl 
+
+> i
+
+⃦⃦ 22, (6) where 
+
+¨qmodel  
+
+> i
+
+= − M −1∇q Vθ (qi)
+
+and the masses that form the diagonal matrix M are pre-determined constants. Gradients of L with respect to the network weights are obtained by differentiating through the automatic-differentiation pipeline that evaluates ∇q Vθ ; no linear solve is required. The target accelerations are pre-computed by the spline, so the only automatic-differentiation work that occurs inside the training loop is the evaluation of the potential gradient. The construction of the cubic spline itself is performed once per trajectory, outside the training loop. 
+
+3 Example Systems for Numerical Evaluation 
+
+We evaluate the proposed Potential-only Hamiltonian Neural Networks on three classical conservative mechanical systems that range from linear to nonlinear and from one to two degrees of freedom. Higher-dimensional examples are deferred to future work: the application of Potential-only Hamil-tonian Neural Networks is still in its infancy, and many technical issues remain unexplored even for low-dimensional systems. Real-world systems that lack closed-form dynamics (for instance the experimental pendulum of Schmidt & Lipson [9] used in [1]) are likewise left for later study, because the present contribution focuses on isolating the effect of cubic-spline targets under known ground-truth conservation. In each case the ground-truth dynamics are generated from a known Potential-only Hamiltonian, trajectories are recorded as position time series only, and cubic-spline interpolation supplies the velocity and acceleration targets used for training. Throughout we write 
+
+v = ˙ q for the generalized velocity. 
+
+3.1 Mass-Spring Oscillator 
+
+Consider a mass m > 0 attached to a linear spring of stiffness k > 0. The configuration coordinate 
+
+q ∈ R is the displacement from equilibrium. With v = ˙ q the Hamiltonian is 
+
+˜H(q, v ) = 12 mv 2 + 12 kq 2. (7) Initial conditions are generated by sampling total energies uniformly from the interval (0 .2, 2.0) and random phases on the corresponding energy ellipses in the (q, v ) plane. This produces bounded oscillatory orbits that remain well-resolved by the integrator. 
+
+3.2 Ideal Pendulum 
+
+A simple pendulum of length ℓ > 0 and mass m > 0 moves in a uniform gravitational field with gravitational acceleration g > 0. The configuration coordinate q is the angle measured from the downward vertical. With v = ˙ q the Hamiltonian is 
+
+˜H(q, v ) = 12 mℓ 2v2 − mgℓ cos q. (8) 4mkxFigure 1: Ideal mass-spring system. Here q is the displacement x.
+
+Figure 2: Ideal pendulum. Here q is the angle α.Initial angles are sampled uniformly from [−0.9π, 0.9π]. Angular velocities are then chosen (with random signs) so that the total energy of each trajectory lies strictly below the separatrix energy 2mgl ,guaranteeing that every motion remains librational. 
+
+3.3 Two-Body Gravitational Problem 
+
+Two point masses interact through Newtonian gravity. After reduction to the relative coordinate the system is equivalent to a single particle of reduced mass μ > 0 moving in the central potential 
+
+−μκ/ |q| (where κ > 0 collects the gravitational constant and the two masses). In the plane the configuration is the vector q = ( qx, q y ). With v = ˙ q the Hamiltonian is 
+
+˜H(q, v) = 12 μ|v|2 − μκ 
+
+|q| . (9) 
+
+Figure 3: Two-body (Kepler) problem. Here: qx = x-component of the vector from body 1 to body 2, and qy = y-component of the same vector. Bound elliptical orbits are generated by sampling periapsis distances r0 uniformly in [1 , 3] together with random angles, and by assigning velocities whose magnitudes are a modest fraction of the local circular speed √︁ κ/r 0 (drawn from [0 .7, 1.1] ) and whose directions lie close to the tangential direction (with a small angular perturbation). This produces bound trajectories that remain inside a modest annular region about the origin. For each system we generate 50 trajectories of length T = 20 with step size dt = 0 .05 , integrating the true dynamics with a high-order Runge–Kutta scheme (DOP853). Only the position samples are retained. After cubic-spline differentiation of these positions, the two end-points of every 5trajectory are discarded, yielding a set of interior supervised triples (q, v, ˙v). Both the Potential-only Hamiltonian networks and the baseline accelerators are trained on these triples. 
+
+4 Results of Numerical Evaluation 
+
+4.1 Architectural Choices 
+
+All models were trained with a fixed depth of nlayers = 3 and a hidden dimension of 60 . Under this choice the residual networks contain nearly three times as many parameters as their MLP counterparts (approximately 22 400 versus 7 500 ). We examine the effect of two architectural decisions—the use of a Potential-only Hamiltonian Neural Network (P-HNN) structure versus a plain baseline network, and the use of residual connections versus a standard multilayer perceptron—on the quality of acceleration matching. Table 1 reports the final test losses (epoch 2000 ) attained by each variant on the three systems. Table 1: Final test losses for acceleration matching under different architectural choices ( nlayers = 3 ,hidden dimension 60 ). System Baseline MLP Baseline ResNet P-HNN MLP P-HNN ResNet Spring 4.52 × 10 −4 4.59 × 10 −4 4.51 × 10 −4 4.51 × 10 −4
+
+Pendulum 2.19 × 10 −2 2.20 × 10 −2 2.18 × 10 −2 2.18 × 10 −2
+
+Two-body 3.39 × 10 −5 3.53 × 10 −5 3.26 × 10 −5 3.20 × 10 −5
+
+Two clear observations emerge. First, the P-HNN architecture is competitive with the corresponding baseline networks on acceleration matching and is slightly superior on the two-body problem. On the spring and pendulum the four variants attain essentially identical test losses (differences of only a few percent), while on the two-body problem both P-HNN models outperform the baselines. This outcome is consistent with the design of the potential-only Hamiltonian structure: its inductive bias is intended to improve long-term energy conservation rather than the instantaneous accuracy of the acceleration field that is directly supervised by the training loss; the fact that it does not degrade acceleration accuracy (and can modestly improve it) is therefore encouraging. Second, residual connections confer no consistent advantage over a plain MLP, even though the residual models possess nearly three times the parameter count. On every system the residual and MLP variants of the same family (baseline or P-HNN) reach nearly identical final test losses. Consequently, for the remainder of the numerical evaluation we adopt the simpler MLP architecture for both the baseline and the P-HNN. 
+
+4.2 Comparison between P-HNN and Baseline Models 
+
+We evaluate the trained P-HNN and baseline models on the three systems by means of single-trajectory visualizations and statistics aggregated over 100 random initial conditions. All roll-outs are performed with the fourth-order Forest–Ruth integrator at a fixed step size ∆t = 0 .05 up to horizon T = 150 .
+
+4.2.1 Phase-space trajectories and state error 
+
+Figure 4 shows representative phase-space orbits. On the linear spring the three trajectories essentially coincide. On the nonlinear pendulum and the two-body problem the baseline orbit rapidly thickens into a band, whereas the P-HNN remains on a thin closed curve close to the ground truth. The corresponding state-error curves are reported in Fig. 5. On the spring both models exhibit a slowly growing error of comparable magnitude. On the pendulum the baseline error grows rapidly and oscillates, while the P-HNN error stays roughly an order of magnitude smaller. On the two-body problem the baseline error diverges, whereas the P-HNN error remains bounded. The thickening of the baseline phase-space orbits on the pendulum and two-body problems arises because the MLP predicts accelerations without any structural constraint that would keep the trajectory on a consistent manifold. Small local errors therefore accumulate freely; over the long horizon they cause the orbit to wander and fill a band. On the linear spring the same mechanism is present but 6−2.0 −1.5 −1.0 −0.5 0.0 0.5 1.0 1.5 2.0 q            
+
+> −2.0
+> −1.5
+> −1.0
+> −0.5 0.0 0.5 1.0 1.5 2.0 v
+> Spring
+> Ground truth P-HNN Baseline
+> −3−2−10123q
+> −6
+> −4
+> −20246v
+> Pendulum
+> Ground truth P-HNN Baseline
+> −1.5 −1.0 −0.5 0.0 0.5 1.0 1.5 x
+> −2.0
+> −1.5
+> −1.0
+> −0.5 0.0 0.5 1.0 y
+> Twobody
+> Ground truth P-HNN Baseline
+
+Figure 4: Phase-space trajectories (black: ground truth, blue: P-HNN, red: baseline). From left to right: spring, pendulum, two-body. 0 20 40 60 80 100 120 140 Time 0.000 0.025 0.050 0.075 0.100 0.125 0.150 0.175 0.200               
+
+> ‖x(t) − xGT (t)‖
+> Spring
+> P-HNN Baseline
+> 020 40 60 80 100 120 140 Time 0246810 12
+> ‖x(t) − xGT (t)‖
+> Pendulum
+> P-HNN Baseline
+> 020 40 60 80 100 120 140 Time 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7
+> ‖x(t) − xGT (t)‖
+> Twobody
+> P-HNN Baseline
+
+Figure 5: State error ∥x(t) − xGT (t)∥ versus time (blue: P-HNN, red: baseline). From left to right: spring, pendulum, two-body. less conspicuous, while on the nonlinear systems it produces the large trajectory deviations visible in Fig. 4. 
+
+4.2.2 Energy conservation 
+
+We distinguish two notions of energy. The ground-truth energy Htrue is the value of the analytic Hamiltonian of the physical system evaluated at an arbitrary state (not necessarily the true state that the system would occupy at that instant, except along the ground-truth trajectory itself). The learned Hamiltonian Hθ is the analogous scalar returned by the P-HNN at the same state. Conservation of either quantity is therefore a statement of internal consistency: given the model’s own energy function, the trajectory it produces remains on a level set of that function. This property is logically independent of how closely the generated trajectory matches the true physical dynamics. Figure 6 shows the evolution of both quantities. Along ground-truth trajectories Htrue remains nearly constant, while along P-HNN trajectories Hθ remains nearly constant; the latter also keeps 
+
+Htrue approximately constant, reflecting that the model was trained on trajectories generated by the ground-truth dynamics. The baseline, which lacks any Hamiltonian structure, exhibits clear secular drift: a slow decay on the pendulum, a mild growth on the spring, and a rapid divergence on the two-body problem. 
+
+4.2.3 Quantitative statistics 
+
+Table 2 summarizes mean and standard deviation over 100 random initial conditions. On the linear spring the two models achieve comparable trajectory accuracy, yet the P-HNN reduces the maximum true-energy drift by roughly an order of magnitude. On the nonlinear pendulum the advantage becomes pronounced: trajectory MSE drops from 9.87 to 1.05 and maximum true-energy drift from 
+
+0.83 to 4.3 × 10 −2. On the two-body problem the baseline diverges (trajectory MSE ∼ 10 8, energy drift ∼ 10 6), while the P-HNN remains stable (trajectory MSE 2.4 × 10 −2, energy drift 1.4 × 10 −3). 71.91 1.92 1.93 1.94 1.95 1.96 1.97 1.98                           
+
+> Htrue
+> Spring —true energy
+> Ground truth P-HNN Baseline
+> 2.03 2.04 2.05 2.06 2.07 2.08 2.09
+> Hθ
+> Spring —Hθ
+> Ground truth P-HNN Baseline
+> 7.50 7.75 8.00 8.25 8.50 8.75 9.00
+> Htrue
+> Pendulum —true energy
+> −0.6
+> −0.4
+> −0.2 0.0 0.2 0.4 0.6 0.8 1.0
+> Hθ
+> Pendulum —Hθ
+> 020 40 60 80 100 120 140 Time
+> −0.3400
+> −0.3395
+> −0.3390
+> −0.3385
+> −0.3380
+> −0.3375
+> −0.3370
+> Htrue
+> Twobody —true energy
+> 020 40 60 80 100 120 140 Time 1.1825 1.1830 1.1835 1.1840 1.1845 1.1850 1.1855
+> Hθ
+> Twobody —Hθ
+
+Figure 6: Energy conservation. Each row corresponds to one system (top to bottom: spring, pendulum, two-body). Left panels: ground-truth energy Htrue evaluated along each trajectory; right panels: learned Hamiltonian Hθ evaluated along the same trajectories. In addition, the learned Hamiltonian Hθ is conserved by the P-HNN to near machine precision on all three systems, confirming that the symplectic structure is successfully exploited by the integrator. The reported statistics are not intended for direct comparison with earlier Hamiltonian neural network results. Prior models are generic (not potential-only) HNNs, which is to our advantage, while they assume direct access to velocities and accelerations, which is to theirs. The two differences preclude a fair head-to-head comparison. The numbers may nevertheless serve as a reference for future work conducted under a similar position-only, potential-only hypothesis. 
+
+5 Conclusion 
+
+We have introduced Potential-only Hamiltonian Neural Networks (P-HNNs), a restricted class of Hamiltonian models in which the kinetic energy is analytic and determined by a small set of constant masses, while a neural network represents only the potential. The approach is motivated by the practical setting in which only position trajectories are observed: velocities and accelerations are recovered by fitting natural cubic splines and evaluating their derivatives at interior knots. Training then consists of matching the accelerations implied by Hamilton’s equations to these spline-derived targets. Because the kinetic energy is not learned, the resulting models contain substantially fewer parameters than generic or fully networked separable Hamiltonian networks, yet they retain the long-horizon energy-conservation properties that characterize Hamiltonian architectures. 8Table 2: Mean ± standard deviation over 100 trajectories ( T = 150 ). Metric Spring Pendulum P-HNN Baseline P-HNN Baseline Trajectory MSE 3.61 ± 1.58 × 10 −3 3.75 ± 1.65 × 10 −3 1.05 ± 1.53 9.87 ± 4.67 
+
+State error (time-mean) 7.18 ± 1.62 × 10 −2 7.30 ± 1.77 × 10 −2 1.05 ± 0.67 3.49 ± 1.19 
+
+True energy max drift 1.24 ± 0.56 × 10 −3 1.54 ± 2.18 × 10 −2 4.29 ± 1.36 × 10 −2 0.83 ± 0.44 
+
+Hθ max drift 7.87 ± 2.82 × 10 −7 1.47 ± 2.19 × 10 −2 4.89 ± 1.95 × 10 −4 0.82 ± 0.44 
+
+Metric Two-body P-HNN Baseline Trajectory MSE 2.43 ± 9.32 × 10 −2 1.23 ± 12 .2 × 10 8
+
+State error (time-mean) 0.183 ± 0.192 926 ± 8.97 × 10 3
+
+True energy max drift 1.42 ± 1.58 × 10 −3 3.71 ± 36 .9 × 10 6
+
+Hθ max drift 1.59 ± 6.30 × 10 −5 3.71 ± 37 .0 × 10 6
+
+Numerical experiments on the ideal spring, the nonlinear pendulum, and the two-body problem confirm that the learned P-HNNs remain stable over long horizons and conserve both their own Hamiltonian and, to a good approximation, the true energy of the system. In contrast, an unconstrained baseline MLP of comparable capacity exhibits secular energy drift and, on the nonlinear systems, rapid degradation of trajectory accuracy. The results also illustrate that energy conservation should be understood primarily as an internal consistency property of the learned vector field, logically distinct from fidelity to the true physical dynamics. The code implementing the models and experiments is available at https://github.com/ cnruster/potential-only-hnn .
+
+References 
+
+[1] Samuel Greydanus, Misko Dzamba, and Jason Yosinski. Hamiltonian neural networks. In 
+
+Advances in Neural Information Processing Systems , volume 32, pages 15353–15363, 2019. [2] Miles Cranmer, Sam Greydanus, Stephan Hoyer, Peter Battaglia, David Spergel, and Shirley Ho. Lagrangian neural networks. arXiv preprint arXiv:2003.04630 , 2020. [3] Zi-Yu Khoo, Dawen Wu, Jonathan Sze Choong Low, and Stéphane Bressan. Separable hamilto-nian neural networks. Physical Review E , 110(4):044205, 2024. arXiv:2309.01069. [4] Zhengdao Chen, Jianyu Zhang, Martin Arjovsky, and Léon Bottou. Symplectic recurrent neural networks. In International Conference on Learning Representations (ICLR) , 2020. arXiv:1909.13334. [5] John R. Taylor. Classical Mechanics . University Science Books, Sausalito, CA, 2005. [6] Harish S. Bhat. Learning and interpreting potentials for classical hamiltonian systems. arXiv preprint arXiv:1907.11806 , 2019. [7] Sunniva Meltzer, Sølve Eidnes, and Alexander Johannes Stasik. Learning partially observed systems with neural hamiltonian ordinary differential equations. arXiv preprint arXiv:2605.23510 ,2026. [8] Ruichen Xu, Zongyu Wu, Luoyao Chen, Georgios Kementzidis, Siyao Wang, Haochun Wang, Yiwei Shi, and Yuefan Deng. Velocity-inferred hamiltonian neural networks: Learning energy-conserving dynamics from position-only data. arXiv preprint arXiv:2505.02321 , 2025. [9] Michael Schmidt and Hod Lipson. Distilling free-form natural laws from experimental data. 
+
+Science , 324(5923):81–85, 2009. 9
