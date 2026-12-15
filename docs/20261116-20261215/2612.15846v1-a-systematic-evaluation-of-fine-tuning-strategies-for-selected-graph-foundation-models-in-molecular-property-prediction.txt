@@ -1,0 +1,3741 @@
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph
+Foundation Models in Molecular Property Prediction
+LINDA UNGERBOECK, University of Tennessee, Knoxville, USA
+ARINDAM CHOWDHURY, Oak Ridge National Laboratory, USA
+MASSIMILIANO LUPO PASINI, Oak Ridge National Laboratory, USA
+PRASANNA BALAPRAKASH, Oak Ridge National Laboratory, USA
+We present a systematic analysis of fine-tuning strategies for selected graph foundation models (GFMs) in molecular property
+prediction. Using HydraGNN GFM2024 as the primary controlled model, we compare four adaptation strategies—full fine-tuning,
+training from scratch, and two frozen-parameter variants—across diverse molecular domains and data regimes. We further conduct
+targeted validation experiments using the PaiNN-based HydraGNN GFM2026 and MACE-MP-0, including fresh-head adaptation,
+pretrained-decoder reuse, full fine-tuning, and LoRA. Our experiments reveal that transfer effectiveness depends strongly on the
+alignment between pretraining and downstream data distributions, as well as the downstream property, model architecture, adaptation
+strategy, and available training data. Within GFM2024, full fine-tuning generally provides the strongest performance and data-efficiency
+gains in well-aligned regimes, including optimized molecular structures and molecular-dynamics configurations, while providing more
+limited benefits for transition-state structures. However, the cross-model results show that these trends are not universal. GFM2024
+performs best on the selected QM9 properties and atomization energy, whereas GFM2026 and MACE-MP-0 perform substantially
+better on MD17, and MACE-MP-0 performs best on Transition1x. These findings provide task-dependent guidance for selecting
+pretrained models and fine-tuning strategies for molecular property prediction.
+This manuscript has been authored in part by UT-Battelle, LLC, under contract DE-AC05-00OR22725 with the US Department of Energy (DOE). The US
+government retains and the publisher, by accepting the article for publication, acknowledges that the US government retains a nonexclusive, paid-up,
+irrevocable, worldwide license to publish or reproduce the published form of this manuscript, or allow others to do so, for US government purposes. DOE
+will provide public access to these results of federally sponsored research in accordance with the DOE Public Access Plan (http://energy.gov/downloads/doe-
+public-access-plan).
+1
+Introduction
+Molecular property prediction stands as a fundamental challenge in computational chemistry, materials science, and
+drug discovery, where understanding the relationship between molecular structure and function drives innovation
+across multiple domains. Graph neural networks (GNNs) have emerged as powerful tools for addressing these challenges
+by efficiently encoding the structural and relational patterns inherent in molecular systems [8, 12–15, 40, 48]. However,
+traditional GNN approaches face a critical limitation: they require substantial amounts of labeled training data for each
+new property or molecular system, creating a bottleneck precisely where data is most expensive and time-consuming
+to obtain—often requiring expensive quantum mechanical calculations or extensive experimental validation that can
+cost thousands of dollars per data point and days of supercomputing time per molecule.
+The recent emergence of graph foundation models (GFMs)—models pretrained on large-scale datasets to learn
+broadly transferable representations—offers a promising solution to this data bottleneck [2, 4, 19, 23, 36, 42, 43]. By
+leveraging large volumes of labeled and/or unlabeled molecular data during pretraining, GFMs can learn generalized
+Authors’ Contact Information: Linda Ungerboeck, University of Tennessee, Knoxville, Knoxville, TN, USA, lungerbo@vols.utk.edu; Arindam Chowdhury,
+Oak Ridge National Laboratory, Oak Ridge, TN, USA, chowdhurya1@ornl.gov; Massimiliano Lupo Pasini, Oak Ridge National Laboratory, Oak Ridge, TN,
+USA, lupopasinim@ornl.gov; Prasanna Balaprakash, Oak Ridge National Laboratory, Oak Ridge, TN, USA.
+1
+arXiv:2612.15846v1  [physics.chem-ph]  9 Dec 2026
+
+
+2
+Ungerboeck et al.
+chemical knowledge that potentially transfers to specialized downstream tasks [33], similar to breakthrough successes
+in natural language processing and computer vision [10, 16]. However, despite recent benchmarks that compare fine-
+tuning mechanisms across multiple pretrained molecular models [25], detailed understanding remains limited for large
+atomistic GFMs, particularly regarding which parameters should be adapted, frozen, or reused across downstream tasks
+and data-availability regimes.
+Critical questions about optimal fine-tuning strategies remain largely unresolved in the molecular domain. While
+recent work has shown that pretraining can improve molecular property prediction performance and that foundation
+models can be fine-tuned effectively for specific downstream tasks [20, 21, 25, 49], detailed investigations of how fine-
+tuning behavior varies across different adaptation strategies, atomistic tasks, data regimes, and pretrained architectures
+remain limited. Questions that motivate this study in the context of foundation models for chemistry and materials
+science are:
+• When is full fine-tuning (consisting in updating all the parameters of the model) necessary?
+• When can a frozen message-passing backbone provide useful transfer to a downstream task?
+• How does performance vary with data availability?
+• When does training from scratch remain competitive?
+• To what extent do the fine-tuning trends observed within HydraGNN GFM2024 extend to GFM2026 and
+MACE-MP-0?
+The transfer learning literature in computer vision and natural language processing has extensively studied these
+questions, identifying phenomena such as catastrophic forgetting and negative transfer. However, the distinct char-
+acteristics of molecular data—including the importance of physical symmetries, the diversity of property types, and
+varying scales of molecular systems—mean that findings from other domains may not directly apply to chemical
+applications. Therefore, domain-specific investigations are essential to understand how these strategies perform in
+molecular contexts.
+To address these open questions, we conduct a systematic empirical study centered on HydraGNN GFM2024. We
+first perform a controlled comparison of full fine-tuning, two frozen-backbone strategies, and training from scratch
+across different molecular tasks and data regimes. We then conduct targeted validation experiments using HydraGNN
+GFM2026 and MACE-MP-0 to assess which findings from the controlled GFM2024 study extend to other pretrained
+atomistic architectures and adaptation mechanisms. Our goal is to clarify when and why fine-tuning succeeds or fails
+across distinct molecular regimes. Figure 1 provides an overview of our experimental design.
+The remainder of this paper is organized as follows. Section 2 presents the motivation behind developing and
+fine-tuning FMs for chemistry along with existing work in this field. Section 3 describes the methodology used for
+the controlled GFM2024 fine-tuning study and the targeted validation experiments with GFM2026 and MACE-MP-0.
+Section 4 presents numerical results, which are later discussed in Section 5. Section 6 summarizes the conclusions from
+our work and presents future research directions.
+2
+Background
+The success of transfer learning in language and vision has sparked intense interest in foundation models (FMs) for
+molecular science [21, 35, 49, 51]. However, the unique characteristics of molecular data—graph structures, physical
+symmetries, and diverse property types—raise fundamental questions about how transfer learning principles translate
+to chemical domains. This section examines the theoretical foundations of transfer learning, reviews recent advances in
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+3
+molecular FMs, and situates our controlled GFM2024 study and targeted cross-model validation within the broader
+landscape of fine-tuning research for chemistry.
+2.1
+Transfer Learning and Foundation Models
+Transfer learning methods based on pretrained FMs have transformed multiple fields [7, 10, 16], including natural
+language processing, computer vision, and speech recognition [11, 17]. FMs learn in two main phases: first, they
+are trained on large datasets to learn generalizable representations, then adapted for specific task requirements [6].
+Pretrained models can significantly improve downstream task performance while reducing computational costs [37],
+thereby mitigating data and compute constraints for downstream tasks . This paradigm’s success has driven interest
+in FMs for molecular and materials science applications, where data scarcity and experimental costs make transfer
+learning particularly attractive.
+Table 1. Domain-specific characteristics affecting transfer learning effectiveness
+Domain
+Data Structure
+Symmetries
+Transfer Challenges
+Language
+Sequential tokens
+Word order
+Syntax/semantics transfer broadly
+Vision
+Grid pixels
+Translation, rotation
+Low-level features transfer well
+Molecular
+Graph/3D geometry
+Permutation, SE(3)
+Property-dependent; physical laws
+2.2
+Related Work: Molecular Foundation Models
+Early work on molecular FMs investigated how to best apply graph neural networks and self-supervised learning to
+molecular representations. Hu et al. [19] systematically evaluated pretraining strategies for graph neural networks
+using molecular structures and protein-protein interaction networks, comparing node-level, edge-level, and graph-level
+objectives. Their results showed that proper pretraining substantially improves downstream molecular property predic-
+tion, particularly in low-data regimes. Building on this direction, subsequent work explored graph-based pretraining
+methods that leverage intrinsic molecular graph structure [26, 27, 45] .
+Beyond graph-centric methods, recent research has also explored transformer architectures for molecular represen-
+tation learning, which use attention mechanisms to capture long-range interactions [36]. Within this space, a number
+of equivariant and transformer-based geometric FMs have emerged. EquiformerV2 [24] scales equivariant attention
+to higher-degree representations and has become widely adopted in materials FMs. EPT (Equivariant Pretrained
+Transformer) [20] provides a unified geometric FM spanning small molecules and proteins, raising questions about
+cross-domain transfer and catastrophic forgetting. Similarly, JMP [41] jointly pretrains on molecules and materials,
+directly motivating investigations of task alignment across chemical domains. Equivariant neural networks [38, 40]
+encode physical symmetries such as permutational, rotational and translational invariance, ensuring consistent predic-
+tions under geometric transformations and atom reordering—an essential property for accurately modeling quantum
+mechanical behaviors. Complementary work on pretraining attention-based deep learning potentials [51] further shows
+that combining large-scale pretraining with finetuning yields data efficiency for organic molecules.
+Large-scale molecular and materials FMs have also emerged. Merchant et al. [34] showed that scaling both model
+size and the diversity of training data leads to improved performance across materials discovery tasks, training on
+millions of material structures. OMat24 [2] offers over 110 million DFT single-point calculations along with pretrained
+GFMs, while publicly available pretrained models such as MACE-MP-0 provide relevant external architectures for the
+
+
+4
+Ungerboeck et al.
+targeted cross-model validation conducted in this work. Public pretrained equivariant potentials, including MACE-MP
+and MACE-foundations [3], now cover broad chemical spaces and are widely fine-tuned for downstream materials
+problems. Hybrid models such as HIENet [46], which combine invariant and equivariant architectures, highlight the
+diversity of design choices explored in recent literature. These large-scale models generally improve generalization
+across chemical systems, though the optimal pathways for adapting them to specialized downstream tasks remain open
+questions.
+2.3
+Fine-tuning Foundation Models for Chemical and Materials Systems
+A growing body of work examines how molecular FMs can be effectively adapted through fine-tuning [21, 35, 49, 51].
+Studies have shown that FM potentials can achieve chemical accuracy when combined with targeted fine-tuning
+strategies. For example, Radova et al. [35] showed benefits from partially frozen weight schemes when adapting MACE-
+MP to reactive surface chemistry and alloy property prediction, emphasizing the importance of identifying which
+parameters to adjust. Data-efficient fine-tuning protocols [21] show strong performance with limited data availability.
+Parameter-efficient fine-tuning methods such as low-rank adaptation (LoRA) [18] provide an additional approach by
+updating a small number of trainable parameters while retaining most pretrained model weights. Practical fine-tuning
+platforms such as MatterTune [50] now support multiple leading backbones (ORB, MACE, EquiformerV2), reflecting
+growing community interest in standardized fine-tuning evaluations. HydraGNN is not among the backbones currently
+implemented in MatterTune, which would require nontrivial adaptation of its native data pipeline to MatterTune’s
+backbone abstraction.
+A key challenge for fine-tuning FMs in chemistry is computational cost: fine-tuned models can be substantially more
+expensive than smaller from-scratch models trained for specific tasks. Addressing this cost-accuracy tradeoff is critical
+for practical deployment. Approaches such as mixture of linear experts (MoLE) [44] and knowledge distillation offer
+promising pathways to reduce inference costs while maintaining the benefits of large-scale pretraining.
+Despite this progress, systematic comparisons of fine-tuning strategies for large atomistic FMs remain limited.
+A recent benchmark, RoFt-Mol [25], addresses part of this gap by classifying eight fine-tuning methods into three
+mechanisms—weight-based, representation-based, and partial fine-tuning—and evaluating them across six pretrained
+molecular models and twelve downstream datasets. Our study addresses a complementary setting by performing an
+in-depth controlled analysis within HydraGNN GFM2024 using dataset-alignment analysis, sample-efficiency curves,
+convergence dynamics, and representation-space diagnostics, together with targeted validation using GFM2026 and
+MACE-MP-0 to assess which observations extend across selected pretrained atomistic architectures. We therefore view
+our study as complementary to RoFt-Mol, emphasizing mechanistic depth within GFM2024 together with targeted
+cross-model validation. Even benchmarks of this scope primarily identify which fine-tuning mechanism performs best
+rather than explaining why. Questions such as how fine-tuning effectiveness varies across molecular property types,
+when full parameter adaptation is necessary, and when frozen-backbone or parameter-efficient strategies are sufficient
+remain open even after cross-architecture comparison. While transfer learning research in computer vision and natural
+language processing has extensively analyzed related issues [5, 22, 47], the unique characteristics of molecular data
+(e.g., physical symmetries, heterogeneous property types, and scale variation) limit direct application of those findings.
+Our work complements this landscape by providing a systematic empirical analysis of fine-tuning behavior within
+GFM2024, together with targeted cross-model validation using GFM2026 and MACE-MP-0 across diverse molecular
+domains and data availability regimes.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+5
+2.4
+Graph Foundation Models and Fine-tuning Strategies
+GFMs are pretrained on large-scale datasets to learn broadly useful graph representations [19, 26]. Fine-tuning adapts
+these pretrained models for specific downstream tasks through gradient-based optimization to specialize the learned
+representations for the target application [17]. When labeled training data is limited or costly to obtain, fine-tuning
+pretrained models for downstream tasks provides substantial benefits [47]. Fine-tuning GFMs involves adapting
+general-purpose representations, learned from large and diverse pretraining data, to often narrow and domain-specific
+downstream tasks. This adaptation can be hindered by mismatches in graph topology, feature distributions, and label
+semantics between the pretraining and fine-tuning datasets, leading to issues such as negative transfer or catastrophic
+forgetting. Moreover, graph-specific inductive biases (e.g., node and edge feature heterogeneity), varying graph sizes,
+and task-dependent relational structures—complicate gradient-based adaptation compared to Euclidean domains. The
+optimization dynamics are further influenced by model architecture choices (e.g., message-passing depth, normalization,
+or positional encodings), fine-tuning protocol (full-model versus partial or adapter-based tuning), and data regimes
+(low-label, noisy-label, or multi-task settings). These factors make fine-tuning GFMs a nontrivial process requiring
+careful experimental design and principled regularization strategies to ensure stable and effective transfer.
+Success in the execution of the fine-tuning relies heavily on multiple factors [22], most importantly the compatibility
+between the pretrained model and the target task, the similarity between the pretrained and fine-tuning data distributions,
+and the specific fine-tuning strategy being used [5]. Understanding how to best fine-tune GFMs is critical for achieving
+optimal performance in real world applications.
+Molecular applications have distinct challenges for transfer learning compared to domains like natural language
+or images. Therefore, guidelines established for transformers in language and vision are not directly transferable to
+molecular and materials applications. Chemical systems obey fundamental physical laws that constrain valid molecular
+geometries and properties—representations must respect permutational symmetries (atom ordering should not affect
+predictions) and rotational/translational invariances (molecular orientation in space should not affect predictions).
+Pretraining objectives for molecules vary widely, such as masked atom prediction [19], energy matching [51], and
+contrastive learning [26], each capturing different aspects of chemical knowledge. The diversity of molecular prop-
+erties—from electronic structure (HOMO-LUMO gaps, orbital energies), thermodynamics (enthalpies, free energies),
+kinetics (reaction barriers, transition states), to spectroscopy—means that pretraining on one specific set of tasks might
+not benefit all downstream applications equally. The relationship between molecular structure and properties can
+vary drastically across chemical space, from small organic molecules to extended inorganic materials to biological
+macromolecules. Together, these sources of variability complicate the identification of an effective fine-tuning strategy
+for a given downstream task.
+In addition, recent work in computer vision and NLP has identified phenomena called "catastrophic forgetting" where
+fine-tuning can degrade useful pretrained features [22], as well as "negative transfer" where pretraining actually hurts
+downstream performance [5]. In the molecular domain, the conditions under which these phenomena occur remain
+unclear.
+3
+Methods
+3.1
+HydraGNN GFM2024 Architecture
+The primary GFM used in our controlled fine-tuning study was developed using HydraGNN [30, 31], a scalable GNN
+architecture specifically designed for training and fine-tuning equivariant GNNs on large volumes of data using
+
+
+6
+Ungerboeck et al.
+large-scale distributed computing resources. We illustrate the structure of the HydraGNN architecture used in this
+controlled study in Figure 1. HydraGNN is suitable to our work for multiple reasons. Firstly, its equivariant architecture
+explicitly respects the permutational, rotational and translational symmetries fundamental to molecular systems,
+ensuring physically meaningful representations throughout the learning process. Secondly, HydraGNN has shown
+scalability to thousands of GPUs while maintaining computational efficiency, making it suitable for studying fine-tuning
+behavior in a production-scale GFM. Thirdly, HydraGNN offers strong computational assistance for managing large-
+scale graph datasets and enables the methodical investigation of different fine-tuning strategies. Finally, HydraGNN
+provides publicly available pretrained models with documented training procedures, enabling reproducibility and fair
+comparison across fine-tuning strategies.
+Fig. 1. Illustration of a multi-tasking HydraGNN architecture that uses flexible graph embeddings built by different message passing
+layers for simultaneous prediction of graph-level and node-level outputs.
+3.2
+Open-Source HydraGNN GFM2024
+The GFM used for the primary controlled study is one of fifteen HydraGNN architectures that were evaluated during
+hyperparameter optimization, all pretrained on five open-source datasets [29]. We specifically use the model with
+hyperparameter configuration ID 229 for all GFM2024 fine-tuning experiments. The pretraining data comprises over
+154 million atomistic structures, predominantly from the OC2020 dataset (materials and catalysts), with approximately
+9 million molecular structures from ANI-1x, QM7-x, and related datasets. The pretraining covers both organic and
+inorganic compounds spanning over two-thirds of the natural elements of the periodic table.
+The GFM was pretrained with two separate prediction heads: one for energies (graph-level property) and one
+for forces (node-level property). For downstream graph-level property prediction, we use the pretrained graph-level
+branch, while the force prediction head remains unused. The GFM pretraining scaled to more than 16,000 GPUs on
+the OLCF-Frontier exascale system and over 2,000 GPUs on the NERSC-Perlmutter petascale system. The scale of the
+pretraining data and computational resources makes this model a suitable production-scale setting for the controlled
+GFM2024 fine-tuning analysis.
+The entire ensemble of HydraGNN Predictive GFMs is publicly available on Hugging Face (https://huggingface.co/
+mlupopa/HydraGNN_Predictive_GFM_2024) and also on the OLCF Data Constellation Facility.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+7
+3.3
+GFM2024 Fine-Tuning Strategies
+For the controlled GFM2024 study, we systematically evaluate the following four distinct fine-tuning strategies on each
+downstream task:
+(1) Scratch-GNN: The Baseline for Comparison
+This baseline is completely free from pretraining and starts with random initialization for all parameters,
+including the four-layer EGNN backbone and the graph-level prediction head [38]. Due to the architecture
+being held constant across all GFM2024 experiments, this model represents the performance achievable by the
+network family when no external knowledge is provided. Critically, any improvements observed in fine-tuned
+settings can be attributed to information inherited from the GFM rather than architectural advantages, providing
+a fair comparison for evaluating the value of pretrained chemical knowledge.
+(2) FT-Full: Complete Parameter Adaptation
+This approach loads the complete set of pretrained backbone and task-head weights from the Graph Foundation
+Model (GFM2024, ID 229) and retains the original task head. All layers—including the pretrained backbone
+and head—are allowed to update during optimization [17]. This configuration evaluates the transferability of
+the entire pretrained model (representation + head) and tests whether pretrained chemical knowledge can be
+effectively adapted to new tasks through full parameter optimization.
+(3) Freeze MPNN – Reuse Head: Linear Probing with Pretrained Head
+We construct a linear-probe variant in which the EGNN backbone is frozen and only the pretrained task head is
+fine-tuned [1]. This approach measures the expressiveness of the pretrained representation as a fixed feature
+extractor combined with the task head that was optimized during pretraining. Success in this regime would
+validate that the GFM already encodes features that are linearly separable for the target properties, with a task
+head that can directly transfer its learned mappings.
+(4) Freeze MPNN – New Head: Pure Representation Transfer
+Finally, we freeze the backbone and replace the task head with a randomly initialized new head, creating the
+most stringent test of representational quality [9]. This approach keeps the backbone weights identical to
+those learned during pretraining, meaning the downstream task must be solved purely by learning a fresh
+mapping from static pretrained features. Any improvement over the scratch baseline in this setting reflects
+the intrinsic suitability of the pretrained embedding space, independent of any previously trained head. This
+strategy directly tests whether pretrained molecular representations alone—without backbone adaptation—can
+provide meaningful improvements for downstream prediction tasks.
+
+
+8
+Ungerboeck et al.
+Fig. 2. Overview of the four training strategies evaluated in the controlled GFM2024 study.
+We focus on assessing how these different fine-tuning strategies alter predictive performance, sample efficiency,
+convergence speed, and representation quality. Within the controlled GFM2024 study, this experimental design enables
+us to answer when and why fine-tuning provides advantages over scratch training by isolating different aspects of
+knowledge transfer.
+Fig. 3. Overview: pretrained HydraGNN →adaptation strategies →datasets →evaluation metrics.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+9
+We systematically evaluate the four GFM2024 training strategies along three critical dimensions: molecular domain
+diversity, task complexity, and data availability scenarios. This systematic approach enables assessment of fine-tuning
+effectiveness across diverse molecular property prediction applications that practitioners encounter in real-world
+discovery.
+3.4
+Targeted Cross-Model Validation
+To assess whether the fine-tuning trends observed in the controlled GFM2024 study extend to other pretrained
+atomistic architectures, we conduct targeted validation experiments using HydraGNN GFM2026 and MACE-MP-0.
+These experiments are intended as cross-model validation rather than an exhaustive benchmark across foundation-model
+architectures.
+HydraGNN GFM2026 uses a PaiNN-based message-passing architecture and represents a more recent HydraGNN
+foundation model. We evaluate two downstream adaptation configurations: retaining the pretrained output decoder and
+replacing it with a newly initialized task-specific head. These experiments test whether reuse of the pretrained decoder
+provides an advantage over learning a fresh downstream mapping when adapting the newer pretrained backbone.
+We additionally evaluate MACE-MP-0, a publicly available pretrained equivariant atomistic model [3]. For MACE-
+MP-0, we compare full fine-tuning with low-rank adaptation (LoRA) [18]. Full fine-tuning updates the model parameters
+during downstream adaptation, whereas LoRA provides a parameter-efficient alternative by introducing trainable
+low-rank updates while retaining the majority of the pretrained parameters.
+Because GFM2024, GFM2026, and MACE-MP-0 differ in architecture, pretraining data, pretrained objectives, and
+optimization settings, the cross-model experiments are interpreted as pipeline-level comparisons rather than controlled
+architecture-only comparisons. The controlled four-strategy GFM2024 experiments therefore remain the primary basis
+for analyzing the effects of fine-tuning strategy, while GFM2026 and MACE-MP-0 are used to evaluate the extent to
+which those observations generalize across selected pretrained models.
+3.5
+Datasets
+Our numerical experiments are performed across three open-source datasets that cover diverse molecular configurations,
+thus allowing us to probe the generalizability of pretrained chemical knowledge across molecular diversity, complexity
+of the predictive task, and amount of data available.
+QM9: Optimized Structures of Small Organic Molecules. The QM9 dataset contains quantum mechanical properties for
+approximately 134,000 optimized (minimum-energy) structures of small organic molecules with no more than 9 heavy
+atoms (C, N, O, and F), providing 12 distinct molecular properties ranging from electronic properties to thermodynamic
+quantities. Results for all 12 properties are provided in the supplementary information. For detailed analysis in the main
+text, we focus on three representative properties: dipole moment (𝜇), polarizability (𝛼), and heat capacity (𝑐𝑣). These
+properties span different physical phenomena—electrostatics, electronic response, and thermodynamics—enabling
+assessment of fine-tuning effectiveness across diverse quantum mechanical property types. This dataset represents fully
+optimized molecular structures (minimum-energy configurations) and tests the model’s ability to predict fundamental
+chemical properties from structure alone. The diversity of properties—including HOMO-LUMO gaps, atomization
+energies, and molecular polarizabilities—enables comprehensive evaluation across different structure-property rela-
+tionships. The QM9 dataset serves as our primary testbed for assessing sample efficiency of fine-tuning, as its diverse
+
+
+10
+Ungerboeck et al.
+set of molecular properties allows for evaluation across multiple quantum mechanical phenomena, revealing whether
+fine-tuning advantages are consistent across different property types.
+MD17 (Uracil): Molecular Dynamics. The complete MD17 dataset contains ab initio molecular dynamics trajectories
+for eight small molecules, including aspirin, benzene, ethanol, malonaldehyde, naphthalene, salicylic acid, toluene, and
+uracil. In this study, we utilize only the trajectories for the nucleobase uracil. For brevity, we refer to this subset as MD17
+in the remainder of the text. The MD17 dataset contains molecular dynamics trajectories capturing finite-temperature
+behavior as bond lengths and bond angles oscillate near their equilibrium values. This dataset tests whether pretrained
+models can transfer knowledge to dynamic molecular systems that exhibit temporal correlations and structures that
+deviate from fully optimized geometries.
+Transition1x: Reaction Transition States. The Transition1x dataset contains 9.6 million Density Functional Theory
+(DFT) evaluations of forces and energies for molecular configurations sampled along reaction pathways between
+reactants and products using the Nudged Elastic Band (NEB) method [39]. These configurations include reactants,
+products, transition states, and intermediate images along minimum energy paths, providing a dense representation
+of both near-equilibrium and high-energy, reactive regions of potential energy surfaces [39]. This dataset presents a
+challenging benchmark containing high-energy reactive configurations that differ substantially from optimized and
+near-equilibrium molecular structures.
+In this work, we specifically evaluate model performance on transition-state configurations extracted from the
+full Transition1x dataset, as they represent challenging reactive configurations relative to the equilibrium molecular
+structures. For the controlled GFM2024 study, Transition1x serves as a stress test for fine-tuning by probing how
+the pretrained representation adapts to reactive transition-state configurations that differ from the structural motifs
+emphasized in the GFM2024 pretraining corpus. The cross-model experiments further allow us to assess whether
+performance on these reactive configurations depends on the pretrained model and adaptation strategy.
+Table 2. Benchmark datasets used for fine-tuning and evaluation. We report the number of structures/snapshots as a comparable
+size metric across datasets.
+Dataset
+# Structures
+Domain
+Elements
+Fine-tune Target(s)
+QM9
+133,885
+Optimized small molecules
+C,H,N,O,F
+12 molecular properties1
+MD17 (Uracil)
+133,770
+Ab initio MD snapshots
+C,H,N,O
+Energy2
+Transition1x
+9.6M (full dataset; TS subset used)
+NEB reaction pathways (∼10k reactions)
+C,H,N,O
+Energy2
+For the controlled GFM2024 experiments, target labels are standardized using the mean and standard deviation
+computed from each dataset’s training split, with targets normalized during fine-tuning and denormalized for evaluation.
+This procedure stabilizes optimization across datasets with different target ranges and avoids information leakage. The
+preprocessing and normalization procedures used for the cross-model validation experiments are described with their
+respective training configurations below.
+1QM9 contains 12 quantum-mechanical properties (e.g., HOMO/LUMO energies, dipole moment, polarizability, heat capacity, and atomization energy).
+Results for all 12 properties are reported in the supplementary information, while selected properties are analyzed in detail in the main text. QM9 is also
+the only dataset that includes fluorine (F), which may affect transferability from pretraining data (ANI-1x,QM7-x) that lack F-containing molecules.
+2MD17 and Transition1x provide energies and forces; we fine-tune only on the energy objective in this study.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+11
+3.6
+Training Setup
+3.6.1
+Controlled GFM2024 Architecture. To rigorously compare fine-tuning strategies against scratch training, we
+establish a controlled experimental framework with consistent architectural choices and standardized training protocols.
+This design isolates the impact of initialization strategies—pretrained versus random weights—enabling direct assessment
+of when and how FM checkpoints provide transferable chemical knowledge across diverse molecular prediction tasks.
+All controlled GFM2024 experiments have been performed using one of the fifteen GFMs trained with HydraGNN
+(HydraGNN gfm_0.229), which relies on the equivariant graph neural network (EGNN) to perform message passing
+operations. This architecture employs:
+• 4 equivariant convolutional layers with 576 channels per layer
+• Multilayer perceptron (MLP) output decoding head for graph level predictions consisting of:
+– 2 fully connected layers, each with 50 neurons
+– subsequent 3 fully connected layers, each with 888 neurons
+• Node features: three-dimensional positions and atomic numbers
+• Edge features: interatomic distances
+This controlled architectural design isolates the contributions of different fine-tuning strategies by maintaining
+consistency across all GFM2024 experiments, ensuring that any performance differences can be attributed to the
+fine-tuning approach rather than architectural variations.
+3.6.2
+GFM2024 Hyperparameters for Batched Stochastic Optimization. For the controlled GFM2024 experiments, fine-
+tuning was performed in FP32 using AdamW with a learning rate of 0.001, without weight decay, and with a ReduceL-
+ROnPlateau learning-rate scheduler that reduces the learning rate by a factor of 0.5 if the validation loss does not
+decrease across 5 consecutive epochs. Training proceeded for 100 epochs without early stopping. The batch size was set
+to 64 for QM9 and Transition1x and to 32 for MD17. Results are reported over five random seeds as mean ± standard
+deviation.
+3.6.3
+Cross-Model Training Configurations. The targeted cross-model validation uses identical sample-level data
+splits across GFM2024, GFM2026, and MACE-MP-0, while retaining the model-specific architectures and optimization
+procedures of each pretrained model. These experiments are therefore interpreted as pipeline-level comparisons rather
+than controlled architecture-only comparisons. Unlike the GFM2024 results, which are averaged over five random seeds,
+the GFM2026 and MACE-MP-0 results are obtained from single training runs.
+GFM2026 uses the PaiNN-based pretrained checkpoint and selects branch 9, which corresponds to OMol25-neutral in
+the multidataset model’s dataset-to-branch mapping. The model is fine-tuned in FP64 for 100 epochs using AdamW with
+a learning rate of 1 × 10−5, batch size 32, and a ReduceLROnPlateau scheduler (factor 0.5, patience 5 epochs) matching
+the GFM2024 schedule. Freshhead uses the pretrained backbone with a newly initialized downstream decoder, whereas
+Keepdecoder retains the pretrained branch-9 decoder associated with OMol25-neutral. Freshhead is evaluated across
+the selected GFM2026 tasks, while Keepdecoder is additionally evaluated for QM9 dipole moment, QM9 atomization
+energy, and MD17. GFM2026 uses the same mean-standard-deviation target normalization procedure as GFM2024.
+MACE-MP-0 uses the medium pretrained checkpoint and is fine-tuned in FP64 for 100 epochs using Adam with
+a learning rate of 1 × 10−4 and batch size 64. We compare full fine-tuning with LoRA [18], using rank 𝑟= 4 and
+𝛼= 1.0 (729,094 trainable parameters). Rather than mean-standard-deviation normalization, MACE-MP-0 fits atomic
+reference energies via least-squares regression; this procedure is applied uniformly across all evaluated target properties,
+
+
+12
+Ungerboeck et al.
+including non-energetic ones (e.g., 𝜇), where it functions as a generic per-element scalar correction rather than a
+physical reference energy.
+4
+Results
+4.1
+Predictive Performance of GFM2024 Fine-Tuning Strategies
+In this experiment, we evaluate the predictive performance of GFM2024 across multiple molecular property prediction
+tasks spanning different chemical domains. For all datasets, models are trained on the entirety of the available training
+set and then evaluated on the held-out test set. We compare three fine-tuning strategies: (i) full fine-tuning of all
+GFM layers (FT-Full), (ii) partial fine-tuning with the pretrained GFM2024 backbone frozen and pretrained task heads
+reused (Freeze MPNN – Reuse Head), and (iii) partial fine-tuning with frozen backbone and newly initialized task heads
+(Freeze MPNN – New Head). As a baseline for comparison, we also train models from scratch with randomly initialized
+weights (Scratch-GNN), which does not use any pretrained initialization. To ensure robustness in initialization and data
+shuffling, all experiments are repeated across five random seeds. For the regression tasks, we report mean absolute error
+(MAE) as our primary evaluation metric computed on the test set for each seed. MAE is also used as the loss function
+during training. Root mean squared error (RMSE) and 𝑅2 values are provided in the supplementary information for
+completeness. We report mean and standard deviation across seeds to assess performance variability. Our experimental
+evaluation encompasses diverse molecular datasets including QM9 for small organic molecules, MD17 for molecular
+dynamics trajectories, and Transition1x for transition state properties. This diverse collection allows us to assess how
+GFM2024 performance varies across different molecular property types, dataset sizes, and chemical domains.
+4.1.1
+Fine-Tuning on QM9 Dataset. We first investigate the performance of different fine-tuning strategies on the
+QM9 dataset, focusing on selected quantum mechanical properties. Figure 4 reports the mean absolute error (MAE) for
+dipole moment (𝜇), polarizability (𝛼), and heat capacity (𝑐𝑣) when models are evaluated using full fine-tuning (FT-Full),
+training from scratch (Scratch-GNN), and fine-tuning variants that freeze the GFM2024 backbone.
+Overall, FT-Full consistently outperforms Scratch-GNN across the selected QM9 properties, although the magnitude
+of improvement varies by property. For dipole moment 𝜇(reported in Debye), FT-Full achieves an MAE of 0.077 ± 0.009,
+compared to 0.142±0.038 for Scratch-GNN. For polarizability 𝛼(reported in 𝑎3
+0), FT-Full reaches an MAE of 0.141±0.008,
+versus 0.201 ± 0.043 for Scratch-GNN. For heat capacity 𝑐𝑣(reported in cal mol−1 K−1), FT-Full attains an MAE of
+0.0527 ± 0.0126, compared to 0.1005 ± 0.0205 for Scratch-GNN. While FT-Full improves performance across all three
+properties, the relative gains are property-dependent, indicating that pretrained representations transfer more effectively
+for some molecular targets than others.
+Fine-tuning approaches that freeze the shared graph layers of the GFM2024 architecture consistently underper-
+form relative to FT-Full on QM9, as shown in Fig. 4. For example, frozen-backbone methods achieve MAE values of
+approximately 0.96 for dipole moment and ∼4.6 for polarizability, substantially worse than the corresponding FT-Full
+results. The comparable performance of the frozen-reuse-head and frozen-new-head variants suggests that the primary
+limitation arises from the inability to adapt the backbone representations, rather than from the choice of task head
+initialization. At the same time, freezing large portions of the model can reduce training cost and mitigate overfitting,
+highlighting an inherent tradeoff between computational efficiency and predictive accuracy.
+A possible explanation for the limited effectiveness of frozen-backbone strategies on QM9 lies in the composition
+and imbalance of the GFM2024 pretraining data. Although datasets such as ANI-1x and QM7-x contain many near-
+equilibrium small organic molecules and are well-suited for transfer learning to QM9-style tasks, they constitute only a
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+13
+small fraction (approximately 9M out of 154M structures) of the data used to pretrain the HydraGNN GFM2024. The
+majority of the pretraining corpus is dominated by large-scale datasets such as OC2020, which focus on inorganic
+materials and catalytic surfaces. As a result, the pretrained backbone may not provide an optimal initialization for
+small-molecule quantum property prediction, limiting the effectiveness of approaches that freeze the backbone entirely.
+In this setting, full fine-tuning (FT-Full) allows the model to better realign its representations with equilibrium molecular
+properties, leading to consistently improved performance on QM9.
+Fig. 4. Mean absolute error (MAE) on the QM9 test set (100% training data; mean ± sd over 5 seeds) for dipole moment (𝜇),
+polarizability (𝛼), and heat capacity (𝑐𝑣) across GFM2024 fine-tuning strategies.
+4.1.2
+Fine-Tuning on MD17 (Uracil) Dataset. We next examine fine-tuning performance on the MD17 (Uracil) dataset.
+Figure 5 reports the MAE for energy prediction across the different GFM2024 fine-tuning approaches. Unlike QM9—which
+evaluated properties beyond energies and forces—both MD17 and Transition1x focus on energy prediction, matching
+the targets used during GFM pretraining.
+MD17 presents a different pattern from QM9. Within GFM2024, FT-Full achieves the best performance (MAE 0.079 ±
+0.017), while Freeze MPNN – Reuse Head substantially outperforms Scratch-GNN (MAE 1.422 ± 0.029 versus 3.852 ±
+0.000). Under the controlled training setup shared across all baselines, from-scratch EGNN models on MD17 consistently
+converge to a near-constant energy predictor, resulting in performance close to the mean baseline. This behavior is not
+attributable to implementation issues: gradients are non-zero, parameters update correctly, and the model can overfit a
+single batch, yet optimization reliably collapses to a degenerate solution across random seeds and alternative EGNN
+architectures.
+Although full fine-tuning remains optimal within GFM2024, the relative success of frozen approaches on MD17
+(compared to their poor performance on QM9) indicates stronger alignment between the GFM2024 pretraining data and
+the molecular dynamics configurations in the uracil trajectories. In fact, both MD17 and the GFM2024 pretraining data
+use energy as the prediction target, allowing direct transfer of the pretrained energy head. This alignment provides a
+significant advantage to fine-tuning strategies over training from scratch, particularly for the frozen-backbone approach
+that can leverage pretrained geometric representations. Moreover, the consistent failure of Scratch-GNN to learn
+meaningful predictions provides evidence that fine-tuning is more robust than training large models from scratch under
+
+
+14
+Ungerboeck et al.
+this controlled GFM2024 setup, as pretrained initialization appears less likely to collapse to trivial solutions such as
+predicting the average energy.
+This domain-specific pattern highlights that, within GFM2024, the effectiveness of different fine-tuning strategies
+depends on the alignment between pretraining data characteristics and downstream task requirements.
+Fig. 5. MD17 (Uracil) energy prediction (test set): mean absolute error (MAE) in eV across GFM2024 fine-tuning strategies (100%
+training; mean ± sd over 5 seeds).
+4.1.3
+Fine-Tuning on Transition1x Dataset. We finally evaluate GFM2024 fine-tuning on the Transition1x dataset.
+Figure 6 reports MAE for energy prediction on transition-state configurations.
+Numerical results show similar performance between Scratch-GNN (MAE 0.414 ± 0.013) and FT-Full (MAE 0.402 ±
+0.032), while frozen approaches perform substantially worse (MAE ∼2.0–2.2). These results suggest limited transfer
+from the pretrained GFM2024 to transition-state geometries. Although the GFM2024 pretraining corpus contains many
+non-equilibrium configurations, it is likely dominated by structural motifs and chemical environments that differ
+from the reactive, saddle-point regimes emphasized in Transition1x. In this setting, FT-Full provides only a modest
+improvement over Scratch-GNN, while frozen-backbone strategies fail because the backbone representations cannot be
+adapted to the transition-state distribution. Overall, these GFM2024 results highlight that effective transfer learning
+depends not only on dataset scale but also on adequate coverage of the target configuration space during pretraining.
+Fig. 6. Transition1x energy prediction (test set): mean absolute error (MAE) in eV across GFM2024 fine-tuning strategies (100%
+training; mean ± sd over 5 seeds).
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+15
+4.2
+Targeted Cross-Model Validation
+To assess whether the trends observed in the controlled GFM2024 experiments extend to other pretrained atomistic
+models, we compare GFM2024 with HydraGNN GFM2026 and MACE-MP-0 using identical sample-level data splits.
+GFM2026 and MACE-MP-0 retain their model-specific training pipelines and are evaluated using single training runs;
+therefore, these results are interpreted as targeted pipeline-level comparisons rather than controlled architecture-only
+comparisons.
+Table 3. Cross-model test MAE using 100% of the downstream training data. GFM2024 values are means over five seeds, whereas
+GFM2026 and MACE-MP-0 values are from single runs. For GFM2026, paired values denote Keepdecoder/Freshhead; for MACE-MP-0,
+paired values denote FT-Full/LoRA. Bold indicates the lowest MAE for each target. GFM2026 is not evaluated on Transition1x because
+Transition1x was included in its pretraining data and therefore does not constitute an independent downstream transfer task for this
+model.
+Target
+GFM2024 FT-Full
+GFM2026 Branch-9
+MACE-MP-0
+Keepdecoder / Freshhead
+FT-Full / LoRA
+QM9 𝜇(Debye)
+0.077
+0.218 / 0.192
+0.113 / 0.182
+QM9 𝛼(𝑎3
+0)
+0.141
+0.356 (Freshhead)
+0.149 / 0.228
+QM9 𝑐𝑣(cal/mol/K)
+0.0527
+0.106 (Freshhead)
+0.058 / 0.078
+QM9 atomization energy (eV/atom)
+0.00126
+0.00435 / 0.00555
+0.00910 (FT-Full)
+MD17 (eV)
+0.0790
+0.0133 / 0.0202
+0.0165 / 0.0109
+Transition1x (eV)
+0.402
+–
+0.156 / 0.389
+The cross-model comparison shows that model ranking is strongly task-dependent. GFM2024 FT-Full achieves the
+lowest MAE across the selected QM9 properties, including atomization energy. In contrast, GFM2026 and MACE-MP-0
+achieve substantially lower MAE than GFM2024 on MD17, with the lowest MAE obtained by MACE-MP-0 with LoRA.
+On Transition1x, MACE-MP-0 with full fine-tuning achieves the best performance. These results show that neither a
+single pretrained model nor a single adaptation strategy is uniformly optimal across the evaluated downstream tasks.
+Within GFM2026, we additionally examine whether reusing the pretrained branch-9 decoder benefits downstream
+adaptation. On QM9 dipole moment, Freshhead achieves an MAE of 0.192 compared with 0.218 for Keepdecoder,
+whereas the ordering reverses for MD17 and QM9 atomization energy, where Keepdecoder achieves lower MAE. Thus,
+the benefit of retaining the pretrained decoder is itself task-dependent.
+As an additional control, increasing the GFM2026 fine-tuning learning rate from 1 × 10−5 to the GFM2024 value of
+1 × 10−3 worsened atomization-energy performance for both configurations and caused the Keepdecoder configuration
+to collapse to a near-constant predictor, indicating that matching the GFM2024 learning rate does not close the observed
+performance gap.
+For reference, the observed wall-clock training times for the 100% QM9 dipole-moment experiment were 1 h 56 min
+for GFM2024, 10 h 43 min for GFM2026, and approximately 14.5 h for MACE-MP-0. Hardware configuration was not
+strictly controlled across these runs, and the three models differ in precision (FP32 vs. FP64) and optimization procedure;
+these timings are reported as practical computational context rather than as a controlled efficiency comparison.
+4.3
+Sample Efficiency of Fine-Tuning Strategies
+In this set of numerical experiments, we study how fine-tuning affects performance under scenarios with limited training
+data, where pretrained models may provide particularly strong advantages. For the controlled GFM2024 study, all four
+
+
+16
+Ungerboeck et al.
+(a) 𝜇(dipole moment, Debye)
+(b) 𝛼(polarizability, 𝑎3
+0)
+(c) 𝑐𝑣(heat capacity, cal mol−1 K−1)
+Fig. 7. QM9 sample efficiency across training fractions (1%, 5%, 10%, 25%, 50%) for three representative properties. Error bars show
+mean ± standard deviation over 5 random seeds.
+model variants are trained and evaluated across significantly reduced training subsets (1%, 5%, 10%, 25%, 50%), with
+performance curves (test MAE versus training set size) generated for comparative analysis. This systematic evaluation
+across data fractions enables us to identify when and where pretrained chemical knowledge provides the strongest
+benefits for molecular property prediction.
+4.3.1
+Sample Efficiency for Fine-Tuning on QM9 Dataset. The QM9 results reveal compelling evidence for fine-tuning
+within GFM2024: when training data is scarce, full fine-tuning provides substantial advantages over training from
+scratch, with improvements that exceed those observed with full datasets. Figure 7 presents sample efficiency results
+for three representative QM9 properties: dipole moment (𝜇, in Debye), polarizability (𝛼, in 𝑎3
+0), and heat capacity (𝑐𝑣,
+in cal mol−1 K−1). Additional results for all 12 QM9 properties are provided in the supplementary information. The
+pattern that emerges is consistent: full fine-tuning delivers meaningful improvements over scratch training at every
+data fraction, with the largest advantages appearing in the most data-constrained scenarios.
+At extremely low data fractions, the advantages of fine-tuning become substantial. As shown in Figure 7a, dipole
+moment (𝜇) shows the power of pretrained chemical knowledge: with only 1% training data, full fine-tuning achieves
+MAE 0.758 compared to scratch training’s 0.971—a 22% error reduction. At 5% data, fine-tuning reaches MAE 0.404
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+17
+versus scratch’s 0.698, representing a 42% improvement. Figure 7b shows polarizability (𝛼) with consistent patterns
+with 25% improvement at 1% data and 15% improvement at 5% data. Figure 7c shows heat capacity (𝑐𝑣) reveals notable
+low-data benefits with 31% improvement at 1% data, demonstrating how pretrained chemical knowledge enables
+effective learning even with minimal training data.
+The sample efficiency benefits persist as training data increases, though relative improvements become smaller.
+At 25% training data, fine-tuning continues to outperform scratch training across all three properties. At 50% data
+fractions, fine-tuning maintains consistent advantages though gaps narrow as both approaches benefit from increased
+data availability. This pattern indicates that, within GFM2024, pretrained initialization provides its largest relative
+benefits in the more data-constrained regimes.
+Moreover, the sample efficiency analysis reinforces the poor performance of frozen-backbone approaches observed
+in the full-data GFM2024 experiments. As evident across all three panels in Figure 7, both frozen strategies consistently
+underperform across all data fractions and properties. For dipole moment, frozen approaches maintain MAE values
+around 0.96-1.04, showing limited learning regardless of data availability. Polarizability shows even more pronounced
+underperformance, with frozen approaches achieving MAE values around 4.6-5.0—substantially worse than both fine-
+tuning approaches. Heat capacity shows similar patterns with frozen approaches achieving MAE values in the 2.0-2.3
+range that remain essentially constant across data fractions. These results indicate that, for the evaluated GFM2024
+QM9 tasks, the frozen approaches show limited ability to exploit additional downstream training data.
+4.3.2
+Sample Efficiency for Fine-Tuning on MD17 (Uracil) Dataset. Figure 8 presents sample efficiency results for MD17
+(Uracil) energy prediction across training fractions. Within GFM2024, the results show even larger sample-efficiency
+gains than QM9, consistent with the stronger alignment between the energy-prediction objective and the GFM2024
+pretraining tasks.
+Fig. 8. MD17 (Uracil) sample efficiency across training fractions (1%, 5%, 10%, 25%, 50%, 100%) for energy prediction (eV). Error bars
+show mean ± standard deviation over 5 random seeds.
+As shown in Figure 8, scratch training collapsed to mean prediction across all data fractions (MAE 3.852), while
+fine-tuning approaches successfully learned meaningful predictions. At 1% training data, full fine-tuning achieves MAE
+1.408, and at 5% data reaches MAE 0.638, demonstrating substantial error reductions of 60-80% compared to the mean
+baseline. Notably, even the Freeze MPNN – Reuse Head approach successfully leverages pretrained representations
+at low data fractions (MAE 2.240 at 1% data), demonstrating a key advantage of frozen-backbone strategies. When
+
+
+18
+Ungerboeck et al.
+fine-tuning data are limited, freezing the backbone while reusing the pretrained head reduces the number of trainable
+parameters, which can mitigate overfitting while still leveraging pretrained knowledge. This benefit is particularly
+pronounced in the GFM2024 MD17 experiments, where the pretrained and downstream tasks are more closely aligned.
+Nevertheless, full fine-tuning achieves superior performance across all GFM2024 data fractions.
+4.3.3
+Sample Efficiency for Fine-Tuning on Transition1x Dataset. Figure 9 presents sample efficiency results for Transi-
+tion1x energy prediction across training fractions. The results on Transition1x show more nuanced sample efficiency
+patterns compared to QM9 and MD17.
+Fig. 9. Transition1x sample efficiency across training fractions (1%, 5%, 10%, 25%, 50%) for energy prediction (eV). Error bars show
+mean ± standard deviation over 5 random seeds.
+As shown in Figure 9, at 1% training data, full fine-tuning achieves MAE 2.334 versus scratch’s 2.704—a modest 14%
+improvement. Notably, at 5% data, scratch training slightly outperforms fine-tuning (MAE 1.618 vs 1.829), representing
+the only instance within the controlled GFM2024 sample-efficiency experiments where scratch training achieves lower
+mean error than fine-tuning. However, as shown in the figure, the error bars substantially overlap, indicating that the
+observed difference is small relative to the variability across seeds. At higher data fractions, fine-tuning recovers its
+advantage: at 10% data FT-Full achieves MAE 1.320 versus scratch’s 1.476, at 25% data MAE 0.909 versus scratch’s 0.941,
+and at 50% data, fine-tuning shows clear superiority with MAE 0.624 versus scratch’s 0.863—a 28% error reduction.
+Frozen approaches perform poorly across all data fractions (MAE 2.0-4.6), indicating that for transition states, both
+backbone adaptation and sufficient training data are necessary for good performance. These results suggest that when
+downstream configurations differ substantially from those emphasized during GFM2024 pretraining, the benefits of
+fine-tuning become more apparent as additional downstream training data become available.
+4.3.4
+Sample Efficiency of MACE-MP-0 Adaptation. To evaluate parameter-efficient adaptation across data regimes, we
+additionally compare full fine-tuning and LoRA for MACE-MP-0 using 100%, 50%, and 10% of the downstream training
+data.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+19
+10
+50
+100
+Training fraction (%)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+MAE [Debye]
+QM9 : dipole moment
+10
+50
+100
+Training fraction (%)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+MAE [a3
+0]
+QM9 : polarizability
+10
+50
+100
+Training fraction (%)
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.12
+MAE [cal mol
+1 K
+1]
+QM9 cv: heat capacity
+10
+50
+100
+Training fraction (%)
+0.000
+0.005
+0.010
+0.015
+0.020
+MAE [eV]
+MD17 (Uracil): energy prediction
+10
+50
+100
+Training fraction (%)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+MAE [eV]
+Transition1x: energy prediction
+MACE-MP-0 Sample Efficiency Across Downstream Tasks
+Method
+FT-Full
+LoRA
+Fig. 10. Sample efficiency of MACE-MP-0 full fine-tuning and LoRA using 10%, 50%, and 100% of the downstream training data for
+selected QM9 properties, MD17, and Transition1x. Lower MAE indicates better performance.
+As shown in Figure 10, full fine-tuning outperforms LoRA across the selected QM9 properties at all three evaluated
+data fractions. The same pattern is observed for Transition1x. MD17 exhibits a different trend: LoRA outperforms full
+fine-tuning at 100% data (0.0109 vs. 0.0165 eV) and 50% data (0.0149 vs. 0.0183 eV), whereas full fine-tuning performs
+better at 10% data (0.0195 vs. 0.0228 eV). These results further demonstrate that the effectiveness of parameter-efficient
+adaptation depends on both the downstream task and the available training data.
+4.4
+Stability of GFM2024 Fine-Tuning Performance Across Random Seeds
+We quantify run-to-run stability using variance ratios (VR), defined as
+Var(FT-Full)/Var(Scratch-GNN) = (sdFT)2/(sdScratch)2
+where values below 1 indicate that FT-Full is more stable (lower variance) than Scratch-GNN.
+On QM9, FT-Full is consistently more stable at both low and moderate datafractions: for dipole moment (𝜇), FT-Full
+has only 5% of Scratch-GNN’s variance at 1% data (VR = 0.05) and 9% at 50% data (VR = 0.09). Similarly, polarizability
+(𝛼) shows VR = 0.57 at 1% and 0.54 at 50%, while heat capacity (𝑐𝑣) achieves VR = 0.27 at 1% data.
+For Transition1x, FT-Full shows higher variance at 1% data (VR = 5.84, indicating nearly six times more variance
+than Scratch-GNN) but becomes far more stable by 50% data (VR = 0.048, corresponding to roughly 5% of Scratch-GNN’s
+variance), mirroring the performance crossover.
+
+
+20
+Ungerboeck et al.
+On MD17, Scratch-GNN exhibits near-zero run-to-run variance across most data fractions, causing the variance
+ratio to be numerically unstable and therefore not informative for stability comparison.
+4.5
+Convergence Speed of GFM2024 Fine-Tuning Strategies
+These numerical experiments assess the rate of convergence between GFM2024 fine-tuning and scratch training across
+all datasets. During each run, we monitor the validation mean absolute error (MAE) at each epoch and document the
+number of epochs required to achieve a validation MAE that is within 2% of the best observed value. MAE is used as
+the loss function during training. This metric reflects both optimization stability and early-stage sample efficiency.
+To provide visual intuition for these convergence dynamics, Figure 11 presents learning curves across all datasets,
+plotting validation MAE against equivalent 1%-epochs. The x-axis is normalized by data fraction to reflect total
+samples seen during training, enabling fair comparison of sample efficiency across different training configurations.
+The convergence analysis reveals distinct patterns across different molecular prediction tasks, providing insight
+into how pretrained initialization affects optimization dynamics for various chemical systems. These patterns show
+that convergence speed varies significantly depending on both the fine-tuning strategy employed and the specific
+molecular domain being studied. For transition state property prediction (Figure 11, bottom row), full fine-tuning
+shows variable convergence speeds that generally increase with data availability, suggesting that learning complex
+molecular configurations introduces additional challenges in the fine-tuning of GFM2024. Interestingly, partial fine-
+tuning approaches often achieve faster convergence than full fine-tuning on transition state properties, with frozen
+strategies frequently showing the fastest convergence times. However, this faster convergence is primarily due to the
+reduced parameter space: with most parameters frozen, the optimizer has fewer degrees of freedom to explore, leading
+to rapid convergence. While optimization proceeds efficiently within this constrained space, the frozen backbone
+prevents the model from adapting to transition state configurations, resulting in poor final performance as observed
+in previous experiments. Scratch training consistently shows the slowest convergence for transition state prediction,
+particularly at higher data fractions, suggesting that learning complex molecular properties from random initialization
+requires substantial optimization effort. Within GFM2024, this pattern shows that pretrained initialization can affect
+convergence behavior even when gains in final predictive performance are limited.
+Convergence patterns reveal additional complexity for quantum mechanical property prediction (Figure 11, middle
+row). The learning curves show that partial fine-tuning approaches exhibit consistently faster convergence compared
+to both full fine-tuning and scratch training. Frozen backbone strategies typically reach near-optimal validation MAE
+within fewer equivalent epochs, while full fine-tuning requires more training time and scratch training exhibits the
+slowest convergence across different data fractions. The faster convergence of partial fine-tuning approaches on
+equilibrium molecular properties, combined with their poor final performance illustrated in previous experiments,
+reveals an important insight: fast convergence does not necessarily indicate superior learning. Rather, frozen approaches
+converge quickly because they have far fewer trainable parameters—only the task head is optimized while the backbone
+remains fixed. This restricted parameter space enables rapid convergence but prevents the model from adapting
+pretrained representations to the downstream task, limiting final performance.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+21
+Validation MAE convergence curves on MD17 (top) and QM9 (middle). Overall caption and interpretation are given in Fig. 11.
+
+
+22
+Ungerboeck et al.
+Fig. 11. Validation MAE convergence curves across datasets and GFM2024 fine-tuning strategies. The x-axis shows effective epochs
+(epochs × training data percentage) , normalized by data fraction to reflect total samples seen, enabling fair comparison of sample
+efficiency. Each subplot corresponds to one dataset (MD17, QM9, Transition1x) and shows the four fine-tuning methods: FT-Full,
+Freeze MPNN – Reuse Head, Freeze MPNN – New Head, and Scratch-GNN, each with colored lines for different data fractions.
+Freeze MPNN – New Head converges rapidly but plateaus at poor performance, FT-Full converges more slowly but achieves the best
+final accuracy, and Scratch-GNN exhibits the weakest sample efficiency. The brown dot marks the 100% fraction performance at
+effective epoch 100.
+4.6
+Analysis of GFM2024 Learned Representations
+To understand the differences between GFM2024 fine-tuning strategies, we analyze the learned molecular representations
+by extracting embeddings from the graph encoder and the penultimate task-head layer. We visualize up to 4,000–5,000
+test graphs using UMAP [32], with color indicating target property values, providing qualitative insight into how
+different training strategies organize molecular representations. UMAP is preferred over t-SNE due to its superior
+preservation of global structure, enabling more reliable interpretation of inter-cluster relationships. All visualizations
+use identical random seeds (seed 42) across datasets to ensure fair comparison.
+To complement qualitative observations, we compute quantitative clustering metrics to rigorously assess representa-
+tion quality. The Silhouette Score (range: [−1, 1], higher is better) measures cluster separation and internal cohesion.
+The Calinski–Harabasz Index (higher is better) quantifies the ratio of between- to within-cluster variance, while the
+Davies–Bouldin Index (lower is better) measures the average similarity between each cluster and its most similar
+one. We also compute Intra-class and Inter-class Variance to directly evaluate compactness and separation, and
+Energy Smoothness (lower is better), which quantifies how smoothly property values vary across the embedding
+space, normalized by dataset-specific energy scales. K-means clustering (𝑘= 6) is applied to embeddings to compute
+these metrics.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+23
+4.6.1
+Graph Embedding Representations. The UMAP visualizations reveal that representational organization varies
+substantially across datasets and fine-tuning strategies. For QM9, full fine-tuning often produces structured manifolds in
+head embeddings, with clear color gradients indicating smooth energy transitions. However, the strength and geometry
+of these manifolds differ between molecular properties.
+For dipole moment prediction (property 0, in Debye), frozen-backbone approaches unexpectedly yield higher encoder
+silhouette scores than full fine-tuning. Freeze MPNN – Reuse Head, Freeze MPNN – New Head, and Scratch-GNN all
+achieve silhouette scores around 0.612–0.618, compared to FT-Full’s 0.403, suggesting that the pretrained encoder already
+encodes relevant electrostatic features. The encoder UMAP visualizations (Figure 12a) show that FT-Full produces a
+more diffuse structure, whereas frozen approaches exhibit tighter, more compact manifolds. Head embeddings, however,
+display the opposite trend: FT-Full achieves a high head silhouette score (0.530), comparable to Scratch-GNN (0.551),
+and higher than Freeze MPNN – New Head (0.433) or Freeze MPNN – Reuse Head (0.391). The head UMAPs (Figure 12a)
+reveal that FT-Full forms organized loop-like structures, while frozen approaches yield more irregular yet coherent
+patterns, suggesting that multiple representational geometries can yield comparable predictive performance.
+For atomization energy prediction (property 7, in eV/atom), full fine-tuning produces the highest encoder silhouette
+score, reaching 0.789 versus Freeze MPNN – Reuse Head (0.612), Freeze MPNN – New Head(0.612), and Scratch-GNN
+(0.432). The encoder UMAP (Figure 12b) shows FT-Full forming well-separated energy-based clusters with continuous
+color gradients, reflecting strong alignment between geometric structure and target property. Scratch-GNN exhibits a
+scattered, less interpretable topology, while frozen approaches display partial organization. Head embeddings follow
+similar trends: FT-Full (0.665) and Scratch-GNN (0.549) outperform frozen variants (Freeze MPNN – Reuse Head: 0.488;
+Freeze MPNN – New Head: 0.431). The head UMAPs (Figure 12b) show that FT-Full yields smooth, continuous energy
+contours, while frozen strategies fragment the color landscape.
+MD17 (uracil, energy in kcal/mol) exhibits more subtle differences between strategies. FT-Full achieves the highest
+encoder silhouette score (0.474), compared with Freeze MPNN – Reuse Head (0.264) and Freeze MPNN – New Head
+(0.253). The Calinski–Harabasz index shows a less consistent ordering (FT-Full: 12 243; Freeze MPNN – Reuse Head:2 308;
+Freeze MPNN – New Head:15 440), indicating that the clustering metrics do not uniformly favor a single representation.
+The encoder UMAPs (Figure 13a) show FT-Full forming an elongated manifold with smooth energy gradients, while
+frozen approaches produce overlapping clusters. Head embeddings show similar behavior: FT-Full (0.524) and Freeze
+MPNN – Reuse Head (0.521) perform comparably, while Freeze MPNN – New Head lags (0.498). FT-Full also achieves the
+lowest energy smoothness (0.160 kcal/mol, normalized 0.033), indicating superior correspondence between geometry
+and energy landscape. The head UMAPs (Figure 13a) reveal coherent organization across strategies, but with varying
+gradient smoothness.
+Transition1x (energy in eV) shows more pronounced differences among strategies. FT-Full produces structured
+manifolds in encoder embeddings with organized color gradients (Figure 13b). Quantitatively, FT-Full attains a silhouette
+score of 0.512, outperforming Freeze MPNN – Reuse Head (0.167) and Freeze MPNN – New Head (0.204), while Scratch-
+GNN (0.545) remains competitive. The Calinski–Harabasz index follows the same hierarchy (FT-Full: 13 913; SCRATCH:
+14 787; Freeze MPNN – Reuse Head: 1 376; Freeze MPNN – New Head: 996), and the Davies–Bouldin index of 0.639
+further indicates well-separated FT-Full clusters. Interestingly, Scratch-GNN occasionally forms comparably organized
+manifolds (Figure 13b), illustrating that distinct embedding structures can still yield strong predictive alignment. In
+contrast, frozen-backbone methods produce scattered, poorly separated embeddings with high Davies–Bouldin scores
+(Freeze MPNN – Reuse Head: 1.645; Freeze MPNN – New Head: 1.535), reflecting the difficulty of adapting fixed features
+to transition-state prediction tasks.
+
+
+24
+Ungerboeck et al.
+(a) QM9, prop 0, 100% training, seed 0. UMAP; color = target. Top: Encoder; Bottom: Head. Columns: Full, Frozen+reuse, Frozen+new,
+Scratch.
+(b) QM9, prop 7, 100% training, seed 0. UMAP; color = energy (eV). Top/Bottom = Encoder/Head; Columns = Full, Frozen+reuse,
+Frozen+new, Scratch.
+Fig. 12. UMAP embeddings for encoder and head on QM9 under four GFM2024 fine-tuning regimes. Each block is a 2×4 grid: top =
+encoder, bottom = head; columns = Full, Frozen+reuse, Frozen+new, Scratch.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+25
+(a) MD17 (Uracil), 100% training, seed 4. UMAP; color = energy (kcal/mol). Top/Bottom = Encoder/Head; Columns = Full, Frozen+reuse,
+Frozen+new, Scratch.
+(b) Transition1x, 100% training, seed 0. UMAP; color = energy (eV). Top/Bottom = Encoder/Head; Columns = Full, Frozen+reuse,
+Frozen+new, Scratch.
+Fig. 13. UMAP embeddings for encoder and head on MD17 and Transition1x under four GFM2024 fine-tuning regimes. Each block is
+a 2×4 grid: top = encoder, bottom = head; columns = Full, Frozen+reuse, Frozen+new, Scratch.
+
+
+26
+Ungerboeck et al.
+4.6.2
+Output Decoding Head Representations. Across the evaluated GFM2024 datasets, task-head embeddings consis-
+tently exhibit greater organization than encoder embeddings, reflecting their specialized role in property prediction. For
+Transition1x, Scratch-GNN achieves the highest head silhouette score (0.517), closely followed by FT-Full (0.502), while
+Freeze MPNN – Reuse Head (0.364) and Freeze MPNN – New Head(0.331) trail behind. Encoder spaces are generally
+more diffuse, consistent with their function as general-purpose feature extractors.
+Energy smoothness metrics further clarify the meaning of the color gradients in the UMAP plots. For Transition1x,
+FT-Full exhibits the smoothest energy transitions (0.606 eV, normalized 0.059), followed by Scratch-GNN (0.668 eV,
+normalized 0.065). Frozen approaches show far less coherent structure (Freeze MPNN – Reuse Head: 3.956 eV; Freeze
+MPNN – New Head: 4.211 eV), corresponding to fragmented color distributions. Smooth color transitions indicate that
+nearby points in embedding space correspond to molecules with similar energies, demonstrating successful alignment
+between geometry and property. This behavior is most evident in FT-Full and Scratch-GNN for Transition1x and in
+certain QM9 tasks, where continuous gradients reflect coherent structure–property mappings. In contrast, frozen
+approaches often exhibit noisy or abrupt transitions, suggesting weaker alignment between embedding geometry
+and target values. The scattered representations observed in these cases highlight the challenges of adapting fixed
+pretrained features to new domains.
+5
+Discussion
+Our systematic evaluation provides detailed evidence about fine-tuning behavior within GFM2024, together with
+targeted validation using GFM2026 and MACE-MP-0. Within the controlled GFM2024 experiments, full fine-tuning
+generally achieves the strongest predictive performance, while frozen-backbone approaches often underperform and
+scratch training remains competitive in selected regimes. The cross-model experiments, however, show that these
+trends are not universal: performance depends on the pretrained model, adaptation strategy, downstream task, and
+available training data.
+Within GFM2024, different molecular prediction tasks show varying responses to fine-tuning strategies. QM9 and
+MD17 generally benefit from full fine-tuning, while Transition1x shows more complex patterns, with benefits emerging
+primarily at higher data fractions.
+Within the controlled GFM2024 study, the largest relative benefits of pretrained initialization often emerge in
+data-scarce scenarios. QM9 properties show substantial error reductions across low-data regimes, while MD17 shows
+particularly large gains, with 60–80% error reduction at low data fractions. Notably, Scratch-GNN collapses to mean
+prediction on MD17, while pretrained GFM2024 variants successfully learn meaningful predictions. Transition1x shows
+more modest and variable benefits, with improvements becoming clearer as additional downstream data are available.
+These results show that, within GFM2024, sample-efficiency gains depend strongly on the downstream task and its
+relationship to the pretrained representation.
+The GFM2024 results obtained using all the downstream task data available for fine-tuning reveal distinct patterns of
+transfer learning effectiveness across molecular domains. For QM9 quantum properties, FT-Full generally outperforms
+Scratch-GNN, with frozen approaches performing poorly. This suggests that quantum mechanical properties may
+benefit from backbone adaptation to effectively leverage pretrained chemical knowledge. For MD17 molecular dynamics,
+Frozen-Reuse substantially outperforms Scratch-GNN, although it remains less accurate than FT-Full, indicating that
+pretrained geometric representations provide useful transfer even without full backbone adaptation. For Transition1x
+reaction properties, FT-Full and Scratch-GNN perform similarly, while frozen approaches underperform, suggesting
+variable transfer learning benefits for transition state prediction tasks. These domain-specific patterns show that,
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+27
+within GFM2024, transfer effectiveness depends strongly on the relationship between pretrained representations
+and downstream task requirements. Understanding these patterns will provide a clear context when interpreting
+performance in low data scenarios, where transfer learning benefits are expected to be most evident.
+The targeted cross-model experiments further show that the trends observed within GFM2024 do not define a universal
+ranking across pretrained atomistic models. GFM2024 achieves the lowest MAE on the selected QM9 properties, including
+atomization energy, whereas GFM2026 and MACE-MP-0 achieve substantially lower error on MD17. On Transition1x,
+MACE-MP-0 with full fine-tuning provides the strongest performance. The adaptation strategy is also task-dependent:
+MACE-MP-0 LoRA achieves the best MD17 result at 100% training data, but full fine-tuning performs better for the
+selected QM9 properties and Transition1x. Similarly, retaining the pretrained GFM2026 decoder improves MD17 and
+atomization-energy prediction but not QM9 dipole moment. Together, these results indicate that pretrained architecture,
+pretraining configuration, downstream property, and adaptation strategy all influence transfer effectiveness.
+Within GFM2024, sample-efficiency gains are generally larger for downstream configurations that are more closely
+aligned with the pretraining regime. QM9 and MD17 show substantial benefits at low data fractions, whereas Transi-
+tion1x shows more limited benefits in the most data-constrained regimes, with stronger gains emerging as additional
+downstream data become available. These sample-efficiency advantages are relevant to scientific machine-learning
+settings in which labeled molecular data are expensive to generate. Achieving useful predictive performance with less
+downstream training data can reduce the computational or experimental burden associated with adapting pretrained
+models to specialized molecular tasks.
+The GFM2024 convergence analysis provides insight into why the controlled fine-tuning strategies exhibit distinct
+performance characteristics. Frozen backbone strategies converge faster because they optimize over a dramatically
+reduced parameter space—only the task head weights are trainable while the backbone remains fixed. This restricted
+optimization problem has fewer degrees of freedom, creating a simpler loss landscape that gradient descent can navigate
+more quickly. However, this computational advantage comes at a fundamental cost: the reduced parameter space
+severely constrains the set of reachable solutions. When the frozen pretrained features do not align well with the
+target task, the optimal solution within the restricted parameter space may be far from the global optimum in the full
+parameter space. The frozen backbone cannot adapt its representations to capture task-specific patterns, forcing the task
+head to compensate with suboptimal linear combinations of misaligned features. This explains why frozen approaches
+converge quickly yet achieve poor final performance—they efficiently find the best solution within a fundamentally
+limited solution space. Full fine-tuning, conversely, must optimize over the entire parameter space (backbone plus
+task head), requiring more epochs to converge due to the higher-dimensional optimization landscape and the need
+to coordinate updates across many interdependent parameters. Yet this broader search space enables the model to
+adapt pretrained representations to task-specific requirements, ultimately reaching superior solutions. The slower
+convergence reflects genuine learning: the backbone gradually refines its features to better support the downstream
+task while the task head simultaneously learns appropriate mappings from these evolving representations. Scratch
+training exhibits the slowest convergence because it must both discover useful feature representations and learn task
+mappings simultaneously, with no initialization guidance. The contrast between frozen (fast but poor), full fine-tuning
+(moderate speed, best performance), and scratch (slow but eventually competitive) illustrates the trade-off between
+optimization efficiency and solution quality within the controlled GFM2024 experiments.
+The GFM2024 representation analysis provides complementary insight into the effectiveness of transfer learning. Full
+fine-tuning often creates well-structured molecular embeddings with organized energy gradients, indicating successful
+integration of pretrained chemical knowledge with downstream task requirements. Full fine-tuning excels for complex
+
+
+28
+Ungerboeck et al.
+conformational (Transition1x) and thermochemical (QM9 property 7) tasks, producing the most coherent manifolds and
+lowest energy smoothness values. Interestingly, frozen-backbone strategies can retain organized encoder representations
+even when their predictive accuracy remains limited, as observed for QM9 dipole moment prediction. These findings
+indicate that high-quality representations can arise from distinct embedding geometries and that predictive success
+does not always correspond to a single form of organization. Quantitative metrics consistently validate qualitative
+UMAP observations: high silhouette scores correspond to visually distinct clusters, low Davies–Bouldin indices align
+with strong separation, and low energy-smoothness values coincide with smooth color gradients. Our analysis suggests
+that frozen approaches prevent essential co-adaptation between backbone representations and task heads, creating
+representational misalignment that limits predictive capability. Even when task heads learn reasonable mappings, they
+operate on fixed features that cannot fully capture the structure-property relationships required for accurate molecular
+prediction.
+6
+Conclusions and Future Directions
+This work provides guidance for the adaptation of molecular GFMs to downstream property prediction tasks. Within
+the controlled GFM2024 study, full fine-tuning generally provides the strongest predictive performance and substantial
+sample-efficiency gains, while frozen-backbone approaches are less effective for many of the evaluated tasks. However,
+the targeted cross-model validation with GFM2026 and MACE-MP-0 shows that these trends are not universal across
+pretrained atomistic models. For practitioners adapting pretrained molecular models to new tasks, our results suggest
+that the pretrained model and adaptation strategy should be selected jointly with the downstream task and available
+training data. GFM2024 achieves the lowest MAE on the selected QM9 properties, including atomization energy,
+whereas GFM2026 and MACE-MP-0 achieve substantially lower error on MD17, and MACE-MP-0 provides the strongest
+performance on Transition1x. Parameter-efficient adaptation is similarly task-dependent: LoRA performs particularly
+well for MACE-MP-0 on MD17, while full fine-tuning performs better for the selected QM9 properties and Transition1x.
+Within GFM2024, sample-efficiency gains are generally strongest in data-constrained regimes and vary with the
+relationship between the downstream task and the pretraining regime.
+Although the controlled analysis focuses on GFM2024, our targeted cross-model validation includes GFM2026
+and MACE-MP-0. Several dimensions of a fully comprehensive evaluation remain outside the scope of this revision.
+First, we do not evaluate weight-based (e.g., WiSE-FT, L2-SP) or representation-based fine-tuning mechanisms; our
+parameter-efficient comparison is limited to LoRA for MACE-MP-0. Second, none of the three pretrained models
+evaluated here support in-context property prediction without gradient-based fine-tuning, so an in-context-learning
+comparison across models was not possible with the pretrained models currently available to us. Third, a controlled
+parameter-scale sweep analogous to the 1B–70B range common in large language model studies was not feasible within
+our current computational allocation, as it would require pretraining multiple GFM checkpoints from scratch rather
+than fine-tuning existing ones. In terms of parameter count, GFM2024 contains 9,643,257 trainable parameters, while
+GFM2026 contains approximately 12.1M parameters [28]. Both are substantially smaller than the parameter counts
+typical of large language model scaling studies, and a systematic evaluation across model scales analogous to that
+literature remains an important direction for future work. Fourth, we do not evaluate parameter-efficient methods
+developed after LoRA (e.g., DoRA, VeRA). Fifth, our evaluation is limited to selected atomistic molecular regimes (QM9,
+MD17, and Transition1x); we do not evaluate macromolecules such as proteins or polymers, assay-based bioactivity
+tasks such as ChEMBL, or broader biology-domain targets. Addressing these dimensions is an important direction for
+future work.
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+29
+Moreover, the sample efficiency gains observed in this study motivate future integration of fine-tuned GFMs into
+active-learning and autonomous-discovery workflows. Pretrained models could serve as surrogate predictors while
+new downstream data are acquired iteratively, potentially reducing the amount of labeled data required for specialized
+molecular prediction tasks. Future work should investigate whether the task-dependent adaptation trends identified
+here persist in such closed-loop settings and across broader chemical and materials domains.
+7
+Acknowledgements
+L. U and M. L. P. thank Dr. Richard Messerly for the valuable feedback provided during the drafting of the manuscript.
+This work is supported by the U.S. Department of Energy, Office of Science, Office of Advanced Scientific Computing
+Research and Office of Basic Energy Sciences, Scientific Discovery through Advanced Computing (SciDAC) program
+under the FORUM-AI project. This research used resources of the Oak Ridge Leadership Computing Facility, which is
+supported by the Office of Science of the U.S. Department of Energy under Contract No. DE-AC05-00OR22725, under
+ASCR Leadership Computing Challenge (ALCC) award LRN070. In addition, this research also used resources of the
+National Energy Research Scientific Computing Center (NERSC), a Department of Energy User Facility using NERSC
+award ASCR-ERCAP 0034735.
+
+
+30
+Ungerboeck et al.
+References
+[1] Guillaume Alain and Yoshua Bengio. 2016. Understanding intermediate layers using linear classifier probes. arXiv preprint arXiv:1610.01644 (2016).
+[2] Luis Barroso-Luque, Muhammed Shuaibi, Xiang Fu, Brandon M. Wood, Misko Dzamba, Meng Gao, Ammar Rizvi, C. Lawrence Zitnick, and
+Zachary W. Ulissi. 2024. Open Materials 2024 (OMat24) Inorganic Materials Dataset and Models. arXiv:2410.12771 [cond-mat.mtrl-sci] https:
+//arxiv.org/abs/2410.12771
+[3] Ilyes Batatia, Philipp Benner, Yuan Chiang, Alin M. Elena, Dávid P. Kovács, Janosh Riebesell, Xavier R. Advincula, Mark Asta, Matthew Avaylon,
+William J. Baldwin, Fabian Berger, Noam Bernstein, Arghya Bhowmik, Filippo Bigi, Samuel M. Blau, Vlad Cărare, Michele Ceriotti, Sanggyu Chong,
+James P. Darby, Sandip De, Flaviano Della Pia, Volker L. Deringer, Rokas Elijošius, Zakariya El-Machachi, Edvin Fako, Fabio Falcioni, Andrea C.
+Ferrari, John L. A. Gardner, Mikołaj J. Gawkowski, Annalena Genreith-Schriever, Janine George, Rhys E. A. Goodall, Jonas Grandel, Clare P. Grey,
+Petr Grigorev, Shuang Han, Will Handley, Hendrik H. Heenen, Kersti Hermansson, Cheuk Hin Ho, Stephan Hofmann, Christian Holm, Jad Jaafar,
+Konstantin S. Jakob, Hyunwook Jung, Venkat Kapil, Aaron D. Kaplan, Nima Karimitari, James R. Kermode, Panagiotis Kourtis, Namu Kroupa, Jolla
+Kullgren, Matthew C. Kuner, Domantas Kuryla, Guoda Liepuoniute, Chen Lin, Johannes T. Margraf, Ioan-Bogdan Magdău, Angelos Michaelides,
+J. Harry Moore, Aakash A. Naik, Samuel P. Niblett, Sam Walton Norwood, Niamh O’Neill, Christoph Ortner, Kristin A. Persson, Karsten Reuter,
+Andrew S. Rosen, Louise A. M. Rosset, Lars L. Schaaf, Christoph Schran, Benjamin X. Shi, Eric Sivonxay, Tamás K. Stenczel, Christopher Sutton,
+Viktor Svahn, Thomas D. Swinburne, Jules Tilly, Cas van der Oord, Santiago Vargas, Eszter Varga-Umbrich, Tejs Vegge, Martin Vondrák, Yangshuai
+Wang, William C. Witt, Thomas Wolf, Fabian Zills, and Gábor Csányi. 2025. A foundation model for atomistic materials chemistry. The Journal of
+Chemical Physics 163, 18 (11 2025), 184110. doi:10.1063/5.0297006
+[4] Dominique Beaini, Shenyang Huang, Joao Alex Cunha, Zhiyi Li, Gabriela Moisescu-Pareja, Oleksandr Dymov, Samuel Maddrell-Mander, Callum
+McLean, Frederik Wenkel, Luis Müller, Jama Hussein Mohamud, Ali Parviz, Michael Craig, Michał Koziarski, Jiarui Lu, Zhaocheng Zhu, Cristian
+Gabellini, Kerstin Klaser, Josef Dean, Cas Wognum, Maciej Sypetkowski, Guillaume Rabusseau, Reihaneh Rabbany, Jian Tang, Christopher Morris,
+Mirco Ravanelli, Guy Wolf, Prudencio Tossou, Hadrien Mary, Therence Bois, Andrew William Fitzgibbon, Blazej Banaszewski, Chad Martin, and
+Dominic Masters. 2024. Towards Foundational Models for Molecular Learning on Large-Scale Multi-Task Datasets. In Proceedings of the Twelfth
+International Conference on Learning Representations. https://openreview.net/forum?id=Zc2aIcucwc
+[5] Shai Ben-David, John Blitzer, Koby Crammer, Alex Kulesza, Fernando Pereira, and Jennifer Wortman Vaughan. 2010. A theory of learning from
+different domains. Machine Learning 79, 1 (2010), 151–175. doi:10.1007/s10994-009-5152-4
+[6] Rishi Bommasani, Drew A Hudson, Ehsan Adeli, Russ Altman, Simran Arora, Sydney von Arx, Michael S Bernstein, Jeannette Bohg, Antoine
+Bosselut, Emma Brunskill, et al. 2021. On the opportunities and risks of foundation models. arXiv preprint arXiv:2108.07258 (2021).
+[7] Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan, Prafulla Dhariwal, Arvind Neelakantan, Pranav Shyam, Sastry Girish,
+Amanda Askell, et al. 2020. Language models are few-shot learners. In Advances in Neural Information Processing Systems, Vol. 33. 1877–1901.
+[8] L. Y. Chen and Y. P. Li. 2025. Uncertainty quantification with graph neural networks for efficient molecular design. Nature Communications 16
+(2025), 3262. doi:10.1038/s41467-025-58503-0
+[9] Ting Chen, Simon Kornblith, Mohammad Norouzi, and Geoffrey Hinton. 2020. A simple framework for contrastive learning of visual representations.
+In International Conference on Machine Learning. PMLR, 1597–1607.
+[10] Jacob Devlin, Ming-Wei Chang, Kenton Lee, and Kristina Toutanova. 2018. BERT: Pre-training of Deep Bidirectional Transformers for Language
+Understanding. arXiv preprint arXiv:1810.04805 (2018).
+[11] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa Dehghani, Matthias
+Minderer, Georg Heigold, Sylvain Gelly, et al. 2021. An image is worth 16x16 words: Transformers for image recognition at scale. In International
+Conference on Learning Representations.
+[12] David Duvenaud, Dougal Maclaurin, Jorge Aguilera-Iparraguirre, Rafael Gómez-Bombarelli, Timothy Hirzel, Alán Aspuru-Guzik, and Ryan P.
+Adams. 2015. Convolutional networks on graphs for learning molecular fingerprints. In Proceedings of the 29th International Conference on Neural
+Information Processing Systems - Volume 2 (Montreal, Canada) (NIPS’15). MIT Press, Cambridge, MA, USA, 2224–2232.
+[13] Zachary J. Gale-Day, Laura Shub, Kangway V. Chuang, and Michael J. Keiser. 2024. Proximity Graph Networks: Predicting Ligand Affinity with
+Message Passing Neural Networks. Journal of Chemical Information and Modeling 64, 14 (2024). doi:10.1021/acs.jcim.4c00311 Published July 2, 2024.
+[14] Johannes Gasteiger, Chandan Yeshwanth, and Stephan Günnemann. 2021. Directional message passing on molecular graphs via synthetic coordinates.
+In Proceedings of the 35th International Conference on Neural Information Processing Systems (NIPS ’21). Curran Associates Inc., Red Hook, NY, USA,
+Article 1181, 13 pages.
+[15] Justin Gilmer, Samuel S Schoenholz, Patrick F Riley, Oriol Vinyals, and George E Dahl. 2017. Neural message passing for quantum chemistry. In
+International Conference on Machine Learning. PMLR, 1263–1272.
+[16] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. 2016. Deep residual learning for image recognition. In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition. 770–778.
+[17] Jeremy Howard and Sebastian Ruder. 2018. Universal language model fine-tuning for text classification. In Proceedings of the 56th Annual Meeting of
+the Association for Computational Linguistics. 328–339.
+[18] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen. 2022. LoRA: Low-Rank
+Adaptation of Large Language Models. In International Conference on Learning Representations. https://openreview.net/forum?id=nZeVKeeFYf9
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+31
+[19] Weihua Hu, Bowen Liu, Joseph Gomes, Marinka Zitnik, Percy Liang, Vijay Pande, and Jure Leskovec. 2020. Strategies for pre-training graph neural
+networks. In International Conference on Learning Representations.
+[20] Rui Jiao, Xiangzhe Kong, Ziyang Yu, Wenbing Huang, and Yang Liu. 2024. Equivariant Pretrained Transformer for Unified Geometric Learning on
+Multi-Domain 3D Molecules. arXiv preprint arXiv:2402.12714 (2024).
+[21] Harveen Kaur, Flaviano Della Pia, Ilyes Batatia, Xavier R. Advincula, Benjamin X. Shi, Jinggang Lan, Gábor Csányi, Angelos Michaelides, and
+Venkat Kapil. 2025. Data-efficient fine-tuning of foundational models for first-principles quality sublimation enthalpies. Faraday Discuss. 256 (2025),
+120–138. Issue 0. doi:10.1039/D4FD00107A
+[22] Ananya Kumar, Aditi Raghunathan, Robbie Jones, Tengyu Ma, and Percy Liang. 2022. Fine-tuning can distort pretrained features and underperform
+out-of-distribution. In International Conference on Learning Representations.
+[23] Kin Long Kelvin Lee, Carmelo Gonzales, Matthew Spellings, Mikhail Galkin, Santiago Miret, and Nalini Kumar. 2023. Towards Foundation Models
+for Materials Science: The Open MatSci ML Toolkit. In Proceedings of the SC ’23 Workshops of The International Conference on High Performance
+Computing, Network, Storage, and Analysis (Denver, CO, USA,) (SC-W ’23). Association for Computing Machinery, New York, NY, USA, 51–59.
+doi:10.1145/3624062.3626081
+[24] Yi-Lun Liao and Tess Smidt. 2024. EquiformerV2: Improved Equivariant Transformer for Scaling to Higher-Degree Representations. In International
+Conference on Learning Representations.
+[25] Shikun Liu, Deyu Zou, Nima Shoghi, Victor Fung, Kai Liu, and Pan Li. 2025. RoFt-Mol: Benchmarking Robust Fine-tuning with Molecular
+Graph Foundation Models. In The Thirty-ninth Annual Conference on Neural Information Processing Systems Datasets and Benchmarks Track.
+https://openreview.net/forum?id=S8EnwROlYj
+[26] Yixin Liu, Ming Jin, Shirui Pan, Chuan Zhou, Yu Zheng, Feng Xia, and Philip S. Yu. 2023. Graph Self-Supervised Learning: A Survey. IEEE Trans. on
+Knowl. and Data Eng. 35, 6 (June 2023), 5879–5900. doi:10.1109/TKDE.2022.3172903
+[27] Yong Lu, Chenxu Wang, Ze Wang, Xukun Zhang, Guifei Zhou, and Chunyan Li. 2025. Semi-supervised learning-based virtual adversarial training
+on graph for molecular property prediction. Alexandria Engineering Journal 115 (2025), 491–500. doi:10.1016/j.aej.2024.11.110
+[28] Massimiliano Lupo Pasini, Jong Youl Choi, Kshitij Mehta, Richard Messerly, Rylie Weaver, Linda Ungerboeck, Isaac Lyngaas, Benjamin Stump,
+Ashwin M. Aji, Karl W. Schulz, and Jordà Polo. 2026. Exascale Multi-Task Graph Foundation Models for Imbalanced, Multi-Fidelity Atomistic Data.
+arXiv:2604.15380 [cond-mat.mtrl-sci] https://arxiv.org/abs/2604.15380
+[29] Massimiliano Lupo Pasini, Jong Youl Choi, Kshitij Mehta, Pei Zhang, David Rogers, Jonghyun Bae, Khaled Z. Ibrahim, Ashwin M. Aji, Karl W.
+Schulz, Jordà Polo, and Prasanna Balaprakash. 2025. Scalable training of trustworthy and energy-efficient predictive graph foundation models for
+atomistic materials modeling: a case study with HydraGNN. Journal of Supercomputing 81 (Mar 2025), Article 618. doi:10.1007/s11227-025-07029-9
+Open Access; Published: 14 March 2025.
+[30] Massimiliano Lupo Pasini, Jong Youl Choi, Pei Zhang, and Justin Baker. 2023. User Manual - HydraGNN: Distributed PyTorch Implementation of
+Multi-Headed Graph Convolutional Neural Networks. Technical Report. Oak Ridge National Laboratory (ORNL), Oak Ridge, TN (United States).
+doi:10.2172/2224153
+[31] Massimiliano Lupo Pasini, Jong Youl Choi, Pei Zhang, and Justin Baker. 2024. HydraGNN v3.0. doi:10.11578/dc.20240131.1
+[32] Leland McInnes, John Healy, and James Melville. 2018. UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction. arXiv
+preprint arXiv:1802.03426 (2018).
+[33] Oscar Méndez-Lucio, Christos A. Nicolaou, and Berton Earnshaw. 2024. MolE: a foundation model for molecular graphs using disentangled attention.
+Nature Communications 15 (2024), 9431. doi:10.1038/s41467-024-53751-y
+[34] Amil Merchant, Simon Batzner, Samuel S Schoenholz, Muratahan Aykol, Gowoon Cheon, and Ekin Dogus Cubuk. 2023. Scaling deep learning for
+materials discovery. Nature 624, 7990 (2023), 80–85. doi:10.1038/s41586-023-06735-9
+[35] Mariia Radova, Wojciech G. Stark, Connor S. Allen, Reinhard J. Maurer, and Albert P. Bartók. 2025. Fine-tuning foundation models of materials
+interatomic potentials with frozen transfer learning. npj Computational Materials 11 (2025), 237. doi:10.1038/s41524-025-01727-x
+[36] Ladislav Rampášek, Mikhail Galkin, Vijay Prakash Dwivedi, Anh Tuan Luu, Guy Wolf, and Dominique Beaini. 2022. Recipe for a general, powerful,
+scalable graph transformer. In Advances in Neural Information Processing Systems, Vol. 35. 14501–14515.
+[37] Sebastian Ruder, Matthew E Peters, Swabha Swayamdipta, and Thomas Wolf. 2019. Transfer learning in natural language processing. In Proceedings
+of the 2019 Conference of the North American Chapter of the Association for Computational Linguistics: Tutorials. 15–18.
+[38] Víctor Garcia Satorras, Emiel Hoogeboom, and Max Welling. 2021. E(n) equivariant graph neural networks. In International Conference on Machine
+Learning. PMLR, 9323–9332.
+[39] Mathias Schreiner, Arghya Bhowmik, Tejs Vegge, Jonas Busk, and Ole Winther. 2022. Transition1x—A dataset for building generalizable reactive
+machine learning potentials. Scientific Data 9, 1 (2022), 779. doi:10.1038/s41597-022-01870-w
+[40] Kristof Schütt, Pieter-Jan Kindermans, Huziel Enoc Sauceda Felix, Stefan Chmiela, Alexandre Tkatchenko, and Klaus-Robert Müller. 2017. SchNet:
+A continuous-filter convolutional neural network for modeling quantum interactions. In Advances in Neural Information Processing Systems, Vol. 30.
+[41] Nima Shoghi, Adeesh Kolluru, John R. Kitchin, Zachary Ward Ulissi, C. Lawrence Zitnick, and Brandon M Wood. 2024. From Molecules to Materials:
+Pre-training Large Generalizable Models for Atomic Property Prediction. In The Twelfth International Conference on Learning Representations.
+https://openreview.net/forum?id=PfPnugdxup
+[42] Maciej Sypetkowski, Frederik Wenkel, Farimah Poursafaei, Nia Dickson, Karush Suri, Philip Fradkin, and Dominique Beaini. 2024. On the Scalability
+of GNNs for Molecular Graphs. In The Thirty-eighth Annual Conference on Neural Information Processing Systems. https://openreview.net/forum?id=
+
+
+32
+Ungerboeck et al.
+klqhrq7fvB
+[43] Seiji Takeda, Indra Priyadarsini, Akihiro Kishimoto, Hajime Shinohara, Lisa Hamada, Masataka Hirose, Junta Fuchiwaki, and Daiju Nakano.
+2023. Multi-modal Foundation Model for Material Design. In Proceedings of the AI for Accelerated Materials Design Workshop at NeurIPS 2023.
+https://openreview.net/forum?id=EiT2bLsfM9
+[44] Brandon M. Wood, Misko Dzamba, Xiang Fu, Meng Gao, Muhammed Shuaibi, Luis Barroso-Luque, Kareem Abdelmaqsoud, Vahe Gharakhanyan,
+John R. Kitchin, Daniel S. Levine, Kyle Michel, Anuroop Sriram, Taco Cohen, Abhishek Das, Sushree J. Sahoo, Ammar Rizvi, Zachary W. Ulissi, and
+C. Lawrence Zitnick. 2025. UMA: A Family of Universal Models for Atoms. arXiv preprint arXiv:2506.23971 (2025). https://arxiv.org/abs/2506.23971
+[45] Yuzhi Xu, Daqian Bian, Cheng-Wei Ju, Fanyu Zhao, Pujun Xie, Yuanqing Wang, Wei Hu, Zhenrong Sun, John Z. H. Zhang, and Tong Zhu. 2025.
+Pretrained E(3)-equivariant message-passing neural networks with multi-level representations for organic molecule spectra prediction. npj
+Computational Materials 11 (2025), 203. doi:10.1038/s41524-025-01698-z
+[46] Keqiang Yan, Montgomery Bohde, Andrii Kryvenko, Ziyu Xiang, Kaiji Zhao, Siya Zhu, Saagar Kolachina, Doğuhan Sarıtürk, Jianwen Xie, Raymundo
+Arroyave, Xiaoning Qian, Xiaofeng Qian, and Shuiwang Ji. 2025. A Materials Foundation Model via Hybrid Invariant–Equivariant Architectures.
+arXiv preprint arXiv:2503.05771 (Feb. 2025). arXiv:2503.05771 [cs.LG] https://arxiv.org/abs/2503.05771
+[47] Jason Yosinski, Jeff Clune, Yoshua Bengio, and Hod Lipson. 2014. How transferable are features in deep neural networks?. In Advances in Neural
+Information Processing Systems, Vol. 27.
+[48] Xuan Zang, Xianbing Zhao, and Buzhou Tang. 2023. Hierarchical Molecular Graph Self-Supervised Learning for Property Prediction. Communications
+Chemistry 6 (2023), 34. doi:10.1038/s42004-023-00825-5
+[49] Viktor Zaverkin, David Holzmüller, Luca Bonfirraro, and Johannes Kästner. 2023. Transfer learning for chemically accurate interatomic neural
+network potentials. Physical Chemistry Chemical Physics 25 (2023), 5383–5396. doi:10.1039/D2CP05793J
+[50] Claudio Zeni, Matthias Friede, et al. 2025. MatterTune: A Foundation Model Toolkit for Atomistic Property Prediction. arXiv preprint arXiv:2501.08268
+(2025).
+[51] Duo Zhang, Hangrui Bi, Fu-Zhi Dai, Wanrun Jiang, Xinzijian Liu, Linfeng Zhang, and Han Wang. 2024. Pretraining of Attention-Based Deep
+Learning Potential Model for Molecular Simulation. npj Computational Materials 10, 94 (2024). doi:10.1038/s41524-024-01278-7
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+33
+A
+Additional Results
+Table 4. QM9 Results (100% training data, mean ± sd over 5 seeds)
+Properties 0-5
+Properties 6-11
+Prop Method
+MAE
+RMSE
+𝑅2
+Prop Method
+MAE
+RMSE
+𝑅2
+𝜇(dipole moment)
+ZPVE
+𝜇FT-Full
+0.077 ± 0.009
+0.127 ± 0.015 0.9926 ± 0.0018
+ZPVE FT-Full
+0.0002 ± 0.0001 0.0003 ± 0.0002 0.9998 ± 0.0006
+𝜇Freeze MPNN – Reuse Head
+0.964 ± 0.016
+1.299 ± 0.019
+0.2382 ± 0.0224
+ZPVE Freeze MPNN – Reuse Head
+0.0050 ± 0.0003
+0.0069 ± 0.0004
+0.8108 ± 0.0191
+𝜇Freeze MPNN – New Head
+0.958 ± 0.020
+1.292 ± 0.023
+0.2454 ± 0.0269
+ZPVE Freeze MPNN – New Head
+0.0051 ± 0.0004
+0.0068 ± 0.0004
+0.8054 ± 0.0252
+𝜇Scratch-GNN
+0.142 ± 0.038
+0.223 ± 0.070
+0.9758 ± 0.0160
+ZPVE Scratch-GNN
+0.0002 ± 0.0000
+0.0003 ± 0.0001
+0.9997 ± 0.0001
+𝛼(polarizability)
+𝑈0 (internal energy 0K)
+𝛼FT-Full
+0.141 ± 0.008
+0.248 ± 0.011 0.9991 ± 0.0001
+𝑈0 FT-Full
+0.415 ± 0.398
+1.164 ± 0.850 0.9999 ± 0.0000
+𝛼Freeze MPNN – Reuse Head
+4.600 ± 0.018
+6.323 ± 0.024
+0.3949 ± 0.0047
+𝑈0 Freeze MPNN – Reuse Head
+45.9 ± 0.2
+61.9 ± 0.2
+0.8104 ± 0.0024
+𝛼Freeze MPNN – New Head
+4.598 ± 0.084
+6.331 ± 0.119
+0.3934 ± 0.0231
+𝑈0 Freeze MPNN – New Head
+45.6 ± 0.6
+62.6 ± 0.9
+0.8085 ± 0.0060
+𝛼Scratch-GNN
+0.201 ± 0.043
+0.315 ± 0.062
+0.9985 ± 0.0005
+𝑈0 Scratch-GNN
+0.193 ± 0.029
+1.483 ± 0.310
+0.9999 ± 0.0000
+𝜖HOMO
+𝑈(internal energy 298K)
+𝜖HOMO FT-Full
+0.0035 ± 0.0003 0.0105 ± 0.0010 0.9857 ± 0.0027
+𝑈FT-Full
+0.266 ± 0.283
+0.700 ± 0.487 1.0000 ± 0.0000
+𝜖HOMO Freeze MPNN – Reuse Head
+0.0375 ± 0.0006
+0.0598 ± 0.0010
+0.5388 ± 0.0148
+𝑈Freeze MPNN – Reuse Head
+45.8 ± 0.3
+61.7 ± 0.3
+0.8111 ± 0.0019
+𝜖HOMO Freeze MPNN – New Head
+0.0464 ± 0.0123
+0.0691 ± 0.0129
+0.3671 ± 0.2369
+𝑈Freeze MPNN – New Head
+45.0 ± 0.3
+61.2 ± 0.8
+0.8149 ± 0.0061
+𝜖HOMO Scratch-GNN
+0.0041 ± 0.0009
+0.0075 ± 0.0021
+0.9922 ± 0.0037
+𝑈Scratch-GNN
+0.155 ± 0.033
+0.948 ± 0.419
+0.9999 ± 0.0000
+𝜖LUMO
+𝐻(enthalpy 298K)
+𝜖LUMO FT-Full
+0.0046 ± 0.0037 0.0075 ± 0.0054 0.9861 ± 0.0198
+𝐻FT-Full
+0.700 ± 0.763
+1.660 ± 1.659 0.9998 ± 0.0003
+𝜖LUMO Freeze MPNN – Reuse Head
+0.0413 ± 0.0009
+0.0543 ± 0.0009
+0.4788 ± 0.0171
+𝐻Freeze MPNN – Reuse Head
+45.9 ± 0.4
+61.9 ± 0.5
+0.8096 ± 0.0029
+𝜖LUMO Freeze MPNN – New Head
+0.0408 ± 0.0008
+0.0540 ± 0.0007
+0.4859 ± 0.0132
+𝐻Freeze MPNN – New Head
+45.2 ± 0.8
+61.8 ± 1.3
+0.8104 ± 0.0079
+𝜖LUMO Scratch-GNN
+0.0050 ± 0.0037
+0.0075 ± 0.0054
+0.9859 ± 0.0202
+𝐻Scratch-GNN
+0.651 ± 0.957
+2.227 ± 1.540
+0.9997 ± 0.0005
+Δ𝜖(HOMO-LUMO gap)
+𝐺(free energy 298K)
+Δ𝜖FT-Full
+0.0058 ± 0.0020 0.0124 ± 0.0063 0.9663 ± 0.0289
+𝐺FT-Full
+0.112 ± 0.089
+0.433 ± 0.332 1.0000 ± 0.0000
+Δ𝜖Freeze MPNN – Reuse Head
+0.0473 ± 0.0003
+0.0678 ± 0.0004
+0.1445 ± 0.0089
+𝐺Freeze MPNN – Reuse Head
+45.9 ± 0.4
+61.9 ± 0.5
+0.8097 ± 0.0032
+Δ𝜖Freeze MPNN – New Head
+0.0469 ± 0.0001
+0.0672 ± 0.0009
+0.1574 ± 0.0141
+𝐺Freeze MPNN – New Head
+45.5 ± 0.8
+62.1 ± 1.2
+0.8086 ± 0.0077
+Δ𝜖Scratch-GNN
+0.0062 ± 0.0017
+0.0101 ± 0.0034
+0.9793 ± 0.0125
+𝐺Scratch-GNN
+0.200 ± 0.034
+1.475 ± 0.294
+0.9999 ± 0.0000
+⟨𝑅2⟩(spatial extent)
+𝑐𝑣(heat capacity)
+⟨𝑅2⟩FT-Full
+3.026 ± 2.475
+8.306 ± 8.018 0.9985 ± 0.0023
+𝑐𝑣FT-Full
+0.0527 ± 0.0126 0.0792 ± 0.0183 0.9996 ± 0.0002
+⟨𝑅2⟩Freeze MPNN – Reuse Head
+139.9 ± 0.5
+194.7 ± 0.6
+0.5199 ± 0.0029
+𝑐𝑣Freeze MPNN – Reuse Head
+1.996 ± 0.018
+2.677 ± 0.012
+0.5655 ± 0.0037
+⟨𝑅2⟩Freeze MPNN – New Head
+139.7 ± 4.0
+194.7 ± 5.1
+0.5195 ± 0.0281
+𝑐𝑣Freeze MPNN – New Head
+1.976 ± 0.014
+2.655 ± 0.004
+0.5725 ± 0.0014
+⟨𝑅2⟩Scratch-GNN
+2.174 ± 0.586
+4.622 ± 1.280
+0.9995 ± 0.0002
+𝑐𝑣Scratch-GNN
+0.1005 ± 0.0205
+0.1410 ± 0.0270
+0.9988 ± 0.0005
+
+
+34
+Ungerboeck et al.
+Table 5. QM9 results by property and training fraction (single seed). Columns show MAE, RMSE, and 𝑅2 for each fraction.
+1%
+5%
+10%
+25%
+50%
+Prop Method
+MAE RMSE R2
+MAE RMSE
+R2
+MAE RMSE
+R2
+MAE RMSE
+R2
+MAE RMSE
+R2
+Properties 0–5: 𝜇, 𝛼, 𝜖HOMO, 𝜖LUMO, Δ𝜖, ⟨𝑅2⟩
+𝜇FT-Full
+.75
+1.06 .493
+.38
+.59
+.845
+.24
+.37
+.938
+.14
+.22
+.978
+.11
+.18
+.986
+𝜇Scratch-GNN
+.92
+1.24
+.302
+.72
+1.01
+.544
+.74
+1.06
+.494
+.24
+.38
+.934
+.22
+.32
+.953
+𝜇Freeze MPNN – Reuse Head 1.03
+1.37
+.155 1.00
+1.34
+.193
+.99
+1.33
+.203
+.97
+1.31
+.224
+.97
+1.31
+.231
+𝜇Freeze MPNN – New Head
+1.02
+1.36
+.161 1.00
+1.33
+.196
+.98
+1.33
+.207
+.97
+1.30
+.232
+.96
+1.29
+.246
+𝛼FT-Full
+1.41
+2.19 .928
+.77
+1.23
+.977
+.41
+.79
+.990
+.31
+.53
+.996
+.22
+.39
+.998
+𝛼Scratch-GNN
+1.74
+2.45
+.909 1.10
+1.76
+.953
+.67
+1.06
+.983
+.51
+.83
+.990
+.37
+.60
+.995
+𝛼Freeze MPNN – Reuse Head 4.99
+6.75
+.311 4.84
+6.58
+.345
+4.78
+6.53
+.354
+4.68
+6.41
+.378
+4.63
+6.37
+.387
+𝛼Freeze MPNN – New Head
+4.96
+6.76
+.308 4.82
+6.61
+.339
+4.73
+6.52
+.356
+4.67
+6.41
+.378
+4.63
+6.37
+.386
+𝜖HOMO FT-Full
+.020
+.035 .846 .014
+.030
+.885
+.008
+.018
+.959
+.006
+.014
+.975
+.005
+.012
+.980
+𝜖HOMO Scratch-GNN
+.024
+.039
+.805 .017
+.029
+.890
+.014
+.024
+.924
+.008
+.015
+.972
+.006
+.009
+.989
+𝜖HOMO Freeze MPNN – Reuse Head .042
+.066
+.435 .040
+.063
+.491
+.039
+.062
+.503
+.039
+.061
+.513
+.038
+.060
+.534
+𝜖HOMO Freeze MPNN – New Head
+.042
+.066
+.440 .039
+.062
+.501
+.039
+.062
+.506
+.038
+.062
+.508
+.038
+.060
+.532
+𝜖LUMO FT-Full
+.055
+.073
+.061 .0104 .01587 .956 .00825 .0125
+.972 .00456 .0074
+.9904
+.003
+.005
+.995
+𝜖LUMO Scratch-GNN
+.045
+.057 .431 .01389
+.021
+.921
+.015
+.023
+.905
+.00663 .0102
+.9816
+.004
+.007
+.992
+𝜖LUMO Freeze MPNN – Reuse Head .046
+.060
+.357 .044
+.057
+.419
+.043
+.056
+.445
+.042
+.055
+.458
+.041
+.055
+.473
+𝜖LUMO Freeze MPNN – New Head
+.046
+.060
+.366 .043
+.057
+.436
+.042
+.056
+.448
+.042
+.055
+.461
+.041
+.054
+.478
+Δ𝜖FT-Full
+.0453 .0623 .278 .0173 .0318 .808 .0138 .0283
+.847
+.009
+.0236
+.894
+.0051
+.0207
+.918
+Δ𝜖Scratch-GNN
+.039
+.055 .445 .021
+.036
+.761 .01593
+.023
+.8992
+.010
+.020
+.924
+.009857 .013858
+.964
+Δ𝜖Freeze MPNN – Reuse Head .050
+.071
+.070 .049
+.069
+.110
+.049
+.069
+.116
+.048
+.068
+.129
+.048
+.068
+.141
+Δ𝜖Freeze MPNN – New Head
+.050
+.070
+.078 .049
+.069
+.110
+.048
+.069
+.115
+.048
+.069
+.127
+.047
+.068
+.146
+⟨𝑅2⟩FT-Full
+22.9
+56.3 .960 5.93
+14.6
+.997
+3.90
+12.1
+.998
+3.23
+12.7
+.998
+1.8032 4.593 .99973
+⟨𝑅2⟩Scratch-GNN
+24.0
+40.6
+.979 8.45
+18.3
+.996
+5.91
+15.5
+.997
+3.13
+7.15
+.999
+2.79
+7.32
+.999
+⟨𝑅2⟩Freeze MPNN – Reuse Head 169
+235
+.302
+152
+211
+.434
+150
+208
+.454
+145
+201
+.488
+142
+197
+.506
+⟨𝑅2⟩Freeze MPNN – New Head
+174
+241
+.267
+150
+208
+.453
+148
+205
+.469
+143
+198
+.504
+140
+195
+.516
+Properties 6–11: ZPVE, 𝑈0, 𝑈, 𝐻, 𝐺, 𝑐𝑣
+ZPVE FT-Full
+.0010 .0015 .991 .0004 .0006 .998 .0003 .0005
+.999
+.0002 .0003
+.9996
+.0001
+.0002
+.9998
+ZPVE Scratch-GNN
+.002
+.003
+.960 .0009
+.0013
+.993
+.0008
+.0011
+.995
+.0006
+.0008
+.997
+.0003
+.0004
+.999
+ZPVE Freeze MPNN – Reuse Head .006
+.008
+.745 .005
+.007
+.781
+.005
+.007
+.790
+.005
+.007
+.803
+.005
+.007
+.817
+ZPVE Freeze MPNN – New Head
+.006
+.008
+.750 .005
+.007
+.785
+.005
+.007
+.795
+.005
+.007
+.815
+.005
+.007
+.824
+𝑈0 FT-Full
+22.9
+56.3 .960 5.93
+14.6
+.997
+3.90
+12.1
+.998
+3.23
+12.7
+.998
+1.8032 4.593 .99973
+𝑈0 Scratch-GNN
+24.0
+40.6
+.979 8.45
+18.3
+.996
+5.91
+15.5
+.997
+3.13
+7.15
+.999
+2.79
+7.32
+.999
+𝑈0 Freeze MPNN – Reuse Head 169
+235
+.302
+152
+211
+.434
+150
+208
+.454
+145
+201
+.488
+142
+197
+.506
+𝑈0 Freeze MPNN – New Head
+174
+241
+.267
+150
+208
+.453
+148
+205
+.469
+143
+198
+.504
+140
+195
+.516
+𝑈FT-Full
+7.59
+12.8 .992 1.10
+2.31 .9997
+.19
+.59
+.99998
+1.15
+3.90
+.999
+.08
+.24
+.99999
+𝑈Scratch-GNN
+19.1
+29.0
+.958 4.72
+8.66
+.996
+1.32
+2.89
+.99958
+.17
+.63
+.99998
+.56
+1.79
+.99984
+𝑈Freeze MPNN – Reuse Head 54.6
+74.5
+.725 49.7
+67.9
+.771
+48.5
+65.8
+.784
+47.6
+64.3
+.795
+46.3
+62.2
+.808
+𝑈Freeze MPNN – New Head
+53.8
+74.9
+.721 49.1
+67.1
+.777
+47.9
+65.8
+.785
+46.7
+63.6
+.799
+46.1
+63.0
+.803
+𝐻FT-Full
+7.53
+13.1 .991 1.10
+2.27 .9997
+.27
+.71
+.99998
+.82
+1.50
+.99989
+.20
+.52
+.99999
+𝐻Scratch-GNN
+17.8
+25.5
+.968 3.62
+8.02
+.997
+1.92
+5.09
+.999
+.73
+4.23
+.999
+.32
+1.47
+.99989
+𝐻Freeze MPNN – Reuse Head 54.7
+74.7
+.723 49.7
+67.9
+.771
+48.6
+66.0
+.784
+47.7
+64.5
+.793
+46.4
+62.2
+.808
+𝐻Freeze MPNN – New Head
+53.8
+74.7
+.723 49.0
+67.0
+.777
+48.0
+65.8
+.785
+46.7
+64.0
+.797
+46.2
+63.0
+.803
+𝐺FT-Full
+7.37
+13.0 .992 1.39
+3.75
+.999
+.42
+1.13 .99994
+2.95
+4.70
+.999
+.09
+.22
+.99999
+𝐺Scratch-GNN
+17.9
+26.3
+.966 4.09
+8.09
+.997
+2.36
+4.84
+.999
+.433 1.6418 .999866
+.94
+2.71
+.99964
+𝐺Freeze MPNN – Reuse Head 54.7
+74.7
+.723 49.7
+67.7
+.773
+48.5
+65.8
+.785
+47.7
+64.6
+.792
+46.5
+62.7
+.805
+𝐺Freeze MPNN – New Head
+53.3
+74.9
+.721 49.0
+67.4
+.774
+48.0
+65.9
+.784
+46.7
+63.7
+.799
+46.1
+63.0
+.803
+𝑐𝑣FT-Full
+6.75
+12.4 .992 1.39
+2.85 .9996
+.32
+.85
+.99996
+.25
+.84
+.99997
+.22
+.86
+.99996
+𝑐𝑣Scratch-GNN
+23.2
+32.3
+.948 4.09
+7.87
+.997
+1.74
+5.38
+.999
+.45
+1.92
+.99982
+.70
+2.36
+.99972
+𝑐𝑣Freeze MPNN – Reuse Head 54.6
+74.5
+.724 49.7
+67.7
+.773
+48.8
+66.0
+.783
+47.6
+64.4
+.794
+46.6
+62.8
+.804
+𝑐𝑣Freeze MPNN – New Head
+53.1
+74.5
+.724 48.8
+67.1
+.777
+48.0
+65.9
+.784
+46.7
+64.0
+.797
+45.7
+62.3
+.807
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+35
+(a) QM9 parity plots for 𝜇(top row), 𝛼(middle row), and 𝑐𝑣(bottom row) across FT-Full, Freeze MPNN – Reuse Head, Freeze MPNN –
+New Head, and Scratch-GNN (rows: properties; columns: adaptation strategies).
+(b) MD17 (Uracil, top row, energy in kcal/mol) and Transition1x (bottom row, energy in eV) scatter plots across FT-Full, Freeze MPNN
+– Reuse Head, Freeze MPNN – New Head, and Scratch-GNN.
+Fig. 14. Parity and scatter plot comparisons across adaptation strategies. (a) QM9 properties (𝜇, 𝛼, 𝑐𝑣). (b) MD17 (Uracil) and
+Transition1x.
+
+
+36
+Ungerboeck et al.
+Table 6. Seed 0 test errors across training fractions (Transition1x and MD17).
+(a) Transition1x
+Frac (%)
+Scratch-GNN
+FT-Full
+Freeze MPNN – Reuse Head Freeze MPNN – New Head
+MAE
+RMSE
+𝑅2
+MAE
+RMSE
+𝑅2
+MAE RMSE
+𝑅2
+MAE RMSE
+𝑅2
+1
+2.704
+3.472
+0.8877
+2.334
+2.987
+0.9168 3.829
+4.883
+0.7778
+4.598
+5.943
+0.6708
+5
+1.618
+2.083
+0.9596
+1.829
+2.399
+0.9464
+3.112
+4.001
+0.8508
+3.375
+4.387
+0.8206
+10
+1.528
+1.949
+0.9646
+1.297
+1.775
+0.9706 3.001
+3.851
+0.8618
+2.967
+3.846
+0.8621
+25
+0.987
+1.410
+0.9815
+0.976
+1.458
+0.9802
+2.623
+3.399
+0.8923
+2.591
+3.555
+0.8822
+50
+0.863
+1.229
+0.9859
+0.624
+0.983
+0.9910 2.454
+3.245
+0.9019
+2.172
+3.220
+0.9034
+(b) MD17
+Frac (%)
+Scratch-GNN
+FT-Full
+Freeze MPNN – Reuse Head Freeze MPNN – New Head
+MAE RMSE
+𝑅2
+MAE
+RMSE
+𝑅2
+MAE RMSE
+𝑅2
+MAE RMSE
+𝑅2
+1
+3.852
+4.920
+-0.0087 1.408
+1.838
+0.8592 2.240
+2.890
+0.6520
+2.867
+3.670
+0.4387
+5
+3.852
+4.923
+-0.0099 0.638
+0.878
+0.9679 1.868
+2.429
+0.7541
+2.813
+3.596
+0.4613
+10
+3.852
+4.928
+-0.0119 0.365
+0.505
+0.9894 1.731
+2.251
+0.7889
+2.755
+3.520
+0.4838
+25
+3.852
+4.922
+-0.0093 0.168
+0.241
+0.9976 1.569
+2.049
+0.8250
+2.734
+3.493
+0.4918
+50
+3.852
+4.919
+-0.0081 0.116
+0.160
+0.9989 1.490
+1.938
+0.8435
+2.715
+3.475
+0.4967
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+37
+Table 7. QM9 (props 0–11): MAE (mean ± sd).
+Property
+Frac
+FT-Full
+Scratch-GNN
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+𝜇
+1%
+0.7577±0.0165
+0.9709±0.0768
+1.0358±0.0017
+1.0209±0.0016
+𝜇
+5%
+0.4042±0.0342
+0.6978±0.0423
+1.0016±0.0003
+0.9943±0.0032
+𝜇
+10%
+0.3409±0.0717
+0.7095±0.0432
+0.9882±0.0014
+0.9800±0.0006
+𝜇
+25%
+0.1730±0.0821
+0.3232±0.1176
+0.9714±0.0013
+0.9606±0.0045
+𝜇
+50%
+0.0900±0.0284
+0.2250±0.0923
+0.9598±0.0008
+0.9475±0.0012
+𝛼
+1%
+1.4065±0.0759
+1.8692±0.1010
+5.0125±0.0036
+4.9826±0.0138
+𝛼
+5%
+0.8010±0.0838
+0.9416±0.0937
+4.8581±0.0065
+4.8210±0.0035
+𝛼
+10%
+0.4146±0.0532
+0.7051±0.0615
+4.7901±0.0104
+4.7410±0.0065
+𝛼
+25%
+0.2789±0.0257
+0.4165±0.0579
+4.6855±0.0128
+4.6583±0.0150
+𝛼
+50%
+0.1644±0.0473
+0.3068±0.0640
+4.6171±0.0081
+4.5936±0.0272
+𝜖HOMO
+1%
+0.0194±0.0007
+0.0232±0.0006
+0.0430±0.0001
+0.0425±0.0003
+𝜖HOMO
+5%
+0.0117±0.0014
+0.0156±0.0013
+0.0407±0.0001
+0.0398±0.0005
+𝜖HOMO
+10%
+0.0075±0.0004
+0.0138±0.0010
+0.0400±0.0001
+0.0394±0.0003
+𝜖HOMO
+25%
+0.0075±0.0045
+0.00814±0.00080
+0.0391±0.0001
+0.0384±0.0003
+𝜖HOMO
+50%
+0.0036±0.0010
+0.0047±0.0008
+0.0384±0.0001
+0.0376±0.0003
+𝜖LUMO
+1%
+0.0362±0.0043
+0.0420±0.0044
+0.0468±0.0000
+0.0463±0.0002
+𝜖LUMO
+5%
+0.0083±0.0008
+0.0148±0.0015
+0.0445±0.0001
+0.0436±0.0001
+𝜖LUMO
+10%
+0.0077±0.0014
+0.0096±0.0013
+0.0432±0.0001
+0.0427±0.0004
+𝜖LUMO
+25%
+0.0038±0.0010
+0.0060±0.0008
+0.0426±0.0001
+0.0420±0.0000
+𝜖LUMO
+50%
+0.0022±0.0005
+0.0037±0.0005
+0.0417±0.0001
+0.0411±0.0000
+Δ𝜖
+1%
+0.0356±0.0096
+0.0421±0.0036
+0.0504±0.0006
+0.0506±0.0003
+Δ𝜖
+5%
+0.0172±0.0006
+0.0198±0.0009
+0.0493±0.0001
+0.0490±0.0001
+Δ𝜖
+10%
+0.0137±0.0003
+0.0158±0.0008
+0.0489±0.0001
+0.0485±0.0003
+Δ𝜖
+25%
+0.0085±0.0003
+0.0101±0.0006
+0.0482±0.0001
+0.0480±0.0001
+Δ𝜖
+50%
+0.0049±0.0002
+0.0066±0.0004
+0.0477±0.0002
+0.0474±0.0002
+⟨𝑅2⟩
+1%
+23.2168±0.9881
+23.2620±5.1081
+166.5560±0.2536
+168.1886±4.1979
+⟨𝑅2⟩
+5%
+6.6308±0.5000
+8.0239±0.6830
+150.6659±0.5741
+147.7025±1.3143
+⟨𝑅2⟩
+10%
+4.0833±0.1075
+6.3721±0.7614
+146.9561±0.6701
+145.3964±1.4968
+⟨𝑅2⟩
+25%
+2.5925±0.3689
+3.9823±0.8943
+142.1898±0.5972
+140.5308±1.4015
+⟨𝑅2⟩
+50%
+1.4706±0.2911
+2.7494±0.7245
+139.2548±0.4842
+—
+ZPVE
+1%
+0.0010±0.0001
+0.00224±0.00018
+0.0058±0.0001
+0.0058±0.0001
+ZPVE
+5%
+0.0005±0.0001
+0.00084±0.00017
+0.0054±0.0001
+0.0052±0.0001
+ZPVE
+10%
+0.0003±0.0000
+0.00068±0.00008
+0.0053±0.0001
+0.0051±0.0001
+ZPVE
+25%
+0.00016±0.00005
+0.00044±0.00009
+0.0051±0.0001
+0.0049±0.0001
+ZPVE
+50%
+0.00010±0.00000
+0.00023±0.00005
+0.0049±0.0000
+0.0048±0.0001
+𝑈0
+1%
+6.8059±0.7549
+20.34±4.02
+55.1488±0.1482
+—
+𝑈0
+5%
+1.2198±0.1314
+3.7268±1.4069
+50.0781±0.2172
+49.1247±0.0684
+𝑈0
+10%
+0.2278±0.0415
+2.0008±0.5626
+48.8050±0.2263
+48.1325±0.1493
+𝑈0
+25%
+0.661±0.629
+0.6943±0.4716
+47.6216±0.0937
+46.5978±0.1019
+𝑈0
+50%
+0.7479±1.3234
+0.4015±0.1349
+46.3496±0.0957
+45.7383±0.2316
+𝑈
+1%
+8.1865±1.7256
+21.4002±4.8043
+55.0049±0.2389
+54.0091±0.3962
+𝑈
+5%
+1.3264±0.1660
+3.7971±0.4636
+50.0862±0.2231
+49.1533±0.1417
+𝑈
+10%
+0.2558±0.0323
+2.0150±0.2719
+48.7583±0.1435
+48.0121±0.0622
+𝑈
+25%
+0.1575±0.0168
+1.2988±0.2987
+47.5961±0.1014
+46.5852±0.0877
+𝑈
+50%
+0.1297±0.0610
+0.3721±0.1819
+46.3819±0.1636
+45.7615±0.2716
+𝐻
+1%
+8.3220±1.1318
+22.8861±5.4500
+54.7327±0.6307
+53.7960±0.7556
+𝐻
+5%
+1.2112±0.3207
+4.2645±0.7229
+49.9731±0.2110
+49.1671±0.1090
+𝐻
+10%
+1.0197±1.3388
+2.2663±0.3569
+48.7792±0.1985
+48.0704±0.0690
+𝐻
+25%
+2.1081±1.0954
+0.6889±0.2584
+47.5994±0.1364
+46.6205±0.1105
+𝐻
+50%
+0.1272±0.0296
+0.4319±0.0355
+46.3839±0.1553
+45.6545±0.3422
+𝐺
+1%
+6.4345±0.8082
+24.1209±3.5678
+54.8076±0.2832
+53.6652±0.4290
+𝐺
+5%
+1.3465±0.2090
+3.6769±1.4491
+50.0792±0.2375
+49.0682±0.1579
+𝐺
+10%
+0.5478±0.6099
+2.1879±0.4418
+49.0170±0.2175
+48.0606±0.0685
+𝐺
+25%
+0.3151±0.2209
+0.8576±0.1648
+47.6430±0.1432
+46.5855±0.0968
+𝐺
+50%
+0.1480±0.0623
+0.3745±0.1275
+46.4602±0.1084
+45.7993±0.1058
+𝑐𝑣
+1%
+0.4767±0.0815
+0.6879±0.1588
+2.3254±0.0088
+2.3208±0.0213
+𝑐𝑣
+5%
+0.2937±0.0262
+0.3414±0.0361
+2.1419±0.0113
+2.0734±0.0099
+𝑐𝑣
+10%
+0.1328±0.0102
+0.2473±0.0270
+2.0922±0.0117
+2.0468±0.0133
+𝑐𝑣
+25%
+0.1112±0.0403
+0.1387±0.0102
+2.0278±0.0100
+2.0092±0.0104
+𝑐𝑣
+50%
+0.0683±0.0186
+0.0925±0.0030
+2.0014±0.0096
+1.9843±0.0144
+
+
+38
+Ungerboeck et al.
+Table 8. QM9 (props 0–11): RMSE (mean ± sd).
+Property
+Frac
+FT-Full
+Scratch-GNN
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+𝜇
+1%
+1.0992±0.0311
+1.3128±0.0862
+1.3944±0.0036
+1.3827±0.0031
+𝜇
+5%
+0.6340±0.0622
+1.0122±0.0392
+1.3560±0.0004
+1.3464±0.0092
+𝜇
+10%
+0.5532±0.1297
+1.0289±0.0441
+1.3447±0.0017
+1.3369±0.0039
+𝜇
+25%
+0.2965±0.1498
+0.5224±0.2013
+1.3270±0.0010
+1.3183±0.0047
+𝜇
+50%
+0.1557±0.0344
+0.3410±0.1353
+1.3155±0.0022
+1.3044±0.0017
+𝛼
+1%
+2.2217±0.0922
+2.6751±0.1500
+6.8264±0.0097
+6.8148±0.0319
+𝛼
+5%
+1.3491±0.1416
+1.5159±0.1436
+6.6674±0.0064
+6.6534±0.0246
+𝛼
+10%
+0.8603±0.0794
+1.1895±0.1108
+6.6002±0.0110
+6.5634±0.0243
+𝛼
+25%
+0.5912±0.0421
+0.7953±0.0484
+6.4758±0.0117
+6.4540±0.0168
+𝛼
+50%
+0.4540±0.0546
+0.6076±0.0724
+6.4010±0.0066
+6.3655±0.0244
+𝜖HOMO
+1%
+0.0314±0.0023
+0.0353±0.0022
+0.0650±0.0003
+0.0645±0.0009
+𝜖HOMO
+5%
+0.0225±0.0042
+0.0238±0.0016
+0.0612±0.0002
+0.0606±0.0008
+𝜖HOMO
+10%
+0.0141±0.0023
+0.0213±0.0020
+0.0601±0.0001
+0.0601±0.0011
+𝜖HOMO
+25%
+0.0131±0.0054
+0.01310±0.00143
+0.0587±0.0001
+0.0588±0.0018
+𝜖HOMO
+50%
+0.0073±0.0032
+0.0074±0.0010
+0.0577±0.0003
+0.0573±0.0015
+𝜖LUMO
+1%
+0.0481±0.0048
+0.0542±0.0045
+0.0609±0.0001
+0.0603±0.0002
+𝜖LUMO
+5%
+0.0135±0.0012
+0.0226±0.0021
+0.0580±0.0001
+0.0574±0.0001
+𝜖LUMO
+10%
+0.0123±0.0015
+0.0150±0.0022
+0.0568±0.0002
+0.0565±0.0003
+𝜖LUMO
+25%
+0.0070±0.0006
+0.0095±0.0010
+0.0561±0.0001
+0.0556±0.0003
+𝜖LUMO
+50%
+0.0049±0.0003
+0.0065±0.0008
+0.0552±0.0001
+0.0546±0.0003
+Δ𝜖
+1%
+0.0515±0.0111
+0.0573±0.0035
+0.0706±0.0006
+0.0699±0.0002
+Δ𝜖
+5%
+0.0316±0.0007
+0.0328±0.0022
+0.0686±0.0001
+0.0684±0.0004
+Δ𝜖
+10%
+0.0280±0.0002
+0.0245±0.0008
+0.0681±0.0001
+0.0681±0.0005
+Δ𝜖
+25%
+0.0235±0.0002
+0.0178±0.0016
+0.0672±0.0001
+0.0675±0.0009
+Δ𝜖
+50%
+0.0207±0.0001
+0.0116±0.0011
+0.0668±0.0001
+0.0668±0.0006
+⟨𝑅2⟩
+1%
+53.3307±3.0195
+40.5592±4.8106
+234.4117±0.5865
+238.2671±2.7102
+⟨𝑅2⟩
+5%
+21.9086±4.3777
+18.1305±1.4486
+211.5598±0.6974
+207.1786±0.7734
+⟨𝑅2⟩
+10%
+15.8307±5.1456
+14.7323±1.9581
+206.0278±0.9465
+203.5778±0.9030
+⟨𝑅2⟩
+25%
+9.8263±1.9435
+9.5217±2.2620
+199.7364±0.8563
+197.3767±0.5750
+⟨𝑅2⟩
+50%
+3.1432±1.2702
+6.2765±2.2011
+196.1412±0.6511
+—
+ZPVE
+1%
+0.0015±0.0002
+0.00312±0.00016
+0.0079±0.0001
+0.0079±0.0001
+ZPVE
+5%
+0.0007±0.0001
+0.00122±0.00019
+0.0073±0.0001
+0.0072±0.0001
+ZPVE
+10%
+0.0005±0.0000
+0.0010±0.0001
+0.0071±0.0000
+0.0070±0.0000
+ZPVE
+25%
+0.00028±0.00004
+0.00062±0.00011
+0.0068±0.0001
+0.0067±0.0002
+ZPVE
+50%
+0.00020±0.00000
+0.00033±0.00010
+0.0066±0.0001
+0.0065±0.0003
+𝑈0
+1%
+12.4224±0.5643
+30.52±4.81
+75.1424±0.2326
+—
+𝑈0
+5%
+3.6411±1.2723
+7.9565±2.7541
+68.2204±0.1942
+66.9494±0.1672
+𝑈0
+10%
+0.8269±0.1438
+5.0344±0.7367
+65.9464±0.1846
+65.4106±0.2578
+𝑈0
+25%
+2.345±1.900
+2.0024±1.0222
+63.7465±0.3282
+62.8722±0.4157
+𝑈0
+50%
+1.4182±1.7119
+2.2912±0.6134
+61.8331±0.2224
+61.7864±0.7091
+𝑈
+1%
+14.3750±2.4058
+30.8397±6.3372
+74.9396±0.3829
+75.3829±0.6211
+𝑈
+5%
+3.6353±0.7986
+7.9399±0.9619
+68.1858±0.2560
+66.9354±0.0577
+𝑈
+10%
+0.8459±0.1153
+5.1327±0.6310
+65.9359±0.1059
+65.2291±0.3336
+𝑈
+25%
+0.7297±0.0594
+3.2095±0.6603
+63.7476±0.4400
+62.9208±0.6109
+𝑈
+50%
+0.4196±0.1694
+2.1307±1.3483
+61.8695±0.3004
+61.7847±0.7101
+𝐻
+1%
+14.9561±2.2223
+33.1715±6.1513
+74.4733±1.0421
+75.3221±0.7833
+𝐻
+5%
+3.6540±0.7941
+9.0532±1.5772
+67.9623±0.3059
+67.1212±0.1870
+𝐻
+10%
+2.2634±1.9150
+5.2958±0.5094
+65.8999±0.1755
+65.3445±0.3194
+𝐻
+25%
+4.1636±1.7231
+2.2006±0.4154
+63.7764±0.4765
+62.8851±0.4608
+𝐻
+50%
+0.5788±0.2786
+1.7848±0.4448
+61.9653±0.5602
+61.6874±0.8141
+𝐺
+1%
+12.0347±1.0884
+34.6739±3.5364
+74.6174±0.4509
+75.1795±0.4777
+𝐺
+5%
+3.8139±0.6396
+7.8531±2.8004
+68.1259±0.3587
+66.9176±0.1089
+𝐺
+10%
+1.1244±0.7131
+5.0506±0.9337
+66.1711±0.1795
+65.3407±0.3569
+𝐺
+25%
+1.0722±0.7492
+2.1913±0.4460
+63.8013±0.3822
+62.9467±0.6000
+𝐺
+50%
+0.5986±0.2376
+1.5450±0.3266
+62.0011±0.4610
+61.8870±0.2618
+𝑐𝑣
+1%
+0.6930±0.0914
+0.9104±0.1951
+3.0341±0.0051
+3.0421±0.0136
+𝑐𝑣
+5%
+0.4353±0.0366
+0.4728±0.0423
+2.8346±0.0057
+2.7706±0.0066
+𝑐𝑣
+10%
+0.2449±0.0339
+0.3477±0.0377
+2.7872±0.0140
+2.7444±0.0050
+𝑐𝑣
+25%
+0.1961±0.0384
+0.2028±0.0126
+2.7275±0.0119
+2.7110±0.0016
+𝑐𝑣
+50%
+0.1020±0.0205
+0.1337±0.0041
+2.6984±0.0025
+2.6827±0.0043
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+39
+Table 9. QM9 (props 0–11): 𝑅2 (mean ± sd).
+Property
+Frac
+FT-Full
+Scratch-GNN
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+𝜇
+1%
+0.4637±0.0257
+0.2329±0.0961
+0.1418±0.0045
+0.1561±0.0039
+𝜇
+5%
+0.8211±0.0339
+0.5461±0.0353
+0.1884±0.0004
+0.1952±0.0006
+𝜇
+10%
+0.8570±0.0574
+0.5273±0.0471
+0.2020±0.0020
+0.2087±0.0011
+𝜇
+25%
+0.9544±0.0447
+0.8695±0.0912
+0.2228±0.0012
+0.2329±0.0055
+𝜇
+50%
+0.9892±0.0045
+0.9419±0.0489
+0.2362±0.0025
+0.2491±0.0019
+𝛼
+1%
+0.9260±0.0063
+0.8925±0.0114
+0.3030±0.0020
+0.3036±0.0030
+𝛼
+5%
+0.9725±0.0057
+0.9653±0.0071
+0.3351±0.0013
+0.3364±0.0017
+𝛼
+10%
+0.9887±0.0020
+0.9787±0.0038
+0.3484±0.0022
+0.3540±0.0011
+𝛼
+25%
+0.9948±0.0008
+0.9906±0.0011
+0.3728±0.0023
+0.3770±0.0032
+𝛼
+50%
+0.9970±0.0009
+0.9945±0.0014
+0.3871±0.0013
+0.3925±0.0059
+𝜖HOMO
+1%
+0.8707±0.0163
+0.8357±0.0185
+0.4423±0.0049
+0.4539±0.0078
+𝜖HOMO
+5%
+0.9318±0.0264
+0.9252±0.0104
+0.5061±0.0040
+0.5176±0.0094
+𝜖HOMO
+10%
+0.9737±0.0084
+0.9398±0.0111
+0.5233±0.0022
+0.5260±0.0113
+𝜖HOMO
+25%
+0.9747±0.0210
+0.9775±0.0045
+0.5449±0.0010
+0.5467±0.0220
+𝜖HOMO
+50%
+0.9918±0.0079
+0.9925±0.0022
+0.5609±0.0040
+0.5684±0.0205
+𝜖LUMO
+1%
+0.5961±0.0794
+0.4881±0.0836
+0.3571±0.0009
+0.3670±0.0013
+𝜖LUMO
+5%
+0.9683±0.0058
+0.9104±0.0160
+0.4181±0.0015
+0.4291±0.0013
+𝜖LUMO
+10%
+0.9733±0.0064
+0.9607±0.0122
+0.4416±0.0024
+0.4454±0.0016
+𝜖LUMO
+25%
+0.9916±0.0016
+0.9843±0.0032
+0.4553±0.0013
+0.4621±0.0015
+𝜖LUMO
+50%
+0.9957±0.0006
+0.9926±0.0019
+0.4720±0.0012
+0.4803±0.0013
+Δ𝜖
+1%
+0.4726±0.2293
+0.3787±0.0805
+0.0688±0.0017
+0.0745±0.0038
+Δ𝜖
+5%
+0.8101±0.0089
+0.7964±0.0259
+0.1088±0.0015
+0.1156±0.0037
+Δ𝜖
+10%
+0.8508±0.0024
+0.8863±0.0070
+0.1204±0.0015
+0.1250±0.0057
+Δ𝜖
+25%
+0.8948±0.0017
+0.9396±0.0111
+0.1429±0.0012
+0.1415±0.0083
+Δ𝜖
+50%
+0.9187±0.0011
+0.9743±0.0051
+0.1534±0.0031
+0.1569±0.0056
+⟨𝑅2⟩
+1%
+0.9637±0.0039
+0.9788±0.0053
+0.2989±0.0035
+0.2772±0.0152
+⟨𝑅2⟩
+5%
+0.9936±0.0021
+0.9958±0.0007
+0.4289±0.0038
+0.4533±0.0033
+⟨𝑅2⟩
+10%
+0.9965±0.0022
+0.9972±0.0007
+0.4584±0.0050
+0.4722±0.0029
+⟨𝑅2⟩
+25%
+0.9987±0.0005
+0.9989±0.0004
+0.4910±0.0044
+0.5038±0.0023
+⟨𝑅2⟩
+50%
+0.99986±0.00011
+0.99938±0.00044
+0.5091±0.0033
+—
+ZPVE
+1%
+0.9905±0.0020
+0.9592±0.0041
+0.7453±0.0043
+0.7480±0.0068
+ZPVE
+5%
+0.9982±0.0005
+0.9936±0.0021
+0.7833±0.0018
+0.7870±0.0024
+ZPVE
+10%
+0.9991±0.0001
+0.9958±0.0006
+0.7924±0.0014
+0.7996±0.0027
+ZPVE
+25%
+0.99969±0.00007
+0.99819±0.00069
+0.8092±0.0027
+0.8185±0.0031
+ZPVE
+50%
+0.99986±0.00003
+0.99953±0.00020
+0.8229±0.0012
+0.8317±0.0044
+𝑈0
+1%
+0.9925±0.0007
+0.9535±0.0145
+0.7249±0.0017
+—
+𝑈0
+5%
+0.99929±0.00042
+0.9966±0.0019
+0.7724±0.0009
+0.7809±0.0024
+𝑈0
+10%
+0.999965±0.000010
+0.9987±0.0004
+0.7872±0.0021
+0.7907±0.0033
+𝑈0
+25%
+0.99954±0.00051
+0.9998±0.0002
+0.8013±0.0036
+0.8066±0.0043
+𝑈0
+50%
+0.99979±0.00036
+0.9997±0.0002
+0.8130±0.0028
+0.8132±0.0059
+𝑈
+1%
+0.98958±0.00316
+0.9522±0.0186
+0.7253±0.0029
+0.7231±0.0046
+𝑈
+5%
+0.99932±0.00023
+0.9969±0.0007
+0.7726±0.0016
+0.7808±0.0022
+𝑈
+10%
+0.99997±0.00001
+0.9987±0.0003
+0.7874±0.0020
+0.7919±0.0039
+𝑈
+25%
+0.999974±0.000004
+0.9995±0.0002
+0.8011±0.0046
+0.8064±0.0053
+𝑈
+50%
+0.99999±0.00001
+0.9997±0.0003
+0.8128±0.0030
+0.8133±0.0059
+𝐻
+1%
+0.9890±0.0035
+0.9450±0.0199
+0.7287±0.0081
+0.7224±0.0055
+𝐻
+5%
+0.99926±0.00032
+0.9959±0.0014
+0.7742±0.0019
+0.7795±0.0032
+𝐻
+10%
+0.99961±0.00052
+0.9986±0.0003
+0.7876±0.0017
+0.7911±0.0040
+𝐻
+25%
+0.99905±0.00056
+0.9998±0.0001
+0.8009±0.0050
+0.8066±0.0043
+𝐻
+50%
+0.99998±0.00001
+0.9998±0.0001
+0.8120±0.0050
+0.8138±0.0064
+𝐺
+1%
+0.9928±0.0014
+0.9410±0.0117
+0.7276±0.0037
+0.7235±0.0021
+𝐺
+5%
+0.99927±0.00023
+0.9967±0.0023
+0.7731±0.0018
+0.7811±0.0023
+𝐺
+10%
+0.99991±0.00011
+0.9987±0.0005
+0.7867±0.0012
+0.7911±0.0041
+𝐺
+25%
+0.99993±0.00009
+0.9998±0.0001
+0.8009±0.0040
+0.8063±0.0052
+𝐺
+50%
+0.99998±0.00002
+0.9999±0.0001
+0.8119±0.0045
+0.8126±0.0030
+𝑐𝑣
+1%
+0.9704±0.0080
+0.9473±0.0239
+0.4409±0.0015
+0.4383±0.0048
+𝑐𝑣
+5%
+0.9884±0.0019
+0.9863±0.0025
+0.5117±0.0019
+0.5337±0.0026
+𝑐𝑣
+10%
+0.9964±0.0009
+0.9926±0.0016
+0.5282±0.0052
+0.5424±0.0015
+𝑐𝑣
+25%
+0.99760±0.00095
+0.9975±0.0003
+0.5482±0.0044
+0.5534±0.0006
+𝑐𝑣
+50%
+0.99935±0.00025
+0.9989±0.0001
+0.5579±0.0009
+0.5632±0.0005
+
+
+40
+Ungerboeck et al.
+Table 10. Transition1x test set — mean ± std across seeds (0–4). Lower is better for MAE/RMSE; higher is better for 𝑅2.
+(a) MAE ↓
+Fraction (%)
+FT-Full
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+Scratch-GNN
+1
+2.360±0.087
+3.824±0.007
+4.603±0.026
+2.707±0.036
+5
+1.737±0.093
+3.151±0.022
+3.297±0.043
+1.638±0.044
+10
+1.313±0.102
+2.990±0.011
+3.016±0.056
+1.505±0.032
+25
+0.913±0.041
+2.620±0.024
+2.523±0.039
+0.918±0.088
+50
+0.634±0.023
+2.449±0.013
+2.187±0.009
+0.699±0.105
+(b) RMSE ↓
+Fraction (%)
+FT-Full
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+Scratch-GNN
+1
+3.021±0.113
+4.882±0.003
+5.929±0.034
+3.477±0.051
+5
+2.290±0.110
+4.050±0.028
+4.293±0.053
+2.079±0.055
+10
+1.798±0.130
+3.849±0.012
+3.919±0.074
+1.930±0.029
+25
+1.355±0.064
+3.401±0.023
+3.538±0.015
+1.307±0.120
+50
+1.000±0.029
+3.229±0.016
+3.243±0.014
+1.020±0.130
+(c) 𝑅2 ↑
+Fraction (%)
+FT-Full
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+Scratch-GNN
+1
+0.9148±0.0064
+0.7779±0.0003
+0.6724±0.0038
+0.8873±0.0033
+5
+0.9510±0.0046
+0.8471±0.0021
+0.8282±0.0042
+0.9597±0.0022
+10
+0.9697±0.0042
+0.8620±0.0009
+0.8568±0.0054
+0.9653±0.0010
+25
+0.9828±0.0016
+0.8922±0.0015
+0.8834±0.0010
+0.9839±0.0028
+50
+0.9907±0.0006
+0.9028±0.0010
+0.9020±0.0008
+0.9902±0.0025
+Table 11. MD17 test set — mean ± std across seeds. Lower is better for MAE/RMSE; higher is better for 𝑅2. Note: FT-Full at 10%
+excludes corrupted seed4; 5% uses seeds {0,1,2,4}.
+(a) MAE ↓
+Fraction (%)
+FT-Full
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+Scratch-GNN
+1
+1.394±0.055
+2.246±0.037
+2.867±0.002
+3.852±0.000
+5
+0.837±0.324
+1.865±0.014
+2.811±0.004
+3.852±0.001
+10
+0.394±0.027
+1.743±0.010
+2.760±0.004
+3.852±0.001
+25
+0.179±0.012
+1.586±0.019
+2.738±0.004
+3.852±0.000
+50
+0.113±0.006
+1.490±0.006
+2.713±0.004
+3.852±0.000
+100
+0.079±0.017
+1.447±0.015∗
+2.698±0.003
+3.852±0.000
+(b) RMSE ↓
+Fraction (%)
+FT-Full
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+Scratch-GNN
+1
+1.819±0.072
+2.904±0.041
+3.670±0.004
+4.923±0.004
+5
+1.138±0.425
+2.417±0.026
+3.594±0.005
+4.922±0.001
+10
+0.547±0.040
+2.271±0.014
+3.526±0.006
+4.928±0.001
+25
+0.256±0.016
+2.055±0.025
+3.498±0.005
+4.919±0.002
+50
+0.157±0.008
+1.941±0.006
+3.473±0.005
+4.919±0.000
+100
+0.109±0.025
+1.848±0.040∗
+3.448±0.004
+4.920±0.001
+(c) 𝑅2 ↑
+Fraction (%)
+FT-Full
+Freeze MPNN – Reuse Head
+Freeze MPNN – New Head
+Scratch-GNN
+1
+0.8620±0.0110
+0.6487±0.0103
+0.4387±0.0013
+-0.0091±0.0016
+5
+0.9404±0.0475
+0.7547±0.0054
+0.4617±0.0014
+-0.0094±0.0005
+10
+0.9875±0.0018
+0.7852±0.0025
+0.4819±0.0018
+-0.0116±0.0004
+25
+0.9973±0.0003
+0.8241±0.0054
+0.4900±0.0014
+-0.0086±0.0010
+50
+0.9990±0.0001
+0.8432±0.0010
+0.4976±0.0015
+-0.0081±0.0000
+100
+0.9995±0.0002
+0.8576±0.0063∗
+0.5047±0.0012
+-0.0088±0.0003
+
+
+A Systematic Evaluation of Fine-Tuning Strategies for Selected Graph Foundation Models in Molecular Property
+Prediction
+41
+Table 12. Epochs to reach within 2% of best validation MAE (mean±std; lower is better).
+(a) MD17 (Uracil) — epochs to reach within 2% of best val MAE (mean±std over 5 seeds).
+Fraction (%) FT-Full Freeze MPNN – Reuse Head Freeze MPNN – New Head Scratch-GNN
+1
+76.8±3.3
+50.8±5.7
+19.8±2.9
+–
+5
+89.4±4.0
+66.4±6.3
+17.4±3.9
+–
+10
+70.0±35.3
+61.0±6.6
+29.0±0.0
+–
+25
+92.6±3.8
+80.0±7.1
+22.2±3.1
+–
+50
+91.0±2.8
+74.6±3.9
+20.4±2.7
+–
+100
+88.8±8.2
+67.0±7.0
+18.8±0.4
+–
+(b) Transition1x — epochs to reach within 2% of best val MAE (mean±std over 5 seeds).
+Fraction (%) FT-Full Freeze MPNN – Reuse Head Freeze MPNN – New Head Scratch-GNN
+1
+47.0±6.8
+59.2±4.9
+18.2±1.1
+42.6±11.5
+5
+55.2±16.4
+45.6±9.4
+45.6±4.7
+84.6±5.6
+10
+72.8±6.3
+50.4±3.2
+47.6±4.7
+90.8±4.2
+25
+79.4±6.7
+54.6±11.2
+69.6±7.2
+89.6±2.6
+50
+77.6±6.8
+58.8±7.8
+77.0±2.9
+92.8±3.3
+100
+87.0±5.2
+77.6±4.4
+77.0±6.9
+84.6±9.8
+(c) QM9 — epochs to reach within 2% of best val MAE. Each cell is mean±std across properties (per-property values already averaged
+across seeds).
+Fraction (%) FT-Full Freeze MPNN – Reuse Head Freeze MPNN – New Head Scratch-GNN
+1
+53.2±22.3
+28.4±13.2
+25.8±11.7
+83.7±17.9
+5
+60.2±25.8
+28.9±14.4
+31.3±15.5
+84.6±11.1
+10
+61.0±27.1
+30.4±10.9
+30.2±10.7
+82.8±18.4
+25
+52.6±24.5
+33.0±8.7
+33.8±13.1
+83.7±16.1
+50
+65.2±25.9
+39.2±12.0
+36.6±11.2
+91.1±7.1
+100
+79.8±21.8
+38.0±10.5
+44.2±13.3
+88.3±8.9

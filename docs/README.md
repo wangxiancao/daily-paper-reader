@@ -4,6 +4,13 @@
     <a class="dpr-home-notice-tutorial" href="#/tutorial/README">使用教程 <span aria-hidden="true">›</span></a>
   </div>
   <div class="dpr-home-notice-entry">
+    <time class="dpr-home-notice-date" datetime="2026-12-15">12.15</time>
+    <div>
+      <strong class="dpr-home-notice-entry-title">ChemRxiv 预印本源接入 Crossref 实时更新与个人 Supabase 配置向导</strong>
+      <span class="dpr-home-notice-entry-summary">修复原 ChemRxiv 第三方镜像停更导致无新论文的问题：现改为通过 Crossref 官方注册数据实时抓取最新预印本（含摘要、版本号与 PDF 链接），并新增 scripts/setup_chemrxiv_supabase.sh 交互式配置向导，可在你的个人 Supabase 中一键建立独立 chemrxiv_papers 表（默认复用 OpenAlex 个人库，保留 365 天）。</span>
+    </div>
+  </div>
+  <div class="dpr-home-notice-entry">
     <time class="dpr-home-notice-date" datetime="2026-12-14">12.14</time>
     <div>
       <strong class="dpr-home-notice-entry-title">论文源新增 ChemRxiv 与 OpenAlex 期刊追踪（默认 11 本化学/综合期刊）</strong>
@@ -15,13 +22,6 @@
     <div>
       <strong class="dpr-home-notice-entry-title">精读生成容错升级，拦截「假绿」空壳发布</strong>
       <span class="dpr-home-notice-entry-summary">修复 Summary 模型配置异常导致任务报绿但精读全文 0 篇生成的故障：新增向 Step 4 可用密钥/模型的自动回退，未产出精读正文的论文将真实降级至速读区，并在全批精读生成失败时报错拦截，不再静默发布空壳精读。</span>
-    </div>
-  </div>
-  <div class="dpr-home-notice-entry">
-    <time class="dpr-home-notice-date" datetime="2026-11-30">11.30</time>
-    <div>
-      <strong class="dpr-home-notice-entry-title">论文页 AI 对话优化：思考过程可折叠、回复不再被遮挡</strong>
-      <span class="dpr-home-notice-entry-summary">修复思考过程无法折叠的问题，点击按钮或标题栏即可展开/收起，正文开始输出时自动折叠思考块；动态适配底部输入框高度并修复自动跟随滚动，流式回答不再被底部对话框挡住。</span>
     </div>
   </div>
   <div class="dpr-home-site-stats" data-dpr-site-stats hidden aria-live="polite">
@@ -51,14 +51,14 @@
       <span class="dpr-home-dashboard-kicker">2026-11-16 ~ 2026-12-15</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 26 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 32 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>26</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>32</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 08:48:23 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 09:55:31 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本期共速读26篇论文（精读0篇），主题集中在机器学习原子间势与等变神经网络方向。最值得关注的是两篇满分10分的工作，分别从力场对齐的等变路径复形网络、距离依赖的角分辨率两方面改进等变势函数精度，另有一篇9分的《Efficient Machine Learning Interatomic Potentials》可作效率视角补充。普通读者建议先读这两篇满分论文，把握等变势函数建模思路，再按需挑选精读。</p>
+<p>本期共速读 32 篇论文，主题集中在机器学习原子间势与等变神经网络方向。最值得关注的是满分 10.0 的《Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials》和《Distance-Dependent Angular Resolution for Equivariant Interatomic Potentials》，二者都指向用更贴合物理约束的等变结构提升原子势建模精度。普通读者可先读这两篇的摘要，理解“等变 + 物理先验”这一主线，再按需补看 9.0 分的《Efficient Machine Learning Interatomic Potentials》，了解效率路线。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">26 篇</strong>
+    <strong class="dpr-home-dashboard-count">32 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
 <ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials">Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Distance-Dependent Angular Resolution for Equivariant Interatomic Potentials">Distance-Dependent Angular Resolution for Equivariant Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Efficient Machine Learning Interatomic Potentials">Efficient Machine Learning Interatomic Potentials</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-building <strong>23</strong></span><span class="dpr-home-dashboard-tag">ml-excited <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-building <strong>29</strong></span><span class="dpr-home-dashboard-tag">ml-excited <strong>3</strong></span></div>
 </section>
 </div>
 

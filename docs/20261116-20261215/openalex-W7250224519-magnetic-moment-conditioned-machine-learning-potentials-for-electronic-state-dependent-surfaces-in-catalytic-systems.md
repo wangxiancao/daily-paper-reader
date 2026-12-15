@@ -15,6 +15,8 @@ motivation: 仅依赖几何的机器学习势无法区分同一结构对应的�
 method: 提出MagPES-MACE等变原子间势，将原子磁初始化作连续条件变量并通过特征级线性调制注入模型，联合预测能量、力与局域磁矩。
 result: 该模型可在相同或相近原子结构下区分不同电子态对应的能量、力与收敛磁矩，实现对电子态依赖势能面的描述。
 conclusion: 为磁性催化体系提供了可区分电子态的等变机器学习势新架构。
+paper_media_checked: true
+reading_section: quick
 ---
 
 ## 摘要

@@ -15,6 +15,8 @@ motivation: CCSD(T)级势能面计算昂贵，难以支撑水团簇等体系的�
 method: 构建分子轨道机器学习与GPU加速等变图神经网络两级模型，并用扩散蒙特卡洛配合最远点采样生成训练集。
 result: 在OH-(H2O)n（n=2–5）体系上以较低成本达到接近DLPNO-CCSD(T)/aug-cc-pVTZ的精度。
 conclusion: 该端到端工作流为高精度势能面的自动构建与加速评估提供了可复用的机器学习势方案。
+paper_media_checked: true
+reading_section: quick
 ---
 
 ## 摘要

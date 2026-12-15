@@ -15,6 +15,8 @@ motivation: 机器学习力场普遍缺失长程静电作用，易与实验产�
 method: 在FFLUX机器学习力场中显式并行实现八极与十六极矩相互作用，并接入柔性光滑粒子网格Ewald长程静电方案。
 result: 实现了分子动力学中高阶多极矩的在线预测与并行求和，补齐了MLFF缺失的长程静电项。
 conclusion: 为包含长程静电的机器学习力场框架提供了具体可用的算法实现路径。
+paper_media_checked: true
+reading_section: quick
 ---
 
 ## 摘要

@@ -1,0 +1,3965 @@
+Chemical Substructure Representations for
+Hierarchical Learning in Metal-Organic
+Frameworks
+Micha l Sanocki1,2 and Julija Zavadlav1,2*
+1Multiscale Modeling of Fluid Materials, Department of Engineering
+Physics and Computation, TUM School of Engineering and Design,
+Technical University of Munich, Germany.
+2Atomistic Modeling Center, Munich Data Science Institute, Technical
+University of Munich, Germany.
+*Corresponding author(s). E-mail(s): julija.zavadlav@tum.de;
+1 Abstract
+Machine-learning models for metal-organic frameworks operate primarily at the
+atomic level, often overlooking their layered chemical and structural organization,
+spanning atoms and functional groups, organic linkers, inorganic nodes, and the
+three-dimensional porous framework. Here, we introduce hierMOF, a framework
+that captures this hierarchy by decomposing MOFs into their constituent build-
+ing blocks and learning transferable representations at each structural level. These
+pretrained representations are integrated with atomic information through message
+passing and cross-level information exchange to predict MOF properties. Across band-
+gap, gas adsorption, and water stability, hierMOF achieves state-of-the-art predictive
+performance, consistently outperforming the corresponding atom-only baselines and
+reducing prediction errors by up to 55%. Furthermore, our explainable AI approach
+attributes model predictions to individual chemical building blocks, providing insights
+into their contributions to MOF properties. Our results establish chemically informed
+hierarchical learning as a promising approach for accurate, data-efficient, and inter-
+pretable property prediction for the design of porous materials and computational
+materials discovery.
+1
+arXiv:2611.38905v2  [cs.AI]  1 Dec 2026
+
+
+2 Introduction
+Metal-organic frameworks (MOFs) are porous, crystalline materials composed of nodes
+connected by organic linkers [1, 2]. Their modular structure enables broad control over
+pore geometry, topology, and chemical functionality, making them promising materials
+for gas separation, gas storage, catalysis, and many other applications [1–5]. At the
+same time, this tunability creates a vast design space through the many possible
+combinations of metal nodes, organic linkers, topologies, and functional groups [6].
+Since this space cannot be explored through empirical methods alone [7–9], efficient
+property-prediction methods are needed to guide MOF design.
+Recently, machine learning has become an increasingly important tool for MOF
+property prediction [8, 10–21], as it allows for screening of large MOF databases
+at low computational cost. Early approaches relied on models based on predefined
+descriptors [22, 23]. However, such representations may not fully capture spatial
+configurations and interatomic interactions [24]. Thus, graph neural networks were
+subsequently adopted as they can learn structural representations directly from atomic
+connectivity and local chemical environments [24, 25]. More recently, large language
+model-based approaches [11, 21, 26] and dedicated transformer architectures, includ-
+ing MOFormer [10] and MOFTransformer [27], have been introduced. However, these
+high-capacity models often require large pretraining datasets to achieve accurate pre-
+dictions [10, 16], and often perform worse than much simpler graph-based models
+[10].
+Several MOF-specific datasets have supported data-driven modeling, including
+QMOF, hMOF, CoRE MOF, MOSAEC-DB, MOFX-DB, WS24, and the CSD MOF
+subset [6, 28–33]. Despite the availability of more than 100,000 reported MOF struc-
+tures [32], only a fraction are associated with consistent property labels. The three
+datasets considered in this work illustrate how the availability of labeled MOF data
+varies across target properties: WS24 [33] contains approximately 1,000 MOFs with
+experimentally derived water-stability labels, QMOF [28] provides DFT-calculated
+band gaps for approximately 20,000 structures, and hMOF [29] includes approximately
+138,000 hypothetical frameworks with simulated gas-adsorption properties. In addi-
+tion to covering different properties and dataset sizes, QMOF and hMOF have been
+used in previous machine-learning studies [27, 34, 35], enabling direct comparisons
+with established architectures. The uneven availability of labeled data also motivates
+the development of data-efficient models that can exploit different datasets. One way
+to achieve this is to leverage larger organic molecular datasets, such as QM9 and
+ZINC [36–38], to learn transferable chemical representations. Since MOF linkers share
+chemical substructures with organic molecules, these datasets can be used to pretrain
+transferable representations of recurring chemical components. This could reduce the
+need for downstream models to learn chemical features directly from limited MOF-
+labeled data, allowing them to focus on how nodes, linkers, and motifs are organized
+within the framework and relate to the target property. However, such approaches are
+still underexplored.
+Hierarchical graph neural networks are ideally suited to exploit such knowledge
+transfer by representing structures at multiple resolutions. Rather than operating only
+on atoms, they group lower-level features into larger chemical or structural units and
+2
+
+
+exchange information within and across these levels [39, 40]. This could allow models to
+combine local chemical environments with higher-level structural organization, extend
+their receptive field, and shorten message-passing paths between distant regions [41].
+Although this coarse-graining removes some explicit atomistic detail, learned latent
+representations can retain chemical and structural information from the underlying
+atomic environments [42], while improving data efficiency by encoding recurring chem-
+ical units
+[43, 44]. Thus, this approach is particularly suitable for MOFs because:
+1) their structures are inherently hierarchical [45], 2) they often contain recurring
+chemical motifs [30], and 3) explicit representation of different levels may help the
+model learn both local and global structural features. Multiscale representations have
+shown promise for MOF modeling by capturing interactions across different spatial
+scales [24, 46]. However, previous efforts used fixed distance thresholds rather than
+chemically defined substructures for scale separation, and did not leverage pretrained
+structural representations.
+Here, we introduce hierMOF, a unified framework for hierarchical MOF repre-
+sentation, property prediction, and interpretation, consisting of four components:
+structural segmentation, representation learning, property prediction, and hierarchi-
+cal attribution (Fig. 1). First, we decompose MOF structures into nodes and organic
+linkers (hierMOF-seg), with linker atoms further assigned to chemical motifs. Unlike
+existing string-based MOF representations, we construct a non-overlapping segmenta-
+tion into chemically defined substructures with explicit atom-level correspondence to
+the original MOF. Next, hierMOF-enc maps linkers and chemical motifs into latent
+spaces using a hierarchical attention-based graph autoencoder and a separate graph
+autoencoder for nodes. We then combine the segmented structure with pretrained
+representations to predict MOF properties using a geometrical hierarchical graph
+neural network. Finally, hierMOF-int exploits the same chemically defined hierarchy
+to attribute model predictions directly to motif, linker, and node representations,
+enabling interpretation at the level of chemically meaningful framework components.
+The framework enables transfer of information from larger chemical spaces to MOFs,
+reducing the amount of labeled data required for downstream tasks while retaining a
+direct connection between learned representations and the underlying chemical struc-
+ture. We evaluate the framework on band-gap, gas-adsorption, and water-stability
+prediction, achieving state-of-the-art performance on all three tasks.
+3 Results
+The hierMOF workflow (Fig. 1) combines chemically defined MOF segmentation, pre-
+training of substructure representations, and hierarchical graph neural networks for
+property prediction. We examine these components in turn, followed by an evaluation
+of predictive performance and an analysis of learned structure-property relationships
+through substructure-level attribution.
+hierMOF-seg: Segmentation of MOFs
+Although existing approaches, such as MOFid [47] and MOFSynth [48], can identify
+molecular components within MOFs, they do not establish atom-level correspondence
+3
+
+
+Fig. 1: hierMOF workflow. a hierMOF-seg constructs a periodic atomistic graph,
+partitions the structure into inorganic nodes and organic linkers, refines the assign-
+ments, and further decomposes linkers into chemically defined motifs. b hierMOF-enc
+learns pretrained representations using a separate node autoencoder and a hierarchical
+linker autoencoder that produces both linker- and motif-level latent representations.
+c hierMOF combines atomic features with pretrained substructure representations
+through hierarchical message passing across atomistic, motif-node, and linker-node
+resolutions for downstream prediction of band gaps, gas adsorption, and water stabil-
+ity.
+between these components and the original structure. Such correspondence is essential
+for integrating chemical substructure representations with atomic-level information,
+developing hierarchical architectures, and attributing model predictions to specific
+structural components. To address this limitation, we introduce hierMOF-seg, which
+explicitly maps identified linkers, nodes, and motifs to their constituent atoms in the
+input MOF. We represent each MOF as a periodic atomistic graph and partition it into
+node fragments and organic linker fragments using chemical priors and local connectiv-
+ity (Fig. 1a and Supplementary Information Fig. S1). Metal atoms and their directly
+connected neighbors are first assigned to nodes. Connected components in the remain-
+ing subgraph are then labeled as organic linkers, while isolated atoms and water- or
+hydroxide-like fragments are reassigned to the nearest node using distance-based rules.
+Following spatial merging of node candidates, disconnected groups are split into con-
+nected node fragments. Because bond orders in coordination environments are often
+ambiguous, we represent nodes using connectivity alone, while inferring bond orders
+for the organic linker fragments. Finally, each motif, linker, and node is assigned a cen-
+ter of mass for future neighbor list construction. Detailed bonding criteria, fragment
+reassignment rules, and atom mapping are provided in the Supplementary Information.
+Each linker is first unwrapped across the periodic boundary and then reconstructed
+as an RDKit molecular graph [49]. Bond orders and formal charges are inferred from
+the three-dimensional geometry, using an approach developed by Kim and Kim [50]
+4
+
+
+implemented in RDKit [49]. Linkers whose reconstructed graphs pass valence, sani-
+tization, and connectivity checks are then partitioned into motifs, which we define as
+small, recurring molecular graph substructures that do not necessarily correspond to
+complete functional groups. To retain finer structural detail, multi-ring systems are
+divided into ring-derived segments and shared junctions rather than treated as a sin-
+gle larger motif, thereby simplifying neighborhood construction (see Supplementary
+Information Fig. S2). We assign motifs based on local bonding environments, while
+remaining atoms receive alkyl- or element-based labels. We use hydrogen atoms during
+molecular reconstruction but exclude them from the final motif assignments. It is worth
+highlighting that other motif-based architectures differ in how they define motifs. For
+example, MotiL [51] allows overlapping motifs, while HierVAE [52] uses a frequency-
+dependent motif vocabulary. In contrast, hierMOF-seg defines motifs independently
+of their frequency of occurrence, enabling consistent segmentation and straightfor-
+ward combination of different datasets. Its non-overlapping partition also simplifies
+the hierarchical architecture by assigning each atom to a single motif representation,
+avoiding multiple memberships during information aggregation. Examples of linker
+motif assignments and their chemical ambiguities are discussed in Supplementary
+Information Fig. S8.
+Across MOF datasets (WS24, hMOF, and QMOF [28, 29, 33]), hierMOF-seg
+achieved an overall segmentation success rate of 93.4%. Successful segmentation
+required identifying nodes and linkers and reconstructing chemically valid linker molec-
+ular graphs for subsequent motif assignment. Failures primarily arose from missing
+or ambiguous bonds and problematic input geometries (Supplementary Information
+Table S4). In contrast, a 100% success rate was achieved on the ZINC250k dataset
+because its molecules have predefined bond connectivity, eliminating the need for
+geometry-based molecular reconstruction. On QMOF, hierMOF-seg improved the
+reported processing success rate by 8.0 percentage points compared with MOFSynth
+(from 87.9% to 95.9%) [48]. This difference may reflect MOFSynth’s reliance on MOFid
+for linker fragmentation and subsequent SMILES identification, both of which are
+reported sources of failure, whereas hierMOF-seg uses its own periodic, graph-based
+segmentation and linker-reconstruction procedure. The identified linker and motif dis-
+tributions (Fig. 2b,c and Supplementary Information Figs. S6 and S7) are broadly
+consistent with previous analyses of common MOF building blocks [47]. The lower
+success rate for WS24 may reflect its diverse set of structures or issues with structure
+preprocessing, whereas the high QMOF success rate reflects the structural filter-
+ing applied during its construction. The small number of node records obtained for
+hMOF [29] is expected from its generation using a restricted building-block library,
+while the broader chemistry of QMOF produced substantially greater node diversity.
+hierMOF-enc: Encoding of MOF substructures
+In the second stage, we develop hierMOF-enc, comprising a property-regularized hier-
+archical autoencoder for organic linkers and a separate graph autoencoder for nodes
+(Fig. 1b). The models do not share parameters, latent spaces, decoders, or recon-
+struction objectives because they encode distinct chemical domains, enabling us to
+exploit diverse datasets. Although encoder-derived embeddings have been used for
+5
+
+
+Fig. 2: hierMOF-seg decomposition and dataset statistics. a Representative
+MOF structure illustrating its decomposition into inorganic nodes and organic linkers,
+followed by segmentation of the linkers into chemically defined motifs. b Distribution
+of the ten most frequent motif types (top) and metal elements (bottom) identified
+across the processed MOF datasets. c Dataset statistics for WS24, hMOF, QMOF, and
+ZINC250k, including dataset size, segmentation success rate, and numbers of unique
+linkers or molecules, nodes, and motifs. The final rows summarize the combined MOF
+datasets and their union with ZINC250k. Dataset size and success rate are omitted for
+this union because it combines MOF structures and individual molecules. ZINC250k
+contains molecules with predefined bond connectivity and therefore does not require
+geometry-based molecular reconstruction.
+molecular property prediction [39, 43, 53], our approach pretrains representations on
+separate organic-linker and node chemical spaces and transfers them to MOF prop-
+erty prediction. The hierarchical linker autoencoder further provides both linker- and
+motif-level representations, mitigating the loss of local chemical information during
+coarse-graining for larger linkers such as those in Supplementary Information Figs. S2
+and S8. We show this is relevant for several properties, such as gas adsorption, which
+depends on framework-scale properties like pore geometry and accessible volume, as
+well as local binding interactions involving linker motifs and metal sites [46, 54].
+During pretraining, the linker and node decoders reconstruct motif identities and
+attachment relationships, and elemental composition and connectivity, respectively.
+The linker representations are additionally regularized through property-prediction
+and contrastive objectives. Further architectural details and training objectives are
+provided in Methods Section 5.1.
+We trained the node encoder on unique nodes identified by hierMOF-seg in the
+combined QMOF, WS24, and hMOF datasets. To investigate the effect of linker-
+training composition, we trained three linker encoders with the same architecture
+on progressively broader chemical spaces: 1) QMOF alone, 2) QMOF, WS24, and
+hMOF, and 3) these three datasets augmented with ZINC250k [38, 55]. We examined
+6
+
+
+the resulting representations using Uniform Manifold Approximation and Projection
+(UMAP) [56], followed by HDBSCAN density-based clustering, which identifies groups
+of similar embeddings and classifies unassigned points as noise [57]. Clustering quality
+was assessed using the noise fraction, silhouette score, and density-based clustering
+validation (DBCV), which measures cluster quality based on density separation (for
+details, see Supplementary Information Table S7). Comparing the same QMOF linkers
+across the three encoders reveals a decreasing fraction of clustering noise with broader
+pretraining, with the ZINC-inclusive encoder achieving the highest silhouette and
+DBCV scores (Fig. 3a). These results show that extending pretraining to more diverse
+chemical spaces improves the organization of the learned representations.
+Fig. 3: hierMOF-enc latent representation visualization and analysis. a Clus-
+tering quality of QMOF linker representations obtained using three encoder training
+datasets: QMOF, QMOF combined with WS24 and hMOF, and the combined dataset
+augmented with ZINC250k. Metrics include the fraction of points classified as noise,
+silhouette score, and density-based clustering validation (DBCV) score. b UMAP visu-
+alization of node latents, highlighting Cu-containing nodes, Zn-containing nodes, and
+nodes with coordination number four (CN 4). Remaining node embeddings are shown
+in grey. c UMAP visualization of linker latents obtained using the ZINC-inclusive
+encoder. Colors highlight linkers containing five representative hierMOF-seg motifs,
+while the remaining linker embeddings are shown in grey.
+Cu- and Zn-containing nodes occupy partly distinct regions of the latent space,
+while nodes with coordination number four overlap with both populations (Fig. 3b).
+This overlap is consistent with the occurrence of four-coordinate environments in
+both metals, whereas differences in elemental composition, connectivity, and other
+coordination environments explain their incomplete overlap. These patterns suggest
+that the learned representations capture both elemental identity and coordination
+topology. Likewise, linkers containing the highlighted hierMOF-seg motifs show char-
+acteristic distributions (Fig. 3c). Imine- and nitro-containing linkers occupy partly
+7
+
+
+overlapping but distinct regions, whereas aromatic-segment and fused-junction motifs
+associated with multi-ring systems (see Supplementary Information Fig. S2b) overlap
+more extensively. This overlap is consistent with their occurrence in related linkers
+and, frequently, within the same molecules. These trends are further supported by
+cluster-profile analyses, which associate node and linker representations with elemental
+composition and coordination numbers, and motif content, respectively (Supplemen-
+tary Information Figs. S10 and S11). Beyond capturing chemical identity, the learned
+linker space also provides insight into dataset coverage. A joint UMAP of MOF-derived
+linkers and ZINC molecules reveals regions with limited WS24 representation, poten-
+tially reflecting underexplored chemistry or constraints associated with water stability
+(Supplementary Information Fig. S12). Together, these patterns indicate that the
+global representations retain information associated with local chemical composition
+and substructure, supporting their use as chemically informed inputs for downstream
+property prediction with hierMOF.
+3.1 hierMOF: Modeling of MOFs with hierarchical
+representations
+Building on the learned MOF substructure representations, we developed hierMOF,
+a hierarchical graph neural network framework for property prediction based on
+chemically informed, multiscale MOF representations (Fig. 4a,b). While hierarchi-
+cal molecular GNNs typically combine atomic and motif representations to obtain a
+molecule-level representation [39, 52], hierMOF extends this hierarchy to four levels of
+structural organization, from atoms through motifs and complete linkers to the peri-
+odic MOF. This is achieved through three message-passing resolutions: (1) atoms, (2)
+motifs and nodes, and (3) linkers and nodes, followed by crystal-level readout. The
+hierarchy follows two coupled pathways: one progressively combines atoms into motifs
+and linkers, while the other maps atoms directly to node representations that par-
+ticipate at both higher resolutions. At the atomic level, vertices retain their original
+coordinates, while motif, linker, and node tokens are positioned at their centers of mass
+as determined by hierMOF-seg. Distance cutoffs then define spatial neighborhoods at
+each resolution, allowing interactions both within and between component classes.
+To incorporate the chemical information learned by hierMOF-enc, pretrained
+motif-, linker-, and node-level representations are projected into a shared hidden
+space and combined with learned class embeddings through gated fusion, while atomic
+states are initialized from element embeddings. The resulting representations are
+refined through hierarchical message passing, which integrates information both within
+and across structural resolutions. Importantly, this framework is independent of the
+underlying message-passing operator, allowing us to evaluate two variants: hierMOF-
+CGCNN, based on the Crystal Graph Convolutional Neural Network (CGCNN)
+with directed updates incorporating additional radial and three-body angular infor-
+mation [25], and hierMOF-ALIGNN, based on the Atomistic Line Graph Neural
+Network (ALIGNN), which employs alternating edge-gated graph and bond-angle
+line-graph convolutions [34, 59]. Both variants share the same hierarchical tokeniza-
+tion, cross-level information exchange, and crystal-level readout, enabling us to assess
+8
+
+
+Fig. 4: hierMOF architecture and benchmarks. a hierMOF information
+propagation through atomistic, motif-node, and linker-node message-passing layers,
+connected by cross-level blocks. b Cross-level blocks with attention-based aggrega-
+tion of child representations followed by gated residual updates of parent and child
+features. c Test mean absolute error (MAE) for CO2 adsorption prediction at differ-
+ent pressures at 298 K for hierMOF-CGCNN and the CGCNN model reported by
+Teng et al.[58]. d Water-stability classification accuracy on the WS24 benchmark. e
+QMOF band-gap test MAE vs. training-set size for CGCNN, hierMOF-CGCNN, and
+hierMOF-ALIGNN. Error bars indicate standard deviation across three training runs.
+the transferability of the hierarchical approach across different graph neural network
+architectures.
+Information is exchanged bidirectionally between structural resolutions through
+attention-based aggregation and gated updates following the hierarchy defined by
+hierMOF-seg. Upward information transfer provides coarse representations with local
+chemical context, whereas downward transfer allows atom- and motif-level states to
+become conditioned on their larger linker or node environment. Propagation through
+9
+
+
+higher-level representations also increases the effective receptive field of the model and
+enables information exchange between spatially separated regions without requiring
+larger cutoffs. Finally, motif, linker, and node representations are pooled separately
+and combined with a lattice descriptor derived from the volume-normalized Gram
+matrix of the unit-cell vectors, which encodes cell shape and relative dimensions, to
+predict crystal properties. The detailed architecture, information exchange operations,
+and readout are described in Methods Section 5.2. Unlike previous multiscale MOF
+models that primarily rely on distance-based structural resolutions [24, 46], hierMOF
+combines chemically defined hierarchies, pretrained substructure representations, and
+bidirectional information exchange across periodic structural scales, enabling the
+model to capture both local chemical environments and their organization within the
+larger framework.
+We evaluate hierMOF across three distinct property-prediction tasks, spanning
+different dataset sizes and chemical properties, to assess the benefits of hierarchical
+representations. We begin with gas-adsorption prediction using hMOF, the largest
+dataset considered in this work. Separate models were trained for individual adsorption
+targets spanning multiple gases, pressures, and temperatures. Across these conditions,
+hierMOF-CGCNN reduced prediction errors by approximately 28-55% compared
+with previously reported atom-only CGCNN results [58], while hierMOF-ALIGNN
+achieved reductions of 15-23% relative to available ALIGNN baselines (Fig. 4c and
+Supplementary Information Table S12). Notably, for CO2 adsorption at 2.5 bar,
+hierMOF-CGCNN achieved a lower MAE using a subset of only 15,000 MOFs than
+the published CGCNN trained on the full hMOF dataset of approximately 138,000
+structures, with errors of 0.499 and 0.769 mol kg−1, respectively [58] (Supplementary
+Information Table S10). These substantial improvements suggest that information
+exchange between local chemical environments and larger framework components is
+beneficial even when extensive training data is available. Moreover, despite the gen-
+erally stronger performance of conventional ALIGNN over CGCNN, both hierMOF
+variants achieved similar accuracy, suggesting that the hierarchical representations can
+compensate for differences in the underlying message-passing architectures.
+Next, we test hierMOF on the WS24 dataset, which includes classification of MOFs
+into four classes: unstable, low kinetic stability, high kinetic stability, or thermody-
+namic stability. We adapt hierMOF for classification by replacing the scalar prediction
+output with a four-class head (for details, see Supplementary Information Table S13).
+Both hierMOF variants improve classification accuracy over their atom-only base-
+lines, with gains of approximately 10 and 8 percentage points for hierMOF-CGCNN
+and hierMOF-ALIGNN, respectively (Fig. 4d). These results demonstrate the benefits
+of hierarchical representations even in data-limited settings, with hierMOF-ALIGNN
+achieving the highest overall accuracy.
+Lastly, we evaluate hierMOF on predicting PBE band gaps for QMOF. On the full
+available training set, hierMOF-CGCNN achieves a test MAE of 0.224 ± 0.004 eV,
+a 31% reduction compared with atom-only CGCNN (0.325 eV), while hierMOF-
+ALIGNN further reduces the MAE to 0.214 ± 0.003 eV (Supplementary Information
+Table S11). The latter also outperforms previously reported ALIGNN and pretrained
+MOFTransformer results, both achieving an MAE of 0.224 eV. Both hierMOF variants
+10
+
+
+thus achieve state-of-the-art performance among the compared architectures, despite
+requiring substantially less extensive pretraining than models such as MOFTrans-
+former [10, 27], which was pretrained on approximately one million porous-material
+structures. In contrast, hierMOF obtains high performance by transferring chemically
+relevant information at the level of nodes, motifs, and linkers. As hierMOF requires
+successful hierMOF-seg decomposition, the available dataset sizes are slightly reduced.
+Comparisons with published models are therefore approximate due to potential dif-
+ferences in dataset composition, except for CGCNN, for which we used our own
+implementation.
+To further investigate data efficiency, we evaluate hierMOF across different QMOF
+training-set sizes. The scaling analysis in Fig. 4e shows that hierarchical representa-
+tions consistently improve prediction accuracy, with particularly pronounced gains in
+the low-data regime, consistent with our findings on WS24. This suggests that the
+chemically defined hierarchy provides a useful inductive bias, allowing the model to
+learn relevant structure-property relationships from fewer labeled MOFs than con-
+ventional atom-level message passing. Nevertheless, the improvements on the full
+dataset are smaller than those observed for gas adsorption, likely reflecting the
+greater importance of pore geometry and framework-scale organization for adsorption,
+whereas electronic properties depend more strongly on local atomic and coordination
+environments. These findings suggest that hierarchical representations are particu-
+larly beneficial for properties sensitive to the spatial organization and interactions of
+framework substructures.
+To assess whether the observed improvements on the three datasets arise from the
+hierarchical representation rather than solely from pretrained features or the underly-
+ing message-passing backbone, we conducted a systematic ablation study on the full
+QMOF dataset and hMOF subset (see Supplementary Information Tables S9 and S10).
+For hMOF, hierMOF-CGCNN reduced the MAE by 55% relative to the parameter-
+matched CGCNN, indicating that the improvement cannot be explained by model
+size alone. Notably, the QMOF ablations show that relying solely on pretrained node,
+motif, and linker representations, even without explicit atomic inputs or hierarchical
+information exchange, yielded better performance than atom-only CGCNN. Replacing
+pretrained hierMOF-enc representations with trainable embeddings led to the largest
+performance degradation among the ablations, although the hierarchical model still
+outperformed the atom-only CGCNN. The ablation results also show that removing
+the lattice descriptor or angular interactions further reduces accuracy, although their
+contributions are smaller than those of the hierarchical representation or pretrained
+features.
+Interestingly, the pretraining ablations show that expanding hierMOF-enc train-
+ing from QMOF linkers to those from all three MOF datasets (QMOF, WS24, and
+hMOF) did not improve performance, whereas incorporating ZINC molecules yielded
+the best results. This suggests that expanding the encoder training space beyond
+MOF linkers to a broader range of organic molecules can improve linker represen-
+tations, highlighting the importance of chemical diversity for learning useful latent
+representations. Additionally, further ablations show that both motif- and linker-
+level representations contribute useful information. Together with the improvements
+11
+
+
+obtained using both CGCNN- and ALIGNN-based variants, these results highlight the
+importance of hierarchical representations, complemented by chemical pretraining, in
+achieving state-of-the-art performance for MOF property prediction.
+3.2 hierMOF-int: Interpretable hierarchical substructure
+attribution
+An additional advantage of the hierMOF hierarchy is that its representations corre-
+spond directly to chemically identifiable MOF substructures. This enables attribution
+at the level of linkers, motifs, and nodes, rather than through global descriptors, spa-
+tial attention, or pore-level decompositions [24, 60]. Existing MOF interpretability
+methods based on these representations can provide useful structural insights but
+do not explicitly assign attribution scores to individual chemical building blocks. In
+particular, attention scores, which are often used for model interpretation, do not
+directly quantify a component’s contribution to a prediction. Fragment-level attribu-
+tion instead connects model predictions to chemically defined substructures and has
+been utilized to analyze structure-property relationships, diagnose model behavior
+under sparse or biased training data, and prioritize structural modifications in organic
+molecules [61–63]. hierMOF-int extends this interpretability approach to MOFs by
+exploiting the hierMOF hierarchy to attribute predictions to identifiable framework
+components.
+To quantify the contributions of individual MOF substructures, hierMOF-int
+applies conditional Integrated Gradients (IG) [64] to the pretrained hierMOF-enc rep-
+resentations entering hierMOF. For each linker, motif, or node, its representation
+is varied between the observed value and the corresponding hierarchy-level training
+mean, while all other model inputs remain fixed. Positive and negative attribution
+scores indicate whether the observed representation increases or decreases the pre-
+dicted property relative to this reference. Because each substructure is evaluated
+conditionally within the original framework, the scores are not additive across sub-
+structures or hierarchy levels and reflect learned associations rather than causal effects.
+Linker interventions retain the original motif inputs, while motif interventions retain
+the original parent-linker input. The mathematical formulation is provided in Methods
+Section 5.3. To assess whether conditional IG provides a reliable description of model
+dependence, we validated its performance using several previously established criteria,
+including reproducibility across repeated runs, sensitivity to parameter randomiza-
+tion [65], and numerical completeness [64] (details in Supplementary Information
+Tables S14 and S15). We subsequently apply conditional IG to the hierMOF-ALIGNN
+models trained on the QMOF and hMOF datasets, allowing their predictions to be
+examined directly in terms of linker, motif, and node contributions.
+The examples in Fig. 5a,b illustrate how linker, motif, and node representations
+contribute differently to predicted MOF properties. In the Cu-containing framework
+in Fig. 5a, the nodes have negative attributions of approximately −0.07 eV, indicating
+that they lower the predicted band gap relative to the corresponding training-mean
+reference. In contrast, motifs M3 and M5 have strong but positive contributions.
+Therefore, replacing Cu-node representations with their reference would increase the
+predicted band gap, whereas replacing motifs M3 or M5 would decrease it. A different
+12
+
+
+Fig. 5: Interpretation of hierMOF predictions using hierMOF-int. a,b) Rep-
+resentative Cu-containing framework from QMOF (a) and Zn-containing framework
+from hMOF (b), with conditional IG attributions for nodes, linkers, and motifs in
+band-gap and gas adsorption prediction, respectively. Scores are expressed in the units
+of the predicted property, with red and blue indicating positive and negative con-
+ditional contributions relative to the reference representations. c,d) Distributions of
+linker-level conditional IG scores for selected linker types across QMOF band-gap pre-
+dictions (c) and hMOF gas adsorption predictions (d). Boxes indicate the 25th–75th
+percentiles, central lines mark the median, and whiskers extend to the 10th–90th per-
+centiles.
+pattern emerges for the Zn-containing framework in Fig. 5b, where linker and motif
+representations predominantly contribute negatively to the predicted gas adsorption,
+while the Zn-node contribution is positive. These examples illustrate that hierMOF-
+int distinguishes the contributions of different structural components to the predicted
+properties (for additional analysis and hierMOF-CGCNN scores, see Supplementary
+Information Figs. S14 and S15).
+Across the test set, the attribution distributions reveal recurring associations for
+particular linker, motif, and node types. For QMOF, we find that linker representations
+show clear dataset-level trends, with 4,4’-bipyridine exhibiting predominantly negative
+conditional scores. This is consistent with electronic-structure studies showing that
+4,4’-bipyridine can contribute directly to low-lying frontier states in semiconducting
+MOFs and, more generally, that linker chemistry can strongly influence MOF band
+gaps [66, 67]. Complementary investigation of node and motif contributions on QMOF
+13
+
+
+(Supplementary Information Fig. S13) shows that node attributions vary widely across
+metal-containing groups, consistent with studies showing that changes in metal-node
+composition can modify MOF band gaps through changes in metal-dependent elec-
+tronic states near the band edges, with the magnitude and direction of these effects
+depending on the surrounding framework [68, 69]. Motif contributions are generally
+smaller and more broadly distributed around zero.
+Among the three most prevalent hMOF linkers, hexatriyne dicarboxylate exhibited
+the most negative median attribution for CO2 uptake (Fig. 5d). Frameworks contain-
+ing this linker also had the largest median pore-limiting diameter (5.25 ˚A), potentially
+indicating weaker confinement and reduced overlap of adsorption potentials from
+opposing pore walls, which can lower CO2 binding affinity. However, pore dimensions
+do not depend solely on linker length. Despite its longer backbone, butadiyne dicar-
+boxylate occurred in frameworks with smaller median pore-limiting diameters than
+acetylenedicarboxylate (3.75 vs. 4.75 ˚A), illustrating how framework topology and
+linker arrangement can influence pore accessibility and CO2 adsorption. Local confine-
+ment may also explain why alkyl motifs showed higher attribution scores than alkyne
+motifs within the same linkers (Supplementary Information Fig. S16 and Table S16).
+Pore-facing alkyl groups may create tighter adsorption environments, increasing CO2
+interactions with the framework. Together, these findings highlight the interplay
+between linker chemistry and pore geometry and demonstrate how hierMOF-int can
+inform further investigation of structure-property relationships.
+4 Discussion
+Our results establish chemically defined hierarchical representations as a power-
+ful inductive bias for MOF property prediction. Across three distinct benchmarks,
+hierMOF consistently outperforms conventional baseline models, achieving state-of-
+the-art predictive accuracy while demonstrating substantial improvements in data
+efficiency across different GNN architectures. By preserving the organization of atoms
+into motifs, linkers, and nodes, hierMOF enables information exchange across struc-
+tural scales while incorporating chemical knowledge learned independently of the
+target properties. This approach can be viewed as a form of transfer learning, where
+pretrained substructure representations are transferred as features to downstream
+property-prediction models rather than transferring an entire pretrained model. Such
+representations can be reused across different frameworks and prediction tasks, reduc-
+ing the dependence on task-specific labeled data. Importantly, the ablation results
+indicate that simply increasing the parameter count of atom-only architectures cannot
+reproduce the improvements, highlighting the importance of the hierarchical induc-
+tive bias alongside pretraining. Notably, hierMOF also improves QMOF band-gap
+prediction, where local atomic and coordination environments already provide sub-
+stantial information, suggesting that framework-level organization contributes useful
+predictive information even for properties that are less influenced by the spatial
+arrangement of substructures. Beyond improving predictive accuracy, the explicit
+14
+
+
+correspondence between learned representations and chemically identifiable MOF sub-
+structures enables hierMOF-int to provide insights into learned structure-property
+relationships.
+Nevertheless, the hierMOF model could be further improved. Segmentation
+requires a discrete decomposition of the MOF, and ambiguous coordination environ-
+ments or unusual bonding can lead to segmentation failures or imperfect assignments.
+The non-overlapping motif definitions provide consistency across datasets but rep-
+resent only one possible chemical partition. Exploring more adaptive segmentation
+strategies could provide greater flexibility in defining chemically meaningful substruc-
+tures, although preserving consistent substructure assignments across datasets would
+remain necessary. Furthermore, representing motifs, linkers, and nodes at their centers
+of mass compresses the internal geometry, while implicitly treating hydrogen atoms
+may limit the description of strongly directional interactions. Possible improvements
+include orientation- and shape-aware coarse representations, more robust treatment
+of coordination chemistry, and improved handling of directional interactions. Beyond
+these refinements, extending the hierarchy to incorporate pore geometry and frame-
+work topology as an additional structural level could enable hierMOF to explicitly
+capture pore connectivity and larger-scale geometric features relevant to adsorption
+and transport. Future work should also investigate transfer from more diverse organic
+molecules and metal coordination complexes, and evaluate generalization to chemically
+and topologically distinct MOFs.
+The benefits demonstrated here suggest that hierarchical representations could
+also be applied to predicting other properties, including gas adsorption selectivity,
+molecular diffusion, and elastic moduli, which depend on the interplay between local
+interactions, pore accessibility, and framework organization [70, 71]. Another promis-
+ing direction is to extend hierMOF beyond property prediction toward the exploration
+and generation of novel MOF candidates, potentially leveraging hierMOF-int to guide
+structural modifications. Additionally, similar hierarchical organization is also present
+in covalent organic frameworks, porous organic polymers, and other materials, sug-
+gesting broader opportunities for transferable, chemically informed representation
+learning.
+5 Methods
+Duplicate molecules were merged prior to generating the combined dataset splits, and
+dataset-specific motif identifiers were remapped to a shared vocabulary based on their
+chemical labels. Further details on hierMOF-seg, including numerical bonding criteria,
+periodic unwrapping, bond-order and charge inference, motif rules, and failures, are
+provided in the Supplementary Information (Table S4 and Fig. S1). We performed all
+experiments using the deep learning framework JAX [72].
+5.1 hierMOF-enc
+A linker L is initially represented as an atomic graph Ga
+L = (Va
+L, Ea
+L), whose ver-
+tices (Va
+L) contain atomic numbers, hydrogen counts, and RDKit-derived descriptors
+(formal charge, valence, aromaticity, and ring membership), while edges (Ea
+L) encode
+15
+
+
+bond descriptors [49]. First, atom and bond features are embedded into latent rep-
+resentations, denoted by ha
+i and hb
+ij, respectively, with the atomic representations
+subsequently refined through a message-passing network (MPN).
+Each motif u comprises a set of atoms Au ⊆Va
+L, whose representations are aggre-
+gated through learned attention pooling, a weighted average with feature-dependent
+weights determined by a learnable scoring vector w, defined as:
+ehm
+u = AttnPoolwa ({ha
+i }i∈Au) ,
+(1)
+AttnPoolw ({hi}i∈I) =
+X
+i∈I
+exp(wThi)
+P
+j∈I exp(wThj)hi.
+(2)
+The motifs form a linker graph Gm
+L = (Vm
+L , Em
+L ), with one vertex per motif (Vm
+L ) and
+edges connecting motifs linked by atomic bonds (Em
+L ). The pooled atom representations
+are combined with trainable motif-type embeddings and propagated over this graph,
+{zm
+u } = MPNm
+
+Gm
+L ,
+n
+Wa→mehm
+u + WtypeEm(u)
+o
+.
+(3)
+Here, Em(u) denotes the trainable embedding vector associated with the type of
+motif u, while Wa→m and Wtype are learned projection matrices. The resulting motif
+latents zm
+u serve as pretrained motif-level inputs to hierMOF for downstream property
+prediction.
+The linker representation combines an attention-weighted motif summary with
+mean-pooled atom, motif, and bond states, where the latter are obtained from an
+auxiliary atom-bond message-passing branch. The resulting features are concatenated,
+normalized through layer normalization (LN), and projected into the linker latent
+using a multilayer perceptron (MLP):
+hL = AttnPoolwm
+ {zm
+u }u∈Vm
+L
+
+,
+zL = MLPL
+
+LN
+
+[hL, h
+a
+L, h
+m
+L , h
+b
+L]
+
+,
+(4)
+where the overbars denote mean pooling over the corresponding atom (h
+a
+L), motif
+(h
+m
+L ), and bond (h
+b
+L) states.
+The decoder predicts motif identities and attachment relationships along a breadth-
+first traversal rooted at the largest motif. The root motif is predicted from the linker
+representation, while subsequent motif types are predicted using the current motif
+state and an attention-pooled summary of previously encountered motifs. Training
+uses teacher forcing, with predictions evaluated along the ground-truth traversal,
+allowing each prediction to be learned without propagating errors from earlier decod-
+ing steps [73]. Atom and motif states are computed from the complete input linker,
+while traversal masks select the states included in the partial-context summary and
+the eligible attachment candidates. Since incoming motifs are encoded separately for
+attachment prediction, reconstruction uses both the global linker representation zL
+and local encoder states, with the total linker charge supplied as an additional decoder
+conditioning variable.
+16
+
+
+The attachment head scores candidate atom pairs, treating role-equivalent attach-
+ments as multiple valid targets. Two auxiliary regression heads enforce charge
+consistency and predict LogP, with the latter encouraging linker representations to
+capture physicochemical features relevant to guest-framework interactions. In each
+minibatch, linkers with similar standardized RDKit values (LogP, QED, and syn-
+thetic accessibility) [49] form positive pairs, while dissimilar linkers form negative
+pairs. The contrastive loss is applied to a projection of the charge-conditioned linker
+representation. The combined objective is
+LL = γtypeLtype + γpairLpair + γchargeLcharge
++ γpropLlogP + γconLcon.
+(5)
+The motif-type (Ltype) and attachment (Lpair) terms use categorical and multi-positive
+cross-entropy losses, respectively, while the charge-consistency (Lcharge) and LogP
+(LlogP) terms use mean-squared error. The coefficients γ determine the weights of the
+individual loss terms. Together, these objectives encourage chemically informative rep-
+resentations beyond molecular graph reconstruction, with the supervised contrastive
+objective (Lcon) shaping the latent space based on similarities in standardized RDKit
+values [38, 49, 74] to capture physicochemical properties and structural complex-
+ity [75–77]. Neither observed nor predicted RDKit values are appended to the decoder
+input.
+The inclusion of RDKit-derived chemical information, both as input features and
+through physicochemical regularization, is supported by improved density-based clus-
+tering of the learned representations (Supplementary Information Table S7). Hydrogen
+atoms are represented implicitly via hydrogen-count features rather than as explicit
+graph nodes, thereby reducing graph complexity while retaining information about
+the local chemical environment. The Supplementary Information provides detailed
+definitions of the message-passing, attention, and decoder operations, along with
+feature definitions, attachment-role criteria, property standardization, and training
+hyperparameters (Table S6).
+For nodes N, we employ a separate graph autoencoder operating on a graph GN,
+whose vertices encode element identities and whose edges are represented by an undi-
+rected binary adjacency matrix. Because nodes do not exhibit the same motif hierarchy
+as organic linkers, the node autoencoder operates at a single graph resolution. A
+dense-adjacency MPN produces environment-dependent atom states hN
+i , after which
+a learnable graph token h(0)
+token, connected bidirectionally to all valid node atoms, is
+updated and mapped to the node latent:
+zN = MLPN
+h
+MPNN
+
+GN, {hN
+i } ∪{h(0)
+token}
+i
+token
+
+.
+(6)
+The decoder reconstructs element identities, atom-slot presence, node adjacency, and
+global coordination classes from zN. The corresponding objective is
+LN = λelemLelem + λedgeLedge + λcoordLcoord + λpresLpres.
+(7)
+17
+
+
+Element identity (Lelem) is trained with masked categorical cross-entropy, adjacency
+(Ledge) with weighted binary cross-entropy over the upper triangle, and coordination
+(Lcoord) and slot presence (Lpres) with sigmoid binary cross-entropy. The coefficients λ
+determine the relative weights of the individual loss terms, with their values and other
+architectural and training hyperparameters provided in Supplementary Information
+Table S5.
+5.2 hierMOF
+Atomic representations are initialized with learnable element embeddings, while motif
+and linker representations are obtained from the pretrained hierarchical linker encoder,
+and node representations are obtained from the separate node encoder. First, the
+hierMOF-enc pretrained representations are projected into a common hidden space
+using class-specific linear projections, then combined with learned component-class
+embeddings via gated fusion.
+The resulting features are then refined through message-passing blocks operating
+at three structural resolutions: atoms, motifs and nodes, and linkers and nodes. These
+blocks employ either directed three-body CGCNN or ALIGNN convolutions, depend-
+ing on the hierMOF variant. Each message-passing block is followed by cross-level
+information exchange based on the membership relations defined by hierMOF-seg.
+At each hierarchical level, a child token c is associated with a parent token p,
+and C(p) denotes the set of children belonging to p. A learned compatibility score
+s(hc, hp), computed from the concatenated child and parent representations, defines
+an attention-weighted summary of the child states:
+αcp =
+exp s(hc, hp)
+P
+c′∈C(p) exp s(hc′, hp),
+rp =
+X
+c∈C(p)
+αcphc.
+(8)
+Upward and downward messages are generated by separate two-layer MLPs with Soft-
+plus activations and modulated by feature-wise sigmoid gates, gp and gc, computed
+from the current token states and transformed incoming messages:
+h+
+p = hp + gp ⊙MLP↑(rp),
+h+
+c = hc + gc ⊙MLP↓(h+
+p ),
+(9)
+where ⊙denotes element-wise multiplication. Atom-level convolutions are followed
+by exchange between atoms and their assigned motifs or nodes, and subsequently
+between motifs and their parent linkers. Following linker-node message passing, a final
+linker-to-motif update incorporates the refined linker context into motif states.
+Finally, linker, node, and motif states are aggregated separately using normalized
+sigmoid-gated averaging, yielding h
+l, h
+n, and h
+m, respectively. This class-specific
+pooling prevents the more numerous motif tokens from dominating the crystal rep-
+resentation. Global cell geometry is represented by the normalized lattice Gram
+18
+
+
+matrix,
+eG = AAT
+V 2/3 ,
+V = | det A|,
+(10)
+where A contains the lattice vectors as rows. Volume normalization removes abso-
+lute scale while retaining cell shape and relative lattice lengths. The six independent
+components of eG are processed using a two-layer MLP to obtain hlat. The pooled
+substructure and lattice representations are concatenated to form the crystal-level
+representation:
+hMOF = [h
+l, h
+n, h
+m, hlat],
+by = Readout(hMOF).
+(11)
+The Readout operation comprises a two-layer fusion MLP followed by the predic-
+tion head, which outputs a scalar for regression or class logits for classification. Both
+variants used two convolutional blocks at the atom, motif-node, and linker-node res-
+olutions with neighbor cutoffs of 4, 8, and 15 ˚A, respectively. Full architecture and
+optimization hyperparameters are provided in Supplementary Information Table S8.
+All models were trained using AdamW [78]. The learning rate followed a warm-up and
+cosine-decay schedule, and the checkpoint with the lowest validation loss was retained.
+In all experiments, structures that passed the segmentation checks were randomly
+divided into training, validation, and test sets in an 80:10:10 ratio.
+5.3 hierMOF-int
+The attribution is performed with respect to the hierMOF-enc representations enter-
+ing hierMOF. For T tokens, these normalized representations are collected in H =
+(h1, . . . , ht, . . . , hT ), where each ht corresponds to a motif, linker, or node before pro-
+jection and message passing. For a selected token t, the reference H0
+t is constructed
+by replacing its representation with µτ(t), the mean of the normalized training-set
+representations for its component class τ(t) (motif, linker, or node):
+H0
+t =
+ h1, . . . , ht−1, µτ(t), ht+1, . . . , hT
+
+.
+(12)
+Writing the normalized hierMOF prediction as F(H, Ω), where Ωcollects the fixed
+atomic inputs, coordinates, periodic cell, connectivity, and hierarchical assignments,
+the interpolation between the reference and observed representations is defined as
+Ht(α) = H0
+t + α
+ H −H0
+t
+
+,
+α ∈[0, 1].
+(13)
+The conditional attribution of token t is then defined in physical property units as
+At = σy
+ ht −µτ(t)
+T Z 1
+0
+∇htF (Ht(α), Ω) dα,
+(14)
+where σy is the standard deviation used to normalize the target property.
+During attribution, model parameters, atomic inputs, geometry, and hierarchical
+assignments are held fixed. Periodicity is handled through the hierMOF neighbor graph
+19
+
+
+and therefore does not introduce independent token representations. Conditional IG
+is applied to one substructure at a time using a 256-point midpoint integration and
+training-set mean representations as reference. For detailed evaluation results, see
+Supplementary Information Tables S14 and S15.
+Code Availability
+The code used to train the models is available on GitHub at https://github.com/
+msan9908/hierMOF and Zenodo https://doi.org/10.5281/zenodo.24281754.
+Author contributions
+M.S. performed the experiments, analyzed the results, and wrote the manuscript. J.Z.
+supervised the project, reviewed the manuscript, provided resources, and acquired
+funding.
+Conflicts of interest
+There are no conflicts to declare.
+Acknowledgments
+The authors acknowledge Leo Duck and Han-Gyoung You for their assistance in test-
+ing the hierMOF framework. Funded by the European Union. Views and opinions
+expressed are, however, those of the author(s) only and do not necessarily reflect those
+of the European Union or the European Research Council Executive Agency. Neither
+the European Union nor the granting authority can be held responsible for them. This
+work was funded by the ERC (StG SupraModel) - 101077842.
+20
+
+
+References
+[1] Yuan, S., Peng, J., Cai, B., Huang, Z., Garcia-Esparza, A.T., Sokaras, D., Zhang,
+Y., Giordano, L., Akkiraju, K., Zhu, Y.G., H¨ubner, R., Zou, X., Rom´an-Leshkov,
+Y., Shao-Horn, Y.: Tunable metal hydroxide–organic frameworks for catalysing
+oxygen evolution. Nature Materials 21(6), 673–680 (2022)
+[2] Burner, J., Schwiedrzik, L., Krykunov, M., Luo, J., Boyd, P.G., Woo, T.K.: High-
+Performing deep learning regression models for predicting Low-Pressure CO2
+adsorption properties of Metal–Organic frameworks. J. Phys. Chem. C 124(51),
+27996–28005 (2020)
+[3] Li, D., Yadav, A., Zhou, H., Roy, K., Thanasekaran, P., Lee, C.: Advances
+and applications of metal-organic frameworks (mofs) in emerging technologies: a
+comprehensive review. Global Challenges 8(2), 2300244 (2024)
+[4] Jia, T., Gu, Y., Li, F.: Progress and potential of metal-organic frameworks (mofs)
+for gas storage and separation: A review. Journal of Environmental Chemical
+Engineering 10(5), 108300 (2022)
+[5] Bavykina, A., Kolobov, N., Khan, I.S., Bau, J.A., Ramirez, A., Gascon, J.: Metal–
+organic frameworks in heterogeneous catalysis: recent progress, new trends, and
+future perspectives. Chemical reviews 120(16), 8468–8535 (2020)
+[6] Gibaldi, M., Kapeliukha, A., White, A., Luo, J., Mayo, R.A., Burner, J.,
+Woo, T.K.: Mosaec-db: a comprehensive database of experimental metal–organic
+frameworks with verified chemical accuracy suitable for molecular simulations.
+Chemical Science 16(9), 4085–4100 (2025)
+[7] Burner, J., Luo, J., White, A., Mirmiran, A., Kwon, O., Boyd, P.G., Maley, S.,
+Gibaldi, M., Simrod, S., Ogden, V., Woo, T.K.: Arc–mof: A diverse database of
+metal-organic frameworks with dft-derived partial atomic charges and descriptors
+for machine learning. Chemistry of Materials 35(3), 900–916 (2023) https://doi.
+org/10.1021/acs.chemmater.2c02485
+[8] Liu, S., Dupuis, R., Fan, D., Benzaria, S., Bonneau, M., Bhatt, P., Eddaoudi, M.,
+Maurin, G.: Machine learning potential for modelling h2 adsorption/diffusion in
+mofs with open metal sites. Chem. Sci. 15, 5294–5302 (2024) https://doi.org/10.
+1039/D3SC05612K
+[9] Sriram, A., Choi, S., Yu, X., Brabson, L.M., Das, A., Ulissi, Z., Uyttendaele,
+M., Medford, A.J., Sholl, D.S.: The open DAC 2023 dataset and challenges for
+sorbent discovery in direct air capture. ACS Cent. Sci. 10(5), 923–941 (2024)
+[10] Cao, Z., Magar, R., Wang, Y., Barati Farimani, A.: MOFormer: Self-Supervised
+transformer model for Metal–Organic framework property prediction. J. Am.
+Chem. Soc. 145(5), 2958–2967 (2023)
+21
+
+
+[11] Niyongabo Rubungo, A., Fajardo-Rojas, F., G´omez-Gualdr´on, D.A., Dieng, A.B.:
+Highly accurate and fast prediction of MOF free energy via machine learning. J.
+Am. Chem. Soc. 147(52), 48035–48045 (2025)
+[12] Nandy, A., Terrones, G., Arunachalam, N., Duan, C., Kastner, D.W., Kulik, H.J.:
+MOFSimplify, machine learning models with extracted stability data of three
+thousand metal–organic frameworks. Scientific Data 9(1), 74 (2022)
+[13] Zhang, Z., Pan, F., Mohamed, S.A., Ji, C., Zhang, K., Jiang, J., Jiang, Z.:
+Accelerating discovery of water stable metal-organic frameworks by machine
+learning. Small 20(42), 2405087 (2024) https://doi.org/10.1002/smll.202405087
+https://onlinelibrary.wiley.com/doi/pdf/10.1002/smll.202405087
+[14] Luo,
+Y.,
+Bag,
+S.,
+Zaremba,
+O.,
+Cierpka,
+A.,
+Andreo,
+J.,
+Wuttke,
+S.,
+Friederich, P., Tsotsalas, M.: Mof synthesis prediction enabled by auto-
+matic
+data
+mining
+and
+machine
+learning.
+Angewandte
+Chemie
+Interna-
+tional Edition 61(19), 202200242 (2022) https://doi.org/10.1002/anie.202200242
+https://onlinelibrary.wiley.com/doi/pdf/10.1002/anie.202200242
+[15] Batra, R., Chen, C., Evans, T.G., Walton, K.S., Ramprasad, R.: Prediction
+of water stability of metal–organic frameworks using machine learning. Nature
+Machine Intelligence 2(11), 704–710 (2020)
+[16] Han, S., Lee, J., Kim, J.: Multimodal Transformer for Sample-Aware Prediction of
+Metal-Organic Framework Properties (2026). https://arxiv.org/abs/2604.19383
+[17] Liu, T.-W., Nguyen, Q., Dieng, A.B., G´omez-Gualdr´on, D.A.: Diversity-driven,
+efficient exploration of a mof design space to optimize mof properties. Chem. Sci.
+15, 18903–18919 (2024) https://doi.org/10.1039/D4SC03609C
+[18] Park, H., Kang, Y., Kim, J.: Enhancing Structure–Property relationships in
+porous materials through transfer learning and Cross-Material Few-Shot learning.
+ACS Appl. Mater. Interfaces 15(48), 56375–56385 (2023)
+[19] Sezgin, P., Y¨ung¨ul, F.N., Karaca, B.N., Gulbalkan, H.C., Keskin, S.: Molecular
+Modeling-Based machine learning for accurate prediction of gas diffusivity and
+permeability in Metal–Organic frameworks. ACS Mater. Au 6(1), 140–153 (2026)
+[20] Ozcan, A., Coudert, F.-X., Rogge, S.M.J., Heydenrych, G., Fan, D., Sarikas,
+A.P., Keskin, S., Maurin, G., Froudakis, G.E., Wuttke, S., Erucar, I.: Artificial
+intelligence paradigms for Next-Generation Metal–Organic framework research.
+J. Am. Chem. Soc. 147(27), 23367–23380 (2025)
+[21] Pruyn, T.M., Aswad, A., Khan, S.T., Huang, J., Black, R., Moosavi, S.M.:
+MOF-ChemUnity: Literature-Informed large language models for Metal–Organic
+framework research. J. Am. Chem. Soc. 147(47), 43474–43486 (2025)
+22
+
+
+[22] Shi, K., Li, Z., Anstine, D.M., Tang, D., Colina, C.M., Sholl, D.S., Siepmann,
+J.I., Snurr, R.Q.: Two-Dimensional energy histograms as features for machine
+learning to predict adsorption in diverse nanoporous materials. J Chem Theory
+Comput 19(14), 4568–4583 (2023)
+[23] Li, L., Zhao, Y., Yu, H., Wang, Z., Zhao, Y., Jiang, M.: An XGBoost algorithm
+based on molecular structure and molecular specificity parameters for predicting
+gas adsorption. Langmuir 39(19), 6756–6766 (2023)
+[24] Li, L., Yu, H., Wang, Z.: Attention-Based interpretable multiscale graph neural
+network for MOFs. J. Chem. Theory Comput. 21(3), 1369–1381 (2025)
+[25] Xie, T., Grossman, J.C.: Crystal graph convolutional neural networks for an accu-
+rate and interpretable prediction of material properties. Phys. Rev. Lett. 120,
+145301 (2018) https://doi.org/10.1103/PhysRevLett.120.145301
+[26] Badrinarayanan, S., Magar, R., Antony, A., Meda, R.S., Barati Farimani, A.:
+MOFGPT: Generative design of Metal–Organic frameworks using language
+models. J. Chem. Inf. Model. 65(17), 9049–9060 (2025)
+[27] Kang, Y., Park, H., Smit, B., Kim, J.: A multi-modal pre-training transformer
+for universal transfer learning in metal–organic frameworks. Nature Machine
+Intelligence 5(3), 309–318 (2023)
+[28] Rosen, A.S., Iyer, S.M., Ray, D., Yao, Z., Aspuru-Guzik, A., Gagliardi, L.,
+Notestein, J.M., Snurr, R.Q.: Machine learning the quantum-chemical proper-
+ties of metal organic frameworks for accelerated materials discovery. Matter 4(5),
+1578–1597 (2021) https://doi.org/10.1016/j.matt.2021.02.015
+[29] Wilmer, C.E., Leaf, M., Lee, C.Y., Farha, O.K., Hauser, B.G., Hupp, J.T., Snurr,
+R.Q.: Large-scale screening of hypothetical metal–organic frameworks. Nature
+Chemistry 4(2), 83–89 (2012)
+[30] Chung, Y.G., Haldoupis, E., Bucior, B.J., Haranczyk, M., Lee, S., Zhang, H.,
+Vogiatzis, K.D., Milisavljevic, M., Ling, S., Camp, J.S., Slater, B., Siepmann, J.I.,
+Sholl, D.S., Snurr, R.Q.: Advances, updates, and analytics for the Computation-
+Ready, experimental Metal–Organic framework database: CoRE MOF 2019. J.
+Chem. Eng. Data 64(12), 5985–5998 (2019)
+[31] Bobbitt, N.S., Shi, K., Bucior, B.J., Chen, H., Tracy-Amoroso, N., Li, Z., Sun, Y.,
+Merlin, J.H., Siepmann, J.I., Siderius, D.W., Snurr, R.Q.: MOFX-DB: An online
+database of computational adsorption data for nanoporous materials. J. Chem.
+Eng. Data 68(2), 483–498 (2023)
+[32] Moghadam, P.Z., Li, A., Wiggin, S.B., Tao, A., Maloney, A.G.P., Wood, P.A.,
+Ward, S.C., Fairen-Jimenez, D.: Development of a cambridge structural database
+subset: A collection of Metal–Organic frameworks for past, present, and future.
+23
+
+
+Chem. Mater. 29(7), 2618–2625 (2017)
+[33] Terrones, G.G., Huang, S.-P., Rivera, M.P., Yue, S., Hernandez, A., Kulik, H.J.:
+Metal–Organic framework stability in water and harsh environments from Data-
+Driven models trained on the diverse WS24 data set. J. Am. Chem. Soc. 146(29),
+20333–20348 (2024)
+[34] Choudhary, K., DeCost, B.: Atomistic line graph neural network for improved
+materials property predictions. npj Computational Materials 7(1), 185 (2021)
+[35] Anselmi, M., Slabaugh, G., Crespo-Otero, R., Di Tommaso, D.: Molecu-
+lar graph transformer: stepping beyond alignn into long-range interactions.
+Digital Discovery 3(5), 1048–1057 (2024) https://doi.org/10.1039/d4dd00014e
+https://pubs.rsc.org/dd/article-pdf/3/5/1048/9675752/d4dd00014e.pdf
+[36] Ramakrishnan, R., Dral, P.O., Rupp, M., Lilienfeld, O.A.: Quantum chemistry
+structures and properties of 134 kilo molecules. Scientific Data 1(1), 140022
+(2014)
+[37] Tingle, B.I., Tang, K.G., Castanon, M., Gutierrez, J.J., Khurelbaatar, M., Dan-
+darchuluun, C., Moroz, Y.S., Irwin, J.J.: Zinc-22: A free multi-billion-scale
+database of tangible compounds for ligand discovery. J. Chem. Inf. Model. 63(4),
+1166–1176 (2023)
+[38] G´omez-Bombarelli, R., Wei, J.N., Duvenaud, D., Hern´andez-Lobato, J.M.,
+S´anchez-Lengeling, B., Sheberla, D., Aguilera-Iparraguirre, J., Hirzel, T.D.,
+Adams, R.P., Aspuru-Guzik, A.: Automatic chemical design using a data-driven
+continuous representation of molecules. ACS Central Science 4(2), 268–276 (2018)
+https://doi.org/10.1021/acscentsci.7b00572
+https://pubs.acs.org/acscii/article-
+pdf/4/2/268/7292257/oc7b00572.pdf
+[39] Zang, X., Zhao, X., Tang, B.: Hierarchical molecular graph Self-Supervised
+learning for property prediction. Communications Chemistry 6(1), 34 (2023)
+[40] Ying, R., You, J., Morris, C., Ren, X., Hamilton, W.L., Leskovec, J.: Hierarchical
+graph representation learning with differentiable pooling. In: Advances in Neural
+Information Processing Systems, vol. 31 (2018)
+[41] Ramp´aˇsek, L., Wolf, G.: Hierarchical graph neural nets can capture long-range
+interactions. In: 2021 IEEE 31st International Workshop on Machine Learning
+for Signal Processing, pp. 1–6 (2021). https://doi.org/10.1109/MLSP52302.2021.
+9596069
+[42] Wang, W., G´omez-Bombarelli, R.: Coarse-graining auto-encoders for molecular
+dynamics. npj Computational Materials 5(1), 125 (2019)
+[43] Han, M., Sun, G., Nealey, P.F., Pablo, J.J.: Attention-based functional-group
+24
+
+
+coarse-graining: a deep learning framework for molecular prediction and design.
+npj Computational Materials 11(1), 355 (2025)
+[44] Wan, Y., Wu, J., Hou, T., Hsieh, C.-Y., Jia, X.: Multi-channel learning for inte-
+grating structural hierarchies into context-dependent molecular representation.
+Nature Communications 16(1), 413 (2025)
+[45] Feng, L., Wang, K.-Y., Willman, J., Zhou, H.-C.: Hierarchy in Metal–Organic
+frameworks. ACS Cent. Sci. 6(3), 359–367 (2020)
+[46] Cui, J., Wu, F., Zhang, W., Yang, L., Hu, J., Fang, Y., Ye, P., Zhang, Q., Suo,
+X., Mo, Y., Cui, X., Chen, H., Xing, H.: Direct prediction of gas adsorption via
+spatial atom interaction learning. Nature Communications 14(1), 7043 (2023)
+[47] Bucior, B.J., Rosen, A.S., Haranczyk, M., Yao, Z., Ziebel, M.E., Farha, O.K.,
+Hupp, J.T., Siepmann, J.I., Aspuru-Guzik, A., Snurr, R.Q.: Identification schemes
+for Metal–Organic frameworks to enable rapid search and cheminformatics
+analysis. Crystal Growth & Design 19(11), 6682–6697 (2019)
+[48] Livas, C.G., Trikalitis, P.N., Froudakis, G.E.: MOFSynth: A computational tool
+toward synthetic likelihood predictions of MOFs. J Chem Inf Model 64(21), 8193–
+8200 (2024)
+[49] Landrum, G.: Rdkit: Open-source cheminformatics software (2025)
+[50] Kim, Y., Kim, W.Y.: Universal structure conversion method for organic
+molecules: From atomic connectivity to three-dimensional geometry. Bulletin of
+the Korean Chemical Society 36(7), 1769–1777 (2015) https://doi.org/10.1002/
+bkcs.10334 https://onlinelibrary.wiley.com/doi/pdf/10.1002/bkcs.10334
+[51] Liu, Z., Wang, C., Zheng, S., Wu, C., Feng, H., Xu, L., Zheng, Y., Rong, L.,
+Li, P.: Molecular motif learning as a pretraining objective for molecular property
+prediction. Nature Communications 16(1), 11676 (2025)
+[52] Jin, W., Barzilay, R., Jaakkola, T.: Hierarchical generation of molecular graphs
+using structural motifs. In: Proceedings of the 37th International Conference on
+Machine Learning. ICML (2020)
+[53] Nayak, P., Silberfarb, A., Chen, R., Muezzinoglu, T., Byrnes, J.: Transformer
+Based Molecule Encoding for Property Prediction (2020). https://arxiv.org/abs/
+2011.03518
+[54] Moreau, F., Silva, I., Al Smail, N.H., Easun, T.L., Savage, M., Godfrey,
+H.G.W., Parker, S.F., Manuel, P., Yang, S., Schr¨oder, M.: Unravelling exceptional
+acetylene and carbon dioxide adsorption within a tetra-amide functionalized
+metal-organic framework. Nature Communications 8(1), 14085 (2017)
+25
+
+
+[55] Irwin, J.J., Sterling, T., Mysinger, M.M., Bolstad, E.S., Coleman, R.G.: Zinc:
+A free tool to discover chemistry for biology. Journal of Chemical Informa-
+tion and Modeling 52(7), 1757–1768 (2012) https://doi.org/10.1021/ci3001277
+https://pubs.acs.org/jcisd8/article-pdf/52/7/1757/18004343/ci3001277.pdf
+[56] McInnes, L., Healy, J., Melville, J.: UMAP: Uniform Manifold Approximation and
+Projection for Dimension Reduction (2020). https://arxiv.org/abs/1802.03426
+[57] Campello, R.J.G.B., Moulavi, D., Sander, J.: Density-based clustering based on
+hierarchical density estimates. In: Pei, J., Tseng, V.S., Cao, L., Motoda, H., Xu, G.
+(eds.) Advances in Knowledge Discovery and Data Mining, pp. 160–172. Springer,
+Berlin, Heidelberg (2013)
+[58] Teng, Y., Tan, H., Huang, W., Shan, G.: Atomic-level interpretable multimodal
+graph neural network for predicting carbon dioxide adsorption in metal-organic
+frameworks. Communications Physics 8(1), 491 (2025)
+[59] Choudhary, K., Yildirim, T., Siderius, D.W., Kusne, A.G., McDannald, A., Ortiz-
+Montalvo, D.L.: Graph neural network predictions of metal organic framework
+co2 adsorption properties. Computational Materials Science 210, 111388 (2022)
+https://doi.org/10.1016/j.commatsci.2022.111388
+[60] Zheng, C., Gopalan, A., Shi, K.: Poronet: An intrinsically interpretable pore graph
+neural network for resolving pore-level adsorption in metal–organic frameworks.
+Journal of Chemical Theory and Computation 22(11), 5716–5730 (2026) https:
+//doi.org/10.1021/acs.jctc.6c00100
+[61] Wu, Z., Wang, J., Du, H., et al.: Chemistry-intuitive explanation of graph neural
+networks for molecular property prediction with substructure masking. Nature
+Communications 14, 2585 (2023) https://doi.org/10.1038/s41467-023-38192-3
+[62] Jia, L., Feng, Z., Zhang, H., Song, J., Zhong, Z., Yao, S., Song, M.: Explainable
+fragment-based molecular property attribution. Advanced Intelligent Systems
+4(10), 2200104 (2022) https://doi.org/10.1002/aisy.202200104
+[63] Roth, J.P.: Chemically interpretable explanations for molecular property pre-
+diction via fragment-level shapley values. Journal of Chemical Information and
+Modeling (2026) https://doi.org/10.1021/acs.jcim.6c01425
+[64] Sundararajan, M., Taly, A., Yan, Q.: Axiomatic attribution for deep networks. In:
+Precup, D., Teh, Y.W. (eds.) Proceedings of the 34th International Conference
+on Machine Learning. Proceedings of Machine Learning Research, vol. 70, pp.
+3319–3328 (2017)
+[65] Adebayo, J., Gilmer, J., Muelly, M., Goodfellow, I., Hardt, M., Kim, B.: Sanity
+checks for saliency maps. In: Proceedings of the 32nd International Conference
+on Neural Information Processing Systems. NIPS’18, pp. 9525–9536, Red Hook,
+26
+
+
+NY, USA (2018)
+[66] Siemensmeyer,
+K.,
+Peeples,
+C.A.,
+Tholen,
+P.,
+Schmitt,
+F.-J.,
+C¸o¸sut,
+B.,
+Hanna,
+G.,
+Y¨ucesan,
+G.:
+Phosphonate
+metal–organic
+frameworks:
+A
+novel
+family
+of
+semiconductors.
+Advanced
+Materi-
+als
+32(24),
+2000474
+(2020)
+https://doi.org/10.1002/adma.202000474
+https://advanced.onlinelibrary.wiley.com/doi/pdf/10.1002/adma.202000474
+[67] Hendon, C.H., Tiana, D., Fontecave, M., Sanchez, C., D’arras, L., Sassoye, C.,
+Rozes, L., Mellot-Draznieks, C., Walsh, A.: Engineering the optical response
+of the titanium-mil-125 metal–organic framework through ligand function-
+alization. Journal of the American Chemical Society 135(30), 10942–10945
+(2013)
+https://doi.org/10.1021/ja405350u
+https://pubs.acs.org/jacsat/article-
+pdf/135/30/10942/8845485/ja405350u.pdf
+[68] Ejegbavwo, O.A., Berseneva, A.A., Martin, C.R., Leith, G.A., Pandey, S.,
+Brandt, A.J., Park, K.C., Mathur, A., Farzandh, S., Klepov, V.V., Heiser,
+B.J., Chandrashekhar, M., Karakalos, S.G., Smith, M.D., Phillpot, S.R.,
+Garashchuk, S., Chen, D.A., Shustova, N.B.: Heterometallic multinuclear
+nodes directing mof electronic behavior. Chemical Science 11(28), 7379–
+7389 (2020) https://doi.org/10.1039/d0sc03053h https://pubs.rsc.org/sc/article-
+pdf/11/28/7379/7540505/d0sc03053h.pdf
+[69] Yan, Y., Wang, C., Cai, Z., Wang, X., Xuan, F.: Tuning electrical and
+mechanical
+properties
+of
+metal–organic
+frameworks
+by
+metal
+substitu-
+tion.
+ACS
+Applied
+Materials
+&
+Interfaces
+15(36),
+42845–42853
+(2023)
+https://doi.org/10.1021/acsami.3c08470
+https://pubs.acs.org/aamick/article-
+pdf/15/36/42845/12002128/am3c08470.pdf
+[70] Lee, J., Lee, I., Park, J., Kim, H., Kim, M., Min, K., Lee, S.: Optimal surro-
+gate models for predicting the elastic moduli of metal–organic frameworks via
+multiscale features. Chemistry of Materials 35(24), 10457–10475 (2023) https:
+//doi.org/10.1021/acs.chemmater.3c01885 https://pubs.acs.org/cmatex/article-
+pdf/35/24/10457/2734933/cm3c01885.pdf
+[71] Sharp,
+C.H.,
+Bukowski,
+B.C.,
+Li,
+H.,
+Johnson,
+E.M.,
+Ilic,
+S.,
+Mor-
+ris,
+A.J.,
+Gersappe,
+D.,
+Snurr,
+R.Q.,
+Morris,
+J.R.:
+Nanoconfinement
+and
+mass
+transport
+in
+metal–organic
+frameworks.
+Chemical
+Society
+Reviews
+50(20),
+11530–11558
+(2021)
+https://doi.org/10.1039/d1cs00558h
+https://pubs.rsc.org/cs/article-pdf/50/20/11530/7804876/d1cs00558h.pdf
+[72] Bradbury, J., Frostig, R., Hawkins, P., Johnson, M.J., Katariya, Y., Leary, C.,
+Maclaurin, D., Necula, G., Paszke, A., VanderPlas, J., Wanderman-Milne, S.,
+Zhang, Q.: JAX: Composable Transformations of Python+NumPy programs.
+http://github.com/jax-ml/jax
+[73] Jin, W., Barzilay, R., Jaakkola, T.: Junction tree variational autoencoder for
+27
+
+
+molecular graph generation. In: Proceedings of the 35th International Conference
+on Machine Learning. Proceedings of Machine Learning Research, vol. 80, pp.
+2323–2332 (2018). https://proceedings.mlr.press/v80/jin18a.html
+[74] Kirchoff, K.E., Maxfield, T., Tropsha, A., Gomez, S.M.: SALSA: Semantically-
+aware latent space autoencoder. Proceedings of the AAAI Conference on Artifi-
+cial Intelligence 38(12), 13211–13219 (2024) https://doi.org/10.1609/aaai.v38i12.
+29221
+[75] Wildman, S.A., Crippen, G.M.: Prediction of physicochemical parameters by
+atomic contributions. Journal of Chemical Information and Computer Sciences
+39(5), 868–873 (1999) https://doi.org/10.1021/ci990307l
+[76] Bickerton, G.R., Paolini, G.V., Besnard, J., Muresan, S., Hopkins, A.L.: Quan-
+tifying the chemical beauty of drugs. Nature Chemistry 4, 90–98 (2012) https:
+//doi.org/10.1038/nchem.1243
+[77] Ertl, P., Schuffenhauer, A.: Estimation of synthetic accessibility score of drug-like
+molecules based on molecular complexity and fragment contributions. Journal of
+Cheminformatics 1, 8 (2009) https://doi.org/10.1186/1758-2946-1-8
+[78] Loshchilov, I., Hutter, F.: Decoupled Weight Decay Regularization (2019). https:
+//arxiv.org/abs/1711.05101
+28
+
+
+Supplementary Information: Chemical
+Substructure Representations for
+Hierarchical Learning in Metal-Organic
+Frameworks
+Micha l Sanocki1,2 and Julija Zavadlav1,2*
+1Multiscale Modeling of Fluid Materials, Department of Engineering
+Physics and Computation, TUM School of Engineering and Design,
+Technical University of Munich, Germany.
+2Atomistic Modeling Center, Munich Data Science Institute, Technical
+University of Munich, Germany.
+*Corresponding author(s). E-mail(s): julija.zavadlav@tum.de;
+1
+
+
+1 MOF segmentation and motif assignment
+Node seeds were obtained from the elements in the QMOF node descriptors. If this
+produced no node atoms, the predefined forbidden-in-linker element set was used; this
+set contains metals and selected noble-gas and main-group elements. All remaining
+atoms were initially assigned to the linker set. Periodic connectivity was determined
+from minimum-image distances and covalent radii from pymatgen. An edge between
+atoms i and j was proposed when
+dij ≤α
+ rcov
+i
++ rcov
+j
+
+,
+with α = 1.30, reduced to 1.25 for oxygen bonded to elements other than C, N, S, or
+P. Hydrogen used a maximum parent distance of 1.20 ˚A; the corresponding limits for
+F, Cl, Br, and I were 1.70, 2.10, 2.20, and 2.60 ˚A, respectively. Each terminal atom
+was assigned to at most one heavy-atom parent. Before extracting linker components,
+H-H and O-O edges were removed, oxygen retained only its nearest preferred C, N, S,
+or P neighbor when available, and maximum degrees for B, C, N, O, F, P, S, Cl, Br,
+I, and H were set to 4, 4, 3, 2, 1, 5, 6, 1, 1, 1, and 1, respectively.
+Connected components of the pruned linker-induced graph defined provisional link-
+ers. A single-atom component was assigned to a bonded node when possible, otherwise
+merged with a bonded linker; if neither existed, the nearest periodic neighbor deter-
+mined the assignment. Each retained component was unwrapped by traversing its
+molecular graph with minimum-image displacement vectors. RDKit connectivity and
+bond orders were then tested in the charge order 0, −1, . . . , −4, +1, . . . , +4, and the
+first molecule passing sanitization, valence, atom-map, and connectedness checks was
+accepted. During molecular inference, maximum parent distances for H, F, Cl, Br, and
+I were 1.35, 1.80, 2.20, 2.40, and 2.60 ˚A, respectively; these repair the inferred molec-
+ular graph, whereas the preceding limits define the periodic segmentation graph. If
+excessive valence remained, up to three long non-terminal edges could be removed, pro-
+vided the component remained connected. An oxygen atom bearing zero, one, or two
+hydrogens and identified as water or hydroxide was reassigned to the node set. Failure
+of molecular inference or any subsequent partition check caused the complete MOF to
+be excluded. Node fragments were the connected components of the final node-induced
+graph. Metal-containing nodes were represented by an element-labeled, single-bond
+topology over exactly the assigned node atoms. For metal-free nodes, bond orders were
+inferred using charges 0, +1, . . . , +6, −1, . . . , −6, accepting the first sanitized result.
+Linker rings were assigned before non-ring motifs. Isolated rings were labeled by
+aromaticity, size, composition, formal charge, and cyclic topology. Overlapping rings
+were divided into subring-derived segments and shared junctions so that the partition
+remained disjoint. Ring atoms are separated according to their exact ring-membership
+signatures. Oversized junctions and ring paths are split into connected motifs contain-
+ing at most six atoms; isolated rings remain intact. Candidate groups are assigned
+using deterministic chemical priorities. Nitro, nitrile, imine, carboxylate, and related
+distinctive groups take precedence over generic amine, alcohol, or unsaturated-carbon
+assignments, followed by alkyl and element-based fallback labels. During structure-to-
+motif mapping, explicit hydrogen atoms absent from the processed linker graph were
+2
+
+
+Node processing
+Select node seed atoms
+Build connected node fragments
+and merge nearby clusters
+Validate node chemistry, infer topology
+Linker processing
+Build a molecular graph
+and prune implausible edges
+Unwrap linker, resolve singletons
+and water-like fragments
+ Infer connectivity, bond orders,
+and formal charge
+Validate and sanitize linker graph
+Motif processing
+Ring processing
+ - split fused systems 
+Priority-based main functional
+groups assignment
+Assign alkyl and residual atom
+motifs
+One-owner validation
+each linker atom belongs to
+exactly one motif instance
+Validation and mapping
+Node, linker, motif type and instance IDs
+Centers of mass assignment
+Linkers, nodes, and motifs mapped to
+original structure 
+Periodic MOF structure
+Periodic bond graph
+Initial node / linker labels
+Fig. S1: hierMOF-seg workflow for assigning nodes, linkers, and linker
+motifs in periodic MOFs. A periodic bond graph provides the basis for initial
+node/linker labels. The node branch assembles connected fragments and validates node
+chemistry and topology. The linker branch constructs and unwraps molecular graphs,
+resolves small fragments, infers connectivity, bond orders, and formal charges, then
+validates the graph. Motifs are assigned within validated linkers by processing rings,
+assigning priority-based functional groups, and labeling residual atoms. One-owner
+validation ensures that every linker atom belongs to exactly one motif instance. The
+final stage assigns centers of mass and type/instance IDs, then maps the results back
+to atoms in the original structure. Type IDs identify chemical categories; instance IDs
+distinguish their occurrences in a MOF.
+associated with the motif of their bonded heavy-atom parent. Explicit hydrogen ver-
+tices retained in the processed linker graph could instead have their own group rows.
+Hydrogen atoms were not assigned exported structure-level motif IDs.
+The stored atomistic adjacency and atom-to-motif assignments preserve the con-
+nections between motifs. Node, linker, and motif type identifiers were assigned
+deterministically from sorted dataset-wide keys, while fragment and motif instance
+identifiers were local to each MOF, and motif identifiers were assigned only to linker
+atoms. The QMOF, hMOF, and WS24 datasets contain 411, 332, and 187 unique
+motif types, respectively, as listed in their .json files. Different charge states of other-
+wise identical motifs are treated as distinct motif types. This was done to account for
+3
+
+
+Aromatic Motifs
++
++
+...
+Aromatic Substructures
+...
+Fig. S2: Representative chemical motifs and aromatic substructures iden-
+tified by hierMOF-seg. Left: Examples of chemically defined motif types, including
+functional groups, aromatic rings, and residual fragments. Center: Representative
+organic linkers partitioned into non-overlapping, color-coded motifs. Right: Illustra-
+tion of how smaller aromatic motifs combine to represent more complex aromatic
+substructures, preserving finer structural information rather than treating multi-ring
+systems as single motifs.
+partially charged motifs, which can be especially important for MOFs. Type IDs iden-
+tify motif categories, whereas instance IDs distinguish individual occurrences within
+a MOF. Centers of mass were calculated using ASE atomic masses after graph-based
+periodic unwrapping and were wrapped back into the reference cell.
+4
+
+
+MOF structure
+qmof-0000295 · 50 atoms
+Node linker segmentation
+2 nodes · 2 linkers
+Motif segmentation
+9 motif groups
+qmof-1aee7e9 · 140 atoms
+4 nodes · 16 linkers
+2 motif groups
+qmof-371cbb6 · 90 atoms
+2 nodes · 8 linkers
+7 motif groups
+qmof-542a344 · 67 atoms
+1 nodes · 4 linkers
+9 motif groups
+qmof-70f4cf7 · 46 atoms
+2 nodes · 6 linkers
+4 motif groups
+Fig. S3: MOF structures and hierarchical segmentation for five selected QMOF struc-
+tures. From left to right: element-colored structure, node-linker segmentation (node
+atoms in purple and linker atoms in green), and motif segmentation (colors distin-
+guish motif groups). Translucent atoms indicate periodic images used to show bonds
+crossing unit-cell boundaries.
+5
+
+
+MOF structure
+qmof-8d4ecf8 · 168 atoms
+Node linker segmentation
+2 nodes · 16 linkers
+Motif segmentation
+7 motif groups
+qmof-aa8159f · 178 atoms
+10 nodes · 12 linkers
+5 motif groups
+qmof-c6fb628 · 80 atoms
+1 nodes · 4 linkers
+7 motif groups
+qmof-e31c890 · 124 atoms
+12 nodes · 4 linkers
+5 motif groups
+qmof-fffeb7b · 132 atoms
+4 nodes · 4 linkers
+18 motif groups
+Fig. S4: MOF structures and hierarchical segmentation for five additional selected
+QMOF structures. From left to right: element-colored structure, node-linker segmenta-
+tion (node atoms in purple and linker atoms in green), and motif segmentation (colors
+distinguish motif groups). Translucent atoms indicate periodic images used to show
+bonds crossing unit-cell boundaries.
+6
+
+
+1.1 hierMOF-seg Deduplication
+Table S1: Linker and node counts before and after
+deduplication. Registry entries are distinct records in the
+source maps, rather than physical occurrences in MOF
+structures. The sum adds the dataset-specific counts; the
+union counts each unique structure once across all three
+datasets.
+Dataset
+Linker registry
+entries
+Unique
+linkers
+Node registry
+entries
+Unique
+nodes
+WS24
+3,507
+647
+374
+316
+hMOF
+176,604
+62,474
+67
+54
+QMOF
+28,264
+10,458
+1,708
+1,407
+Sum
+208,375
+73,579
+2,149
+1,777
+Union
+-
+72,081
+-
+1,602
+Table S2: Overlap of unique linker structures across hMOF,
+QMOF, and WS24. Linkers were deduplicated by canonical
+isomeric SMILES after removal of atom-map numbers. Each
+row gives an exclusive membership category; the total is the
+union of the three datasets.
+Dataset membership
+Number of unique linkers
+hMOF only
+61,305
+QMOF only
+9,008
+WS24 only
+314
+hMOF and QMOF only
+1,121
+hMOF and WS24 only
+4
+QMOF and WS24 only
+285
+Shared by hMOF, QMOF, and WS24
+44
+Total unique linkers (union)
+72,081
+Linkers were deduplicated using canonical isomeric SMILES after removal of
+atom-map numbers, retaining distinctions in charge, bonding, and stereochemistry.
+Nodes were deduplicated by exact graph isomorphism of normalized atom labels
+and unweighted adjacency. Atom-map suffixes were removed from node labels, while
+encoded charge labels were retained. Equivalent graphs with different atom orderings
+were therefore merged.
+The counts in Tables S1 and S2 precede train/validation/test splitting and, for
+linkers, motif-frequency filtering. During framework prediction, repeated linker and
+node occurrences remain separate instances and retrieve their initial representations
+from the corresponding type libraries. Differences in common linker structures are
+illustrated in Fig. S6.
+7
+
+
+Table S3: Summary of hierMOF-seg results for WS24 [1], hMOF [2], QMOF [3], and ZINC250k [4, 5].
+ZINC250k contains organic molecules rather than MOF structures, so its unique linker/molecule count
+denotes unique segmented molecules. Motif counts denote distinct motif labels; source-local numeric IDs
+are ignored when calculating unions. The MOF union combines the three MOF datasets, while the MOF
++ ZINC union is the deduplicated canonical union across all four datasets. Dataset size and success rate
+are left blank for the combined union because it mixes MOF structures and molecules. Overlap counts and
+deduplication details are provided in Supplementary Information Tables S1 and S2.
+Dataset
+Dataset size
+Success rate
+Unique linkers/molecules
+Unique nodes
+Unique motifs
+WS24
+911
+89.2%
+647
+316
+187
+hMOF
+137,953
+93.0%
+62,474
+54
+332
+QMOF
+20,375
+95.9%
+10,458
+1,407
+411
+ZINC250k
+249,455
+100.0%
+249,455
+-
+372
+MOF union
+159,239
+93.4%
+72,081
+1,602
+631
+MOF + ZINC union
+-
+-
+321,522
+1,602
+777
+8
+
+
+85.1%
+12.5%
+Exclusive dataset membership
+Unique union = 72,081
+Exclusive membership category
+hMOF only: 61,305
+QMOF only: 9,008
+WS24 only: 314
+hMOF + QMOF only: 1,121
+hMOF + WS24 only: 4
+QMOF + WS24 only: 285
+hMOF + QMOF + WS24: 44
+A)
+19.1%
+77.6%
+Exclusive dataset membership
+Unique union = 321,522
+Exclusive membership category
+hMOF only: 61,304
+QMOF only: 8,997
+WS24 only: 314
+ZINC only: 249,441
+hMOF + QMOF only: 1,120
+hMOF + WS24 only: 4
+hMOF + ZINC only: 1
+QMOF + WS24 only: 284
+QMOF + ZINC only: 11
+hMOF + QMOF + WS24 only: 44
+hMOF + QMOF + ZINC only: 1
+QMOF + WS24 + ZINC only: 1
+B)
+Fig. S5: Exclusive membership of canonical linker structures across the datasets.
+(A) hMOF, QMOF, and WS24, with a unique union of 72,081 linkers. (B) The same
+datasets with ZINC250k included, giving a unique union of 321,522 canonical struc-
+tures. Counts are shown in the legends.
+9
+
+
+Fig. S6: Prevalence of common motifs and metals, with representative
+structures, in the hMOF and WS24 datasets. A) Number of MOFs containing
+each of the most common assigned motifs and metal elements; each motif or metal is
+counted at most once per MOF. B) Representative drawings of the five most com-
+mon motif types and canonical linker structures, and local metal–linker coordination
+environments. The hMOF linker examples correspond to building-block families in the
+original hypothetical hMOF library, including building blocks 10 and 25-27 in Supple-
+mentary Figure S2 of Wilmer et al.[2].
+10
+
+
+C
+O
+5 - Most Common 
+Motifs
+5 - Most Common 
+Linkers
+Fig. S7: hierMOF-seg segmentation results for QMOF. Representative draw-
+ings of the five most common motif types and linker structures.
+11
+
+
+Table S4: Primary failure categories for structures that did not pass the complete hierMOF-
+seg segmentation and validation pipeline. Each unsuccessful structure is assigned to a single
+category.
+Failure category
+Description
+QMOF
+hMOF
+WS24
+Over-
+coordination/pruning
+No further bond corrections are possible.
+3
+4,729
+58
+Unspecified
+linker
+inference
+All tested bond-order and charge assign-
+ments fail.
+219
+3,598
+16
+Charge-inconsistent
+bond ordering
+No inferred bond-order assignment is con-
+sistent with the assigned charge.
+145
+1,028
+7
+Unassigned
+linker
+atoms
+One or more atoms assigned as linker are
+not included in any reconstructed linkers.
+227
+3
+6
+Fragment
+atom-set
+inconsistency
+The reconstructed fragment does not pre-
+serve the expected atom set or connectiv-
+ity.
+156
+95
+3
+Terminal atom beyond
+cutoff
+No eligible neighboring atom is found
+within the bonding cutoff.
+79
+106
+6
+Atom
+correspondence
+lost
+Molecular standardization prevents an
+unambiguous mapping back to the input
+atoms.
+4
+38
+1
+Metal-free node infer-
+ence
+Bond and charge inference fails for a node
+fragment containing no metal atom.
+6
+0
+1
+Excessive valence
+The inferred molecular graph exceeds the
+permitted valence of at least one element.
+2
+0
+0
+1.2 hierMOF-seg failure analysis
+The final hierMOF-seg runs processed 20,375 QMOF, 137,953 hMOF, and 911 WS24
+structures [1–3], excluding 841, 9,597, and 98 structures, respectively. To identify the
+main sources of failure, each excluded structure was assigned to a single primary
+failure category based on the logged terminal failure (SI Table S4). These categories
+include failures in linker bond-order and charge inference, structural partitioning, and
+subsequent consistency checks. “Unspecified linker inference” denotes cases in which
+all tested bond-order and charge assignments failed without a more specific terminal
+cause being recorded.
+12
+
+
+1.3 Segmentation ambiguity and chemical consistency
+The linker partitions in Figure S8 show that motif size and boundaries can vary,
+especially near fused or conjugated rings, linker junctions, and attachment sites. This is
+intended, since motifs are small recurring graph substructures, not complete functional
+groups. A small colored region should therefore not be interpreted as a failed attempt
+to identify a conventional functional group. At the same time, inferring motifs from
+structure alone is ambiguous. A structure-derived graph may not uniquely specify bond
+order, aromaticity, formal charge, protonation, tautomeric state, or the chemical role
+of a local substructure. This can give chemically similar or resonance-related structures
+different graph labels, and can make boundaries in fused or conjugated systems non-
+unique. Some input linkers consequently retain unusual formal-charge assignments or
+have motif labels that are structurally consistent but chemically non-intuitive.
+The unusual cases can arise from ambiguity in the input bond graph and from
+the rule-based motif boundaries used to partition it. Figure S8 illustrates examples
+of linker partitions in the dataset. The input graph may contain hydrogen as its own
+atom, because the SMILES includes an explicit [H] atom. In that case, hydrogen is
+a separate graph vertex and can receive a separate group assignment. By contrast,
+[NH] normally denotes a nitrogen atom with one hydrogen. Differences in hydrogen
+representation can therefore change atom counts, group membership, and the resulting
+motif boundaries.
+We acknowledge that the decomposition of MOF structures into nodes and organic
+linkers is not always chemically unambiguous, particularly around coordination envi-
+ronments. These uncertainties arise from MOF-specific framework segmentation rather
+than the subsequent partitioning of reconstructed linkers into motifs. Although such
+ambiguities may introduce noise into downstream representations, applying consistent
+segmentation rules and atom mapping across the dataset ensures comparable struc-
+tural representations. Furthermore, hierMOF-enc and hierMOF may accommodate
+some of this residual variation by incorporating broader molecular and framework
+context.
+13
+
+
+8 atoms · 4 motifs
+15 atoms · 7 motifs
+9 atoms · 4 motifs
+10 atoms · 10 motifs
+9 atoms · 4 motifs
+11 atoms · 6 motifs
+10 atoms · 4 motifs
+25 atoms · 7 motifs
+8 atoms · 7 motifs
+10 atoms · 4 motifs
+21 atoms · 20 motifs
+55 atoms · 17 motifs
+12 atoms · 7 motifs
+14 atoms · 8 motifs
+20 atoms · 14 motifs
+8 atoms · 6 motifs
+18 atoms · 6 motifs
+36 atoms · 13 motifs
+8 atoms · 3 motifs
+14 atoms · 11 motifs
+Fig. S8: Twenty structurally diverse linkers selected from the QMOF dataset [3].
+Colors identify the motif groups assigned to atoms within each linker.
+14
+
+
+2 hierMOF-enc architecture details
+This section provides additional architectural details of hierMOF-enc. Separate
+instances of MLPs, linear layers, and message-passing blocks have independent
+parameters unless stated otherwise.
+2.1 Hierarchical linker encoder
+The encoder first constructs atom and bond representations:
+h(0)
+i
+= LN
+ MLPa([EZ(Zi), EH(nH
+i )]) + Waf a
+i
+
+,
+(1)
+hb
+ji = MLPb(EB(bji)) + Wbf b
+ji.
+(2)
+Here, EZ, EH, and EB denote trainable embeddings of atomic number, hydrogen
+count, and bond type, respectively. The vectors f a
+i and f b
+ji contain RDKit-derived
+atom and bond descriptors, while Wa and Wb are learned projections. The symbol
+[·, ·] denotes concatenation and LN denotes layer normalization. Atom descriptors
+comprise Gasteiger partial charge, degree, valence, formal charge, aromaticity, ring
+membership, hybridization indicators, and hydrogen count. Bond descriptors comprise
+conjugation, ring membership, ring-size category, stereochemistry, and a rotatable-
+bond indicator [6].
+Each message-passing layer combines receiver, sender, and bond representations:
+m(ℓ)
+j→i = ϕ(ℓ)
+m
+h
+h(ℓ)
+i , h(ℓ)
+j , hb
+ji
+i
+.
+(3)
+Incoming messages are averaged, combined with the current atom state, and incorpo-
+rated through a normalized residual update:
+h(ℓ+1)
+i
+= LN
+ 
+h(ℓ)
+i
++ ϕ(ℓ)
+u
+ "
+h(ℓ)
+i ,
+P
+j∈N (i) m(ℓ)
+j→i
+max(1, |N(i)|)
+#!!
+.
+(4)
+Here, ℓindexes layers, N(i) contains the valid bonded neighbors of atom i, and ϕ(ℓ)
+m and
+ϕ(ℓ)
+u
+are learned message and update transformations. The final atom states, denoted
+ha
+i , enter the hierarchical motif encoder described in the main text.
+Both atom-to-motif and motif-to-linker pooling use learned attention-weighted
+averaging:
+AttnPoolw ({hi}i∈I) =
+X
+i∈I
+exp(wThi)
+P
+j∈I exp(wThj)hi.
+(5)
+Here, I contains the valid states being pooled. The operation is applied to atom
+representations within each motif and to motif representations within each linker:
+ehm
+u = AttnPoolwa ({ha
+i }i∈Au) ,
+hL = AttnPoolwm
+ {zm
+u }u∈Vm
+L
+
+.
+(6)
+15
+
+
+The two pooling operations use independently learned scoring vectors. In parallel,
+an auxiliary branch represents each undirected bond as a separate state initialized
+from its endpoint atom representations and bond features. Two rounds of atom-to-
+bond and bond-to-atom message passing produce a mean-pooled bond summary. This
+branch contributes to the linker readout without replacing the atom states used for
+motif pooling or attachment prediction. Following motif-level message passing, the
+attention-pooled motif summary hL is combined with mean-pooled atom, motif, and
+bond states to obtain the linker latent:
+zL = MLPL
+
+LN
+
+[hL, h
+a
+L, h
+m
+L , h
+b
+L]
+
+.
+(7)
+The overbars denote mean pooling over valid states. Layer normalization is applied
+before the three-layer projection, which uses tanh activations and training-time
+dropout after the first two layers.
+2.2 Hierarchical linker decoder
+The decoder predicts motif identities and attachment relationships along a breadth-
+first traversal, rather than reconstructing the linker atom by atom. At step t, let ut
+denote the current motif and zm
+ut its encoded representation. The partial-context vector
+st summarizes the previously encountered motifs using two-head attention, with zm
+ut
+as the query and the traversal mask selecting the participating motif states. These
+states are obtained from the complete input linker during teacher-forced training.
+The next-motif prediction also uses the charge-conditioned linker representation
+dL = LN([zL, qL]), where zL is the deterministic learned linker latent, qL is the
+observed total charge, and [·, ·] denotes concatenation. The observed charge is there-
+fore treated as a decoder conditioning variable rather than information that must be
+inferred solely from the latent representation. The charge term in the training objec-
+tive is evaluated from this charge-conditioned decoder representation and is used as an
+auxiliary reconstruction-consistency term, rather than as an independent assessment
+of charge information encoded in zL. The probability vector over the motif vocabulary
+is
+ptype
+t
+= softmax
+ MLPtype
+ 
+zm
+ut, st, dL
+
+,
+(8)
+whose entry indexed by c gives the probability that the next motif has type c. For the
+root prediction, the same prediction head is used with a learned projection of dL in
+place of zm
+ut and a zero partial-context vector.
+Attachment prediction scores candidate pairs (i, j), where atom i belongs to the
+incoming motif and atom j belongs to the partial linker. Let ha,new
+i
+denote the atom
+state obtained by encoding the incoming motif separately, and let ha
+j denote the exist-
+ing atom state obtained from the complete-linker encoder. Each state is augmented
+with the current motif context and an anchor-use count before layer normalization:
+vnew
+i
+= LNnew
+ 
+ha,new
+i
+, zm
+ut, 0
+
+,
+(9)
+vpart
+j
+= LNpart
+h
+ha
+j, zm
+ut, a(t)
+j
+i
+.
+(10)
+16
+
+
+Here, a(t)
+j
+counts the previous uses of atom j as an attachment anchor along the
+traversal. The normalization operators have separately learned parameters.
+The pair-scoring network receives
+r(t)
+ij =
+
+vnew
+i
+, vpart
+j
+,
+ vnew
+i
+⊙vpart
+j
+
+,
+vnew
+i
+−vpart
+j
+ , LNpair(dL)
+
+,
+(11)
+where ⊙and | · | denote elementwise multiplication and absolute value, respectively.
+Thus, each pair is described by its two context-augmented anchor states, their pairwise
+interactions, and the normalized charge-conditioned linker representation.
+Multiple positive attachments are identified among eligible candidates by matching
+the reference attachment’s anchor-role identifiers at both endpoints, together with the
+partial-linker motif type and anchor-use count. The anchor-role identifiers are assigned
+during preprocessing and specify the attachment-role equivalence used by the loss.
+The candidate scores are normalized over the available attachment pairs,
+p(t)
+ij =
+exp(MLPpair(r(t)
+ij ))
+P
+(k,l)∈Pt exp(MLPpair(r(t)
+kl ))
+,
+(12)
+where Pt is the candidate-pair set. If several pairs are chemically equivalent, their
+probabilities are combined in the attachment loss,
+L(t)
+pair = −log
+
+
+X
+(i,j)∈P+
+t
+p(t)
+ij
+
+,
+(13)
+with P+
+t
+denoting the equivalent correct attachments. The total linker objective is
+given in the main text. Because teacher-forced decoding uses encoder states com-
+puted from the complete input linker, reconstruction is not constrained by an exclusive
+whole-linker latent bottleneck. Reported reconstruction metrics therefore measure pre-
+diction accuracy along the reference traversal rather than autonomous reconstruction
+of complete molecules from the global latent alone.
+2.3 Inorganic-node encoder and decoder
+Before construction of the graph-token latent defined in the main text, node atoms are
+initialized from their element types and processed by the dense-adjacency message-
+passing stack,
+xN
+i = LN
+ MLPN
+ EN(cN
+i )
+
+,
+(14)
+{hN
+i } = MPNN
+ GN, {xN
+i }
+
+.
+(15)
+For decoding, the node latent is projected to KN candidate atom slots,
+{rN,0
+k
+}KN
+k=1 = ExpandN(zN),
+(16)
+17
+
+
+which are refined by message passing on a complete graph without self-edges,
+{rN
+k } = MPNdec
+
+Gcomplete
+KN
+, {rN,0
+k
+}
+
+.
+(17)
+Independent heads predict the element distribution and slot presence,
+pelem
+k
+= softmax
+ Linearelem(rN
+k )
+
+,
+(18)
+ppres
+k
+= σ
+ Linearpres(rN
+k )
+
+.
+(19)
+For adjacency reconstruction, the predicted element distribution is converted to a
+soft element embedding,
+ei =
+X
+c
+pelem
+i,c EN
+dec(c),
+(20)
+where c indexes the element classes, including the padding class, pelem
+i,c
+is the predicted
+probability of class c at slot i, and EN
+dec is a learned decoder embedding table with
+parameters separate from the encoder embedding EN. The soft element embedding is
+concatenated with the refined slot state to form
+ui = [rN
+i , ei],
+(21)
+where [·, ·] denotes concatenation and i indexes a candidate atom slot. Independently
+parameterized two-layer MLPs produce query and key vectors of equal dimension,
+while a linear projection produces a scalar slot bias:
+qi = MLPQ(ui),
+ki = MLPK(ui),
+bi = wT
+b ui.
+(22)
+Together with a learned global adjacency bias badj, these quantities define the
+symmetric adjacency logit and predicted edge probability:
+ℓadj
+ij
+= 1
+2
+ qT
+i kj + qT
+j ki
+
++ bi + bj + badj,
+padj
+ij
+= σ(ℓadj
+ij ).
+(23)
+Diagonal entries are suppressed. A separate decoder head predicts the global coor-
+dination classes from zN. The corresponding reconstruction losses are combined as
+specified by the node objective in the main text.
+18
+
+
+2.4 hierMOF-enc training
+Linkers were deduplicated before splitting, using canonical isomeric SMILES after
+removing atom-map numbers, while retaining distinctions in charge, bonding, and
+stereochemistry. Duplicate structures within and across datasets were treated as a
+single training record. Existing hierMOF-seg partitions were preserved, with explicit
+atom and motif correspondences maintained between source and combined records.
+Motif frequencies were calculated separately for each deduplicated training catalog.
+The maximum capacities were 256 atoms, 256 directed atom edges, 64 motifs, 128
+directed motif edges, and 64 traversal steps per molecule. Each incoming motif was
+limited to 64 atoms, and at most 32 candidate anchors in the partial linker.
+Retained linker records were randomly divided into training, validation, and test
+subsets in an 80:10:10 ratio. Linker encoders were trained for 120 epochs. The check-
+point with the lowest validation reconstruction loss was selected for subsequent
+analysis. Property standardization used means and standard deviations calculated
+exclusively from the retained training subset. All three linker encoders used a deter-
+ministic 64-dimensional latent representation. The decoder was conditioned only on
+the observed total linker charge in addition to the learned representation. Neither
+observed nor predicted LogP, QED, or synthetic-accessibility values were appended
+to its input. Auxiliary LogP prediction and the property-based contrastive objective
+provided supervision during training but were not included in the checkpoint-selection
+criterion.
+Node encoders were trained separately using the settings in Table S5. Node
+records were deduplicated by exact graph isomorphism of normalized atom labels
+and unweighted adjacency, independently of atom ordering and source identifiers.
+Coordination-class targets were combined for identical input graphs. This yielded
+1,407 unique graphs for QMOF and 1,602 for the combined QMOF, WS24, and hMOF
+catalog. Both catalogs were randomly split in an approximately 80:10:10 ratio. Node
+training ran for 70 epochs without early stopping, and the checkpoint minimizing the
+weighted total validation reconstruction loss was selected. Incomplete final batches
+were omitted during node training and loss evaluation.
+19
+
+
+Table S5: Node-encoder architecture and training hyperparameters. These settings
+are separate from those of the linker encoders.
+Parameter
+Value
+Hidden dimension
+128
+Latent dimension
+128
+Atom embedding dimension
+64
+Atom message-passing layers
+4
+Graph-level aggregation
+Learned graph token with one additional message-
+passing layer
+Decoder dropout
+0.1
+Batch size
+6
+Epochs
+70
+Optimizer
+Adam
+with
+Nesterov
+momentum
+and
+decoupled
+weight decay
+Optimizer parameters
+β1 = 0.9, β2 = 0.99, ϵ = 10−8
+Weight decay
+10−4
+Peak learning rate
+5 × 10−4
+Learning-rate schedule
+1,000-step warmup; linear polynomial decay toward
+5% of peak at step 30,000
+Gradient clipping
+Disabled
+Reconstruction weights
+Atom type 1; adjacency 2; coordination 10; atom pres-
+ence 10
+Checkpoint selection
+Minimum weighted total validation reconstruction
+loss
+Table S6: Architecture and training hyperparameters of the hierMOF-enc linker
+encoder.
+Parameter
+Value
+Representation
+dimen-
+sions
+Atom 256; motif 128; latent 64
+Embedding dimensions
+Atom 128; motif 64
+Message-passing layers
+Atom 2; motif 1
+Dropout
+0.1
+Batch size
+32
+Epochs
+120
+Optimizer
+Nesterov Adam with decoupled weight decay 10−4
+Optimizer parameters
+β1 = 0.9, β2 = 0.99, ϵ = 10−8
+Learning-rate schedule
+Peak 2 × 10−3; 10% warmup; polynomial decay to 5% of
+peak
+Gradient clipping
+Global norm 1.0
+Reconstruction weights
+γtype = 100; γpair = 100; γcharge = 10
+LogP prediction loss
+γlogP = 10
+Contrastive loss
+γcon = 10
+20
+
+
+2.5 hierMOF-enc latent space analysis
+Fig. S9: Independent two-dimensional UMAP views of the QMOF linker records
+encoded by the three hierarchical encoders. Point colors denote HDBSCAN labels
+obtained in the separate intermediate-dimensional UMAP space described in the text.
+Cluster colors are model-specific.
+Three linker encoders sharing the same architecture and training hyperparame-
+ters, apart from dataset-dependent motif vocabularies, were trained on progressively
+broader datasets: (i) QMOF, (ii) QMOF, WS24, and hMOF, and (iii) QMOF, WS24,
+hMOF, and ZINC250k [1–5]. The comparison uses the QMOF linkers represented
+by all three encoders (Figure S9). For each encoder, PCA of standardized learned
+latent vectors determines the number of components required to explain 95% of the
+variance (Table S7). UMAP then maps the full standardized latent vectors—not
+the retained PCA scores—to that number of dimensions for HDBSCAN cluster-
+ing [7]. A separate UMAP projection of the full standardized latent vectors provides
+the two-dimensional visualization. For the three-encoder comparison, UMAP used
+nneighbors = 30, min dist = 0.1, and Euclidean distance, while HDBSCAN used
+Euclidean distance and min cluster size = max(10, round(0.005N)).
+The QMOF comparison shows that identical linkers occupy structured but model-
+dependent regions of latent space (Fig. S9 and Table S7). As training expands from
+QMOF to the multi-dataset models, the fraction of noise points decreases. The ZINC
+model also has a higher silhouette than both the QMOF-only and joint linker models.
+This pattern supports the value of broader multi-dataset pretraining for producing
+more organized latent representations, consistent with the downstream performance
+gains. The node and linker heatmaps (Figs. S10 and S11) show clusters correlated to
+elemental/coordination features and hierMOF-seg motifs, respectively. This indicates
+that the encoders organize node and linker space into distinct and relevant latent
+regions rather than random points. To assess the benefits of incorporating RDKit-
+derived chemical information, we trained an additional encoder without RDKit-derived
+input features or property-based training objectives. Although this variant achieved a
+slightly higher silhouette score, it exhibited a substantially higher noise fraction and a
+lower DBCV score. These results support retaining RDKit-derived chemical informa-
+tion in hierMOF-enc. However, since atom and bond descriptors, property prediction,
+21
+
+
+and contrastive regularization were removed simultaneously, this comparison does not
+isolate their individual contributions.
+Table S7: Density-clustering summary for the same matched QMOF linker records encoded by the
+three hierMOF-enc models with an additional ablation of RDKit features. HDBSCAN is applied
+after UMAP to the number of output dimensions selected by the 95% cumulative explained variance
+(CEV) criterion. Noise is calculated as 100N−1/N, where N−1 is the number of records assigned
+HDBSCAN label −1 (not assigned to a retained density cluster), and N is the total number of
+analyzed records, including noise points. Silhouette and density-based clustering validation (DBCV)
+scores are computed in the intermediate UMAP space, with silhouette evaluated on non-noise points.
+No RDKit refers to the version without RDKit-derived input features or property-based training
+objectives.
+Encoder training data
+PCA dimensions
+HDBSCAN clusters
+Noise
+Silhouette
+DBCV
+QMOF
+17
+35
+14.6%
+0.497
+0.535
+QMOF-WS24-hMOF
+20
+24
+13.0%
+0.421
+0.481
+QMOF-WS24-hMOF-ZINC
+30
+19
+5.4%
+0.513
+0.687
+QMOF-WS24-hMOF-ZINC no RDKit
+27
+40
+17.9%
+0.571
+0.538
+To examine chemical-space coverage (see Figure S12), we jointly projected MOF-
+derived linkers from QMOF, hMOF, and WS24 together with ZINC molecules using
+the encoder trained on all four sources. The source-highlighted projections show that
+some regions have substantial overlap, while linkers from some datasets occur only
+in certain regions. Although WS24 linkers occupy several parts shared with the other
+sources, substantial regions have little WS24 representation. These gaps identify chem-
+ical families whose water-stability behavior is poorly represented in the available
+labeled dataset.
+One possible explanation is that some of these chemistries are less compatible
+with the formation of water-stable frameworks. Alternatively, they may remain under-
+explored through synthesis, water-stability testing, or reporting. These explanations
+cannot be distinguished from the projection alone, particularly given the smaller size
+of WS24 and its inclusion of different stability classes [1]. The sparsely covered regions
+therefore provide candidates for targeted investigation, rather than evidence that their
+constituent linkers necessarily produce unstable MOFs.
+22
+
+
+Fig. S10: Node-latent cluster profiles. Columns are the 12 K-means clusters and rows
+are metadata features; colors show within-cluster mean standardized feature values.
+Cluster identifiers are arbitrary.
+23
+
+
+Fig. S11: Linker-latent cluster profiles. Columns are the 12 K-means clusters and
+rows are metadata features, including hierMOF-seg motif-count labels and whole-
+linker descriptors. Colors show within-cluster mean standardized feature values; cluster
+identifiers are arbitrary.
+Fig. S12: Joint molecular representation space obtained using the hierMOF-enc
+encoder trained on QMOF, WS24, hMOF, and ZINC. The panels highlight hMOF,
+QMOF, WS24, and ZINC membership, respectively, against the remaining molecules
+in grey. All panels share the same two-dimensional UMAP coordinates, obtained from
+encoder representations. Memberships can overlap because a molecular structure may
+occur in multiple datasets.
+24
+
+
+3 hierMOF architecture details
+3.1 Hierarchy membership and feature initialization
+The cross-level blocks operate on the deterministic membership relations supplied by
+hierMOF-seg. At the lower interface, atoms belonging to organic linkers are assigned
+to motifs, while atoms belonging to inorganic fragments are assigned directly to nodes.
+At the upper interface, motifs are assigned to their parent linkers. These assign-
+ments define the parent-child relationships used for cross-level information exchange,
+while spatial interactions within each resolution are determined independently by the
+corresponding periodic neighbor graph.
+Pretrained token representations are first projected into a common hidden space:
+vu = Wτ(u)hu + bτ(u).
+(24)
+Here, u indexes tokens, hu is the input representation, and τ(u) identifies its com-
+ponent class: motif, linker, or node. The projection parameters are class-specific. The
+projected representation is concatenated with a learned component-class embedding
+and fused using a shared network:
+fu = GELU (Wf[LN(vu), LN(Eτ(τ(u)))] + bf) .
+(25)
+Here, Eτ contains the learned embedding of the component class, and LN denotes
+layer normalization.
+The initialized token state is obtained through gated residual fusion:
+h(0)
+u
+= LN
+
+vu + σ(Wgfu + bg)
+⊙tanh(Wrfu + br)
+
+.
+(26)
+Here, ⊙denotes element-wise multiplication. The fusion weights Wf, Wg, Wr and
+their biases are shared across component classes. h(0)
+u
+is used for subsequent mes-
+sage passing. The three layer-normalization operations have independent parameters.
+Padded token states are masked to zero.
+3.2 Cross-level blocks
+At each hierarchical level, a child token c is associated with a parent token p, and C(p)
+denotes the set of children belonging to p. The compatibility score is
+s(hc, hp) = wT
+att softplus (Watt[hc, hp] + batt) + b′
+att.
+(27)
+The attention parameters are learned independently for each cross-level block. Scores
+are normalized over children sharing the same parent, giving the pooled child
+25
+
+
+representation:
+αcp =
+exp s(hc, hp)
+P
+c′∈C(p) exp s(hc′, hp),
+rp =
+X
+c∈C(p)
+αcphc.
+(28)
+The upward message is transformed and incorporated through a feature-wise
+sigmoid gate:
+gp = σ
+ W ↑
+g [hp, MLP↑(rp)] + b↑
+g
+
+,
+h+
+p = BN (hp + gp ⊙MLP↑(rp)) .
+(29)
+The updated parent then sends a transformed message to each child, using its current
+state after any preceding normalization. The downward update is
+gc = σ
+ W ↓
+g [hc, MLP↓(h+
+p )] + b↓
+g
+
+,
+h+
+c = BN
+ hc + gc ⊙MLP↓(h+
+p )
+
+.
+(30)
+Here, σ is the sigmoid function, and Wg and bg are learned gate parameters. Each
+MLP contains two linear layers with a Softplus hidden activation. Message, gate, and
+normalization parameters are independent between directions and cross-level blocks.
+Masked batch normalization uses current-batch statistics during training, and uses
+saved running means and variances during evaluation. Each normalization acts on all
+valid tokens, including those receiving no residual message.
+3.3 Three-body directed crystal graph convolution
+The same convolutional form is used at the atom, motif-node, and linker-node resolu-
+tions, with independent parameters and neighbor cutoffs for each graph. For receiver
+i, up to M periodic neighbors within cutoff rc are retained as directed edges j →i.
+The zero-translation self-edge is excluded.
+3.3.1 Radial and angular features
+For receiver i, let N(i) denote its retained incoming periodic edges. Indices j and k
+identify neighbor images. The distance dji is expanded in Q Gaussian radial basis
+functions:
+eji,q = exp
+
+−(dji −µq)2
+∆2
+
+,
+q = 1, . . . , Q.
+(31)
+Here, µq are uniformly spaced centers and ∆determines their spacing and Gaussian
+width. The radial feature vector is eji = [eji,1, . . . , eji,Q].
+For two distinct incoming periodic edges j →i and k →i, the angle between their
+displacement vectors is expanded as
+c(θjik) = [cos(θjik), . . . , cos(Kθθjik)].
+(32)
+Here, Kθ is the number of cosine angular harmonics. The triplet state is
+26
+
+
+tjik = softplus
+
+Wo softplus
+ Wihi + Wn(hj + hk)
++ Wr(eji + eki) + Wθc(θjik) + b
+
++ bo
+
+.
+(33)
+The matrices and biases are learned parameters. The neighbor projection Wn and
+radial projection Wr are shared between the two neighbor edges.
+Contributions are smoothly weighted using the neighbor cutoff rc:
+fc(d) =
+(
+1
+2 [cos(πd/rc) + 1] ,
+0 ≤d ≤rc,
+0,
+d > rc.
+(34)
+The angular context associated with edge j →i is
+wjik = fc(dji)fc(dki),
+aji =
+P
+k∈N (i)\{j} wjiktjik
+max
+
+1, P
+k∈N (i)\{j} wjik
+.
+(35)
+This context is combined with the receiver, sender and radial features in the directed
+message update.
+3.3.2 Directed message update
+The sender, receiver, radial, and angular representations are projected into filter and
+signal channels,
+
+fji
+sji
+
+= BN (We [hi, hj, eji, aji] + be) .
+(36)
+The directed message is
+mj→i = σ(fji) ⊙softplus(sji),
+(37)
+and the receiver state is updated as
+h′
+i = softplus
+
+hi + BN
+
+X
+j∈N (i)
+mj→i
+
+
+
+.
+(38)
+Here, BN denotes masked batch normalization.
+3.4 hierMOF-ALIGNN
+hierMOF-ALIGNN adapts the ALIGNN formulation [8, 9] to the atom, motif-node,
+and linker-node graphs. It retains the pretrained token inputs, component-class fusion,
+membership-based cross-level exchange, separate token pooling, and lattice Gram
+27
+
+
+embedding. At each resolution, distances and angle cosines are expanded in Gaus-
+sian basis functions and embedded into learned edge and angle representations. Each
+ALIGNN block first updates the spatial graph, then updates its angular line graph,
+whose vertices represent directed spatial edges sharing a receiver. Angular neighbor-
+hoods are capped by retaining the nearest available partner edges. Whereas three-body
+CGCNN incorporates angular context directly into spatial messages, the ALIGNN
+implementation maintains edge and angle states that evolve across successive blocks.
+Each resolution-specific ALIGNN stack is followed by additional edge-gated graph
+convolutions without line-graph updates.
+At the atomic resolution, cross-level exchange occurs between successive ALIGNN
+blocks and again after the additional graph convolutions. At the motif-node resolu-
+tion, motif-linker exchange follows each ALIGNN block, before the additional graph
+convolutions. The linker-node stack and its graph convolutions are followed by the
+final linker-to-motif update. Both variants then use the same pooling and prediction
+modules.
+28
+
+
+3.5 hierMOF hyperparameters
+Target values were standardized using training-set statistics. Pretrained latent fea-
+tures were standardized separately for each component class and feature using the
+training split. Periodic image bounds specify integer lattice translations in each direc-
+tion. Structures exceeding the token capacity were excluded rather than truncated.
+The earlier CGCNN baseline and its ablations used a prediction-head width of 128,
+four hidden layers, 200 epochs, and weight decay 10−5. The scaling experiments used
+the same width, depth, and epoch count, with weight decay 5 × 10−4.
+29
+
+
+Table S8: Hyperparameters of the hierMOF models for QMOF band-gap prediction.
+Triples refer to the atom, motif-node, and linker-node resolutions, respectively.
+Parameter
+hierMOF-CGCNN
+hierMOF-ALIGNN
+Representations and spatial graphs
+Hidden dimension
+64
+64
+Element-embedding dimension
+64
+64
+Component-class embedding dimension
+32
+32
+Convolutional blocks per resolution
+(2, 2, 2)
+(2, 2, 2)
+Additional graph-only layers
+(0, 0, 0)
+(1, 1, 1)
+Neighbor cutoffs (˚A)
+(4, 8, 15)
+(4, 8, 15)
+Maximum spatial neighbors
+(36, 24, 24)
+(36, 24, 24)
+Geometric features
+CGCNN radial start and spacing (˚A)
+(0.1, 0.1)
+-
+Cosine angular harmonics
+(8, 8, 8)
+-
+Triplet-network hidden dimensions
+(12, 16, 16)
+-
+ALIGNN distance basis functions
+-
+80
+ALIGNN angle-cosine basis functions
+-
+40
+ALIGNN feature-embedding dimension
+-
+64
+Backbone activation
+Softplus
+SiLU
+Pooling and prediction
+Pooled dimension per token class
+64
+64
+Lattice-embedding MLP widths
+(32, 32)
+(32, 32)
+Fusion MLP widths
+(64, 64)
+(64, 64)
+Prediction-head hidden width
+64
+64
+Prediction-head hidden layers
+2
+2
+Lattice and readout activation
+GELU
+GELU
+Masked batch-normalization epsilon
+10−5
+10−5
+Training
+Training/validation/test split
+80 : 10 : 10
+80 : 10 : 10
+Batch size
+4
+4
+Training epochs
+220
+220
+Optimizer
+AdamW
+AdamW
+Adam coefficients (β1, β2)
+(0.9, 0.999)
+(0.9, 0.999)
+Adam epsilon
+10−8
+10−8
+Peak learning rate
+5 × 10−4
+5 × 10−4
+Final learning rate
+2.5 × 10−5
+2.5 × 10−5
+Weight decay
+5 × 10−4
+5 × 10−4
+30
+
+
+3.6 hierMOF Ablation Study
+The node + linker and node + motif variants in Tables S9 and S10 remove motif and
+linker tokens, respectively, while retaining the atom graph. Learned token embeddings
+replace pretrained representations with chemical-type embeddings trained jointly with
+the predictor. The lattice ablation removes the global Gram descriptor but retains
+periodic neighbor construction. Pairwise interactions omit angular contributions at
+all resolutions. The full model uses node encoders pretrained on QMOF, WS24 and
+hMOF, with ZINC additionally included in linker and motif pretraining. The reduced-
+pretraining variants either use QMOF alone for both encoders or exclude ZINC from
+linker pretraining while retaining the node encoder. The downstream QMOF dataset
+is unchanged.
+Table S9: Ablation study of hierMOF-CGCNN for QMOF band-gap prediction. All
+results use the same seed and training epochs. Relative MAE increases are calculated
+with respect to the full model. The atom-free hierMOF-CGCNN variant removes the
+atom-level graph while retaining hierarchical information exchange between substruc-
+tures. In contrast, Flat substructure CGCNN operates on a single graph of nodes,
+linkers, and motifs without cross-level information exchange.
+Configuration
+Test MAE (eV)
+MAE increase (%)
+Full hierMOF-CGCNN
+0.2240
+-
+QMOF-only encoder pretraining
+0.2276
+1.6
+Node + motif hierarchy
+0.2339
+4.4
+QMOF + WS24 + hMOF encoder pretraining
+0.2359
+5.3
+Node + linker hierarchy
+0.2373
+5.9
+Pairwise interactions
+0.2431
+8.5
+Without lattice descriptor
+0.2435
+8.7
+hierMOF-CGCNN (no atom graph)
+0.2705
+20.8
+Flat substructures
+0.2917
+30.2
+Learned token embeddings
+0.2987
+33.3
+CGCNN
+0.3250
+45.1
+31
+
+
+Table S10: Ablation study of hierMOF-CGCNN for CO2 adsorption
+at 298 K and 2.5 bar on a 15,000-MOF hMOF subset. Test MAEs are
+in mol kg−1, with relative increases over the full model. All variants use
+the same 80:10:10 split and one seed. CGCNN L approximately matches
+the parameter count of hierMOF-CGCNN, whereas CGCNN S retains
+its atom-level graph settings without hierarchical or three-body inter-
+actions. hierMOF-CGCNN contains 492,024 trainable parameters. The
+atom-only CGCNN L uses five layers of width 140 and 492,059 parame-
+ters, approximately matching the full model. CGCNN S uses two layers
+of width 64 and 64,193 parameters, retaining the atom-level graph set-
+tings of hierMOF-CGCNN.
+Configuration
+Test MAE
+MAE increase (%)
+Full hierMOF-CGCNN
+0.4988
+-
+hierMOF-enc pretraining without ZINC
+0.5041
+1.1
+Without lattice descriptor
+0.5123
+2.7
+Node + motif hierarchy
+0.5263
+5.5
+Pairwise convolutions
+0.5492
+10.1
+Node + linker hierarchy
+0.6173
+23.8
+Learned token embeddings
+0.8070
+61.8
+CGCNN L
+1.1092
+122.4
+CGCNN S
+1.3583
+172.3
+32
+
+
+3.7 hierMOF benchmarking
+For hMOF adsorption prediction, separate models were trained for each gas and
+pressure using an 80/10/10 training, validation, and test split. Table S12 compares
+single-seed test MAEs for CO2 and CH4 adsorption at 298 K with published results.
+Gas, temperature, and pressure identify separate tasks and were not supplied as
+additional input features.
+Table S11: Comparison of reported QMOF band-gap prediction
+performance.
+Model
+Architecture
+MAE (eV)
+CGCNN
+Crystal GNN
+0.325
+ALIGNN [8, 10]
+Angular GNN
+0.224
+MOFormer [11]
+Transformer
+0.367 ± 0.005
+MOFTransformerscratch [11, 12]
+Transformer
+0.271
+MOFTransformerpretrain [11, 12]
+Transformer
+0.224
+MGT [10]
+Graph Transformer
+0.240
+hierMOF CGCNN
+Hierarchical GNN
+0.224 ±0.004
+hierMOF ALIGNN
+Hierarchical GNN
+0.214±0.003
+Table S12: Comparison of reported test MAEs for adsorption prediction on the
+hMOF dataset. Evaluation subsets and splits differ between studies, and the values
+are therefore not strictly directly comparable. All values are in mol kg−1.
+Model
+CO2 0.01 bar
+CO2 0.05 bar
+CO2 2.5 bar
+CH4 0.5 bar
+CGCNN [13]
+0.044
+0.115
+0.769
+0.121
+MMAGNN [13]
+0.037
+0.093
+0.465
+-
+ALIGNN [13]
+0.040
+-
+0.480
+-
+CGCNNpretrain [11]
+-
+0.110
+0.645
+0.099
+SOAP [11]
+-
+0.115
+0.666
+0.106
+hierMOF-CGCNN
+0.0317
+0.0789
+0.3462
+0.0586
+hierMOF-ALIGNN
+0.0339
+0.0797
+0.3682
+0.0639
+33
+
+
+Table S13: WS24 water-stability classification performance. Our results are
+mean ± sample standard deviation over three seeds, using shared 80:10:10
+train/validation/test splits within each seed on retained MOFs.
+Model
+Accuracy (%)
+Macro-F1
+Balanced accuracy (%)
+hierMOF-ALIGNN
+68.40 ± 7.38
+0.585 ± 0.116
+56.66 ± 8.73
+hierMOF-CGCNN
+66.23 ± 2.25
+0.591 ± 0.040
+59.72 ± 7.00
+ALIGNN
+60.61 ± 7.38
+0.502 ± 0.086
+50.77 ± 8.25
+CGCNN
+56.28 ± 5.41
+0.482 ± 0.065
+49.42 ± 4.92
+3.8 Water-stability classification
+hierMOF was adapted to WS24 by replacing the scalar regression output with four log-
+its while retaining the backbone, pooling, and hierarchical representations. The classes,
+in order, are unstable, low kinetic stability, high kinetic stability, and thermodynamic
+stability. Class probabilities are obtained by softmax,
+pmc =
+exp(ℓmc)
+P4
+k=1 exp(ℓmk)
+.
+(39)
+Here, m indexes MOFs, c indexes the four classes, and ℓmc is the corresponding output
+logit. The predicted class is
+bym = arg max
+c∈{1,2,3,4}
+pmc.
+(40)
+Labels were treated categorically, without target standardization or an ordinal loss.
+Class imbalance was addressed by weighted cross-entropy, with label smoothing:
+L(m)
+cls = −wym
+4
+X
+c=1
+h
+(1 −ε)1(c = ym) + ε
+4
+i
+log pmc.
+(41)
+Here, ym is the observed class of MOF m, 1 is the indicator function, and ε is
+the label-smoothing coefficient. Class weights were calculated from training labels as
+wc = Ntr/(4nc), where Ntr is the training-set size and nc is the number of training
+examples in class c. The training loss is averaged over examples without normaliza-
+tion by the sum of their weights. Validation and test cross-entropy are unweighted and
+unsmoothed.
+The runs reported in Table S13 use class-stratified 80/10/10 splits and three seeds.
+All four models share the same partitions within each seed, while both partition mem-
+bership and predictor initialization vary between seeds. No experimental exposure
+conditions were supplied as input features. Accuracy is the fraction of correct pre-
+dictions. Macro-F1 is the unweighted mean of the four class-specific F1 scores, and
+balanced accuracy is the mean class recall. Reported uncertainties are sample standard
+deviations across the three runs, not confidence intervals.
+34
+
+
+4 hierMOF-int
+hierMOF-int evaluates the dependence of trained hierMOF predictions on normalized
+pretrained motif, linker, and inorganic-node representations before projection and mes-
+sage passing. For T tokens, these representations are collected in H = (h1, . . . , hT ).
+Writing the normalized prediction as
+ey = F(H, Ω),
+(42)
+Ωcollects the fixed atomic inputs, coordinates, periodic cell, connectivity, and
+hierarchical assignments. Model parameters and all other inputs remain fixed dur-
+ing attribution, while downstream hidden states are recomputed whenever token
+representations change.
+4.1 Reference representations
+Reference vectors are computed as occurrence-weighted means of normalized training-
+set representations, separately for each component class c:
+µc = 1
+Nc
+Nc
+X
+n=1
+h(c)
+n ,
+(43)
+where Nc is the number of training-token occurrences belonging to class c, and h(c)
+n
+is
+the normalized representation of its n-th occurrence. The classes are motifs, linkers,
+and nodes. References are not conditioned on chemical identity.
+For a selected token t, the reference H0
+t is constructed by replacing its represen-
+tation with the corresponding component-class mean µτ(t), where τ(t) identifies its
+class:
+H0
+t =
+ h1, . . . , ht−1, µτ(t), ht+1, . . . , hT
+
+.
+(44)
+Each physical substructure has one input token in the reference cell. Periodicity is rep-
+resented through graph connectivity rather than explicitly replicated tokens. All other
+token representations and structural inputs remain unchanged. Motif replacement
+retains the parent-linker input, while linker replacement retains the motif inputs. These
+representation-level interventions are not hierarchy-consistent chemical substitutions,
+and the mean references need not correspond to realizable fragments.
+4.1.1 Conditional Integrated Gradients
+Conditional Integrated Gradients (IG) [14] interpolates between the reference and
+observed token representations:
+Ht(α) = H0
+t + α
+ H −H0
+t
+
+,
+α ∈[0, 1].
+(45)
+35
+
+
+Only the selected token t changes along the path. The normalized attribution of feature
+ℓof token t is
+atℓ=
+ htℓ−µτ(t),ℓ
+ Z 1
+0
+∂F(H, Ω)
+∂htℓ
+
+H=Ht(α)
+dα,
+(46)
+where htℓand µτ(t),ℓdenote the corresponding components of the observed represen-
+tation and its reference mean.
+The integral is approximated using K-point midpoint quadrature:
+atℓ≈htℓ−µτ(t),ℓ
+K
+K
+X
+j=1
+∂F(H, Ω)
+∂htℓ
+
+H=Ht(αj)
+,
+αj = j −1
+2
+K
+.
+(47)
+We use K = 256 midpoint steps. The normalized token attribution is obtained by
+summing over its input features and converted to physical property units using the
+target standard deviation σy:
+at =
+X
+ℓ
+atℓ,
+At = σyat.
+(48)
+By IG completeness, at equals the difference between the normalized predictions
+F(H, Ω) and F(H0
+t , Ω), up to numerical integration error. This provides a numerical
+consistency check rather than an independent test of chemical faithfulness. Scores from
+separate conditional interventions are not additive. Joint IG is reported separately for
+comparison and replaces all eligible token representations with their component-class
+means.
+36
+
+
+4.2 Assessment of hierMOF-int attributions
+Attributions were evaluated on the QMOF test sets for hierMOF-CGCNN and
+hierMOF-ALIGNN. Predictor weights, pretrained encoders, and saved normalization
+statistics were fixed. Reference representations were estimated solely from training
+inputs.
+Reproducibility and model dependence.
+Attribution seeds 0 and 1 were compared for the same checkpoint and test struc-
+tures using matched physical-instance scores, pooled Spearman correlation, and sign
+agreement (Table S14). Parameter randomization [15] replaced either the final linear
+output layer or all floating predictor parameters with zero-mean Gaussian draws scaled
+by each original tensor’s standard deviation, with a 0.02 fallback for near-constant
+tensors. Encoders and saved running moments were retained. Output-layer random-
+ization retained strong signed attribution agreement for CGCNN (ρ = 0.901) but not
+ALIGNN (ρ = −0.079), showing that resetting the final layer alone does not necessarily
+remove attribution rankings inherited from the trained representation. Full-predictor
+randomization reduced agreement for both models (ρ = 0.080 and 0.067, respectively),
+supporting dependence on learned predictor parameters.
+Table S14: Fixed-predictor repeats and conditional-IG param-
+eter randomization.
+CGCNN
+ALIGNN
+Comparison
+ρ
+Sign (%)
+ρ
+Sign (%)
+Conditional IG repeat
+1.000
+100.0
+1.000
+100.0
+Output-layer randomization
+0.901
+92.6
+-0.079
+50.6
+Full-predictor randomization
+0.080
+53.1
+0.067
+52.0
+Comparisons
+use
+75,276
+CGCNN
+or
+75,590
+ALIGNN
+matched
+physical
+instances. ρ is the pooled Spearman correlation of signed scores. Sign agree-
+ment is the percentage of matched scores with the same sign.
+Numerical integration.
+Conditional-IG completeness [14] was assessed using
+rt =
+F(H, Ω) −F(H0
+t , Ω) −at
+
+max (|F(H, Ω) −F(H0
+t , Ω)| , 10−6).
+(49)
+Here, at is the conditional-IG attribution in normalized target units. The tolerance
+was rt ≤0.05. Joint IG instead compares the summed attributions with the predic-
+tion difference relative to the joint reference (Table S15). Integration sensitivity was
+37
+
+
+assessed at 128 and 256 steps for both predictors, and at 256 and 512 steps. A score
+was considered stable when
+A(n)
+t
+−A(m)
+t
+ ≤10−4 eV + 0.05
+A(n)
+t
+ ,
+n > m,
+(50)
+where n and m denote the numbers of integration steps.
+Table S15: Numerical IG completeness.
+Predictor
+Method
+Steps
+95th residual (%)
+Within 5% (%)
+CGCNN
+Conditional IG
+256
+1.496
+98.17
+CGCNN
+Joint IG
+256
+3.653
+96.42
+CGCNN
+Conditional IG
+512
+0.358
+99.49
+CGCNN
+Joint IG
+512
+0.540
+99.18
+ALIGNN
+Conditional IG
+256
+1.133
+98.76
+ALIGNN
+Joint IG
+256
+1.522
+98.21
+ALIGNN
+Conditional IG
+512
+0.464
+99.46
+ALIGNN
+Joint IG
+512
+0.526
+99.49
+Residuals measure the discrepancy between the summed IG scores and the corre-
+sponding prediction difference, not error against the target property. Conditional IG
+has one observation per physical instance and joint IG one per MOF.
+38
+
+
+4.3 hierMOF-int analysis of QMOF band gap
+H
+C
+N
+O
+Cu
+N1
+N2
+L1
+L2
+L3
+L4
+M1
+M2
+M3
+M4
+M5
+M6
+-0.07
+-0.035
+0
+0.035
+0.07
+Conditional IG (eV), common symmetric linear color scale
+Inorganic fragments
+N1 Cu
+N2 Cu
+Organic linkers
+L1
+L2
+L3
+L4
+Pyrazine ring motifs
+M1 (L1)
+M2 (L2)
+Carboxylate motifs
+M3 (L3)
+M5 (L4)
+Tetrazole ring motifs
+M4 (L3)
+M6 (L4)
+−0.15
+−0.10
+−0.05
+0.00
+Conditional IG (eV)
+4,4'-Bipyridine
+Terephthalate
+Oxalate
+Fused N-
+heteroaromatic
+Pyridine
+−0.04
+−0.02
+0.00
+0.02
+0.04
+Conditional IG (eV)
+Carboxylate
+O atom motif
+Alkyl
+Benzene ring
+Pyridine ring
+−0.1
+0.0
+Conditional IG (eV)
+Zn
+Cd
+Cu
+Ag
+Al
+A)
+Atomic structure
+Linker-node
+Motifs
+B)
+Box: middle 50%, median line, 10-90% whiskers
+Fig. S13: Interpretation of MOF band-gap predictions using hierMOF-int
+for the hierMOF-ALIGNN model. A) Example decomposition of a Cu frame-
+work qmof-d64d83c. Colored backgrounds show each substructure’s conditional IG
+contribution to the band gap. The same symmetric linear color scale is used across all
+hierarchical levels. Labels identify individual inorganic fragments (N), organic link-
+ers ((L)), and motifs ((M)), with each motif associated with its parent linker. Other
+hierarchy-level inputs remain fixed. B) Attribution distributions for the five most
+frequent eligible linkers (left), motif types (middle), and metals present in inorganic
+fragments (right), across test set MOFs. Node scores are pooled by present metal,
+not individual node topology. Boxes span the 25th to 75th percentiles, internal lines
+indicate medians and whiskers span the 10th to 90th percentiles. Scores are reference-
+dependent and nonadditive.
+The reported QMOF analyses used 1,954 structures (full test set). Illustrative
+structures were selected separately for readable geometry and prediction errors below
+0.1 eV. Additional hierMOF-int analyses complement the hierMOF-ALIGNN results
+presented in the main text. Figure S15 shows conditional IG attribution maps for a
+broader set of QMOF structures, illustrating how linker, motif, and inorganic-node
+contributions vary across chemically distinct frameworks. Figure S13 presents the
+corresponding analysis for hierMOF-CGCNN.
+4.4 hierMOF-int analysis of hMOF adsorption
+The reported hMOF analyses used 855 test structures. Illustrative structures were
+selected separately for readable geometry and prediction errors below 0.1 mol/kg.
+39
+
+
+H
+C
+O
+P
+Zn
+N1
+N2
+L1
+L2
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+M9
+M10
+M11
+M12
+-0.17
+-0.085
+0
+0.085
+0.17
+Conditional IG (eV), common symmetric linear color scale
+Inorganic fragments
+N1 Zn
+N2 Zn
+Organic linkers
+L1
+L2
+Phosphonate motifs
+M1 (L1)
+M2 (L1)
+M7 (L2)
+M8 (L2)
+Alkyl motifs
+M3 (L1)
+M4 (L1)
+M5 (L1)
+M6 (L1)
+M9 (L2)
+M10 (L2)
+M11 (L2)
+M12 (L2)
+−0.10
+−0.05
+0.00
+0.05
+Conditional IG (eV)
+4,4'-Bipyridine
+Terephthalate
+Oxalate
+Fused N-
+heteroaromatic
+2,2'-Bipyridine
+−0.10
+−0.05
+0.00
+0.05
+Conditional IG (eV)
+Carboxylate
+O atom motif
+Alkyl
+Benzene ring
+Pyridine ring
+−0.2
+−0.1
+0.0
+Conditional IG (eV)
+Zn
+Cd
+Cu
+Al*
+Ag
+A)
+Atomic structure
+Linker-node
+Motifs
+B)
+Box: middle 50%, median line, 10-90% whiskers
+* Fewer than 95% pass the 5% completeness tolerance
+Fig. S14: Interpretation of MOF band-gap predictions using hierMOF-
+int for the hierMOF-CGCNN model. A) Example decomposition of a Zn-
+phosphonate framework qmof-5a9cc08 into the atomic structure, organic linkers,
+nodes, and linker motifs. Colored backgrounds show the conditional IG contribution
+of each physical substructure to the band gap. The same symmetric linear color scale
+is used across all hierarchical levels. Labels identify individual inorganic fragments
+((N)), organic linkers ((L)), and motifs ((M)), with each motif associated with its par-
+ent linker. Other hierarchy-level inputs remain fixed. B) Attribution distributions for
+the five most frequent eligible linkers (left), motif types (middle) and metals present in
+inorganic fragments (right), across test set MOFs. Node scores are pooled by present
+metal, not individual node topology. Boxes span the 25th to 75th percentiles, internal
+lines indicate medians and whiskers span the 10th to 90th percentiles.
+Conditional IG was evaluated for CO2 uptake at 298 K and 2.5 bar using 256 mid-
+point steps and training-mean references for each token kind. Population plots weight
+physical instances equally and rank groups by distinct-MOF frequency (minimum 20
+MOFs). Linkers are connected, carbon-containing graphs with at least six heavy atoms.
+Graph aliases are pooled only if hydrogen counts and formal charge agree. Node scores
+are pooled by metal presence and describe whole fragments.
+For comparisons between predictors, we use the same held-out structures and retain
+scores that satisfy the 5% relative completeness criterion. Mean alkyne scores correlate
+negatively with pore-limiting diameter (ALIGNN ρ = −0.462, CGCNN ρ = −0.301).
+For each parent linker containing both motif types, the alkyl-minus-alkyne contrast is
+the mean conditional IG score of its alkyl motifs minus the mean score of its alkyne
+motifs. We average these linker-level differences within each MOF and then weight
+MOFs equally in the reported mean. The mean contrast is positive for both predictors
+(Table S16). This means that alkyl motifs received higher attribution scores on average
+in this matched comparison.
+40
+
+
+Table S16: Matched-context conditional-IG summaries. Pore correlations
+use per-MOF mean alkyne scores. Alkyl-minus-alkyne contrasts are averaged
+within parent linkers and then within MOFs. Both models use the same 64
+MOFs and the same completeness-passing instances for the contrast. Intervals
+use 3,000 whole-MOF bootstrap resamples.
+Statistic
+CGCNN
+ALIGNN
+Mean alkyl-minus-alkyne contrast (mol/kg)
+0.0678
+0.1062
+95% bootstrap interval
+[0.0463, 0.0885]
+[0.0724, 0.1428]
+Alkyne score vs. pore diameter, Spearman ρ
+−0.301
+−0.462
+MOFs with both carboxylate score signs
+421/842
+503/843
+H
+C
+N
+O
+Zn
+N1
+N2
+N3
+L1
+L2
+L3
+L4
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+M9
+M10
+M11
+M12
+-0.51
+-0.1
+-0.01
+0
+0.01
+0.1
+0.51
+Conditional IG (eV), common symmetric-log color scale
+Inorganic fragments
+N1  Zn
+N2  Zn
+N3  Zn
+Linkers
+L1  C14H6NO63 −
+L2  C14H6NO63 −
+L3  Water-like
+L4  Water-like
+Motifs (parent linker)
+M1  Carboxylate (L1)
+M2  Carboxylate (L1)
+M3  Carboxylate (L1)
+M4  Benzene ring (L1)
+M5  Pyridine ring (L1)
+M6  Carboxylate (L2)
+M7  Carboxylate (L2)
+M8  Carboxylate (L2)
+M9  Benzene ring (L2)
+M10  Pyridine ring (L2)
+M11  O atom motif (L3)
+M12  O atom motif (L4)
+qmof-11abec0  |  IKENAP_FSR
+Atomic structure
+Linker-node
+Motifs
+Fig. S15: hierMOF-int attribution maps for eight selected held-out QMOF
+structures evaluated using hierMOF-ALIGNN. Each example shows the atomic
+structure (left), node-linker attributions (center), and linker-motif attributions (right).
+Blue and red indicate negative and positive conditional IG scores relative to the cor-
+responding hierarchy-level training-mean reference, with other hierarchy inputs fixed.
+All examples share color scale from −0.51 to +0.51 eV, linear within ±0.01 eV. Labels
+N, L, and M identify inorganic fragments, linkers, and motifs, respectively. Motif
+labels specify their parent linker. Scores are reference-dependent and nonadditive and
+should not be interpreted as causal chemical-substitution effects.
+41
+
+
+H
+C
+N
+Cu
+N1
+L1
+L2
+L3
+L4
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+M9 M10
+-0.51
+-0.1
+-0.01
+0
+0.01
+0.1
+0.51
+Conditional IG (eV), common symmetric-log color scale
+Inorganic fragments
+N1  Cu
+Linkers
+L1  C5H6N2
+L2  C5H6N2
+L3  C2N3−
+L4  C2N3−
+Motifs (parent linker)
+M1  Alkyl (L1)
+M2  Pyrimidine ring (L1)
+M3  Alkyl (L2)
+M4  Pyrimidine ring (L2)
+M5  Nitrile (L3)
+M6  Nitrile (L3)
+M7  N atom motif (L3)
+M8  Nitrile (L4)
+M9  Nitrile (L4)
+M10  N atom motif (L4)
+qmof-3c5676c  |  PEBMEQ_FSR
+Atomic structure
+Linker-node
+Motifs
+H
+C
+N
+O
+Cd
+N1
+N2
+L1
+L2
+L3
+L4
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+-0.51
+-0.1
+-0.01
+0
+0.01
+0.1
+0.51
+Conditional IG (eV), common symmetric-log color scale
+Inorganic fragments
+N1  Cd
+N2  Cd
+Linkers
+L1  C8H7N3
+L2  C8H7N3
+L3  Oxalate
+L4  Oxalate
+Motifs (parent linker)
+M1  Pyridine ring (L1)
+M2  Pyrazole ring (L1)
+M3  Pyridine ring (L2)
+M4  Pyrazole ring (L2)
+M5  Carboxylate (L3)
+M6  Carboxylate (L3)
+M7  Carboxylate (L4)
+M8  Carboxylate (L4)
+qmof-dbfd3f6  |  DUHLIC_FSR
+Atomic structure
+Linker-node
+Motifs
+H
+C
+N
+O
+Co
+N1
+N2
+L1
+L2
+L3
+L4
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+M9
+M10
+-0.51
+-0.1
+-0.01
+0
+0.01
+0.1
+0.51
+Conditional IG (eV), common symmetric-log color scale
+Inorganic fragments
+N1  Co
+N2  Co
+Linkers
+L1  C8H5NO42 −
+L2  C8H5NO42 −
+L3  Water-like
+L4  Water-like
+Motifs (parent linker)
+M1  Primary amine (L1)
+M2  Benzene ring (L1)
+M3  Carboxylate (L1)
+M4  Carboxylate (L1)
+M5  Primary amine (L2)
+M6  Benzene ring (L2)
+M7  Carboxylate (L2)
+M8  Carboxylate (L2)
+M9  O atom motif (L3)
+M10  O atom motif (L4)
+qmof-186abaa  |  RIZJAM_FSR
+Atomic structure
+Linker-node
+Motifs
+42
+
+
+H
+C
+N
+O
+Ni
+N1
+N2
+L1
+L2
+L3
+L4
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+-0.51
+-0.1
+-0.01
+0
+0.01
+0.1
+0.51
+Conditional IG (eV), common symmetric-log color scale
+Inorganic fragments
+N1  Ni
+N2  Ni
+Linkers
+L1  C4H10N2
+L2  C4H10N2
+L3  Terephthalate
+L4  Terephthalate
+Motifs (parent linker)
+M1  Piperazine ring (L1)
+M2  Piperazine ring (L2)
+M3  Carboxylate (L3)
+M4  Carboxylate (L3)
+M5  Benzene ring (L3)
+M6  Carboxylate (L4)
+M7  Carboxylate (L4)
+M8  Benzene ring (L4)
+qmof-5038232  |  TIBQAX_FSR
+Atomic structure
+Linker-node
+Motifs
+H
+C
+N
+O
+Ag
+N1
+L1
+L2
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+-0.51
+-0.1
+-0.01
+0
+0.01
+0.1
+0.51
+Conditional IG (eV), common symmetric-log color scale
+Inorganic fragments
+N1  Ag2
+Linkers
+L1  C13H8NO4−
+L2  C13H8NO4−
+Motifs (parent linker)
+M1  Carboxylate (L1)
+M2  Pyridine ring (L1)
+M3  Benzene ring (L1)
+M4  Carboxylic acid (L1)
+M5  Carboxylate (L2)
+M6  Pyridine ring (L2)
+M7  Benzene ring (L2)
+M8  Carboxylic acid (L2)
+qmof-29a38ad  |  RUNGUE_FSR
+Atomic structure
+Linker-node
+Motifs
+H
+C
+O
+Pr
+N1
+L1
+L2
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+M9
+M10
+-0.51
+-0.1
+-0.01
+0
+0.01
+0.1
+0.51
+Conditional IG (eV), common symmetric-log color scale
+Inorganic fragments
+N1  Pr2
+Linkers
+L1  C10H3O83 −
+L2  C10H3O83 −
+Motifs (parent linker)
+M1  Carboxylate (L1)
+M2  Carboxylate (L1)
+M3  Carboxylate (L1)
+M4  Benzene ring (L1)
+M5  Carboxylic acid (L1)
+M6  Carboxylate (L2)
+M7  Carboxylate (L2)
+M8  Carboxylate (L2)
+M9  Benzene ring (L2)
+M10  Carboxylic acid (L2)
+qmof-d5145e0  |  TINCAV_FSR
+Atomic structure
+Linker-node
+Motifs
+43
+
+
+H
+C
+N
+O
+S
+Rb
+N1
+L1
+L2
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+-0.51
+-0.1
+-0.01
+0
+0.01
+0.1
+0.51
+Conditional IG (eV), common symmetric-log color scale
+Inorganic fragments
+N1  Rb2
+Linkers
+L1  C4H3N2O2S−
+L2  C4H3N2O2S−
+Motifs (parent linker)
+M1  O atom motif (L1)
+M2  O atom motif (L1)
+M3  Pyrimidine ring (L1)
+M4  S (L1)
+M5  O atom motif (L2)
+M6  O atom motif (L2)
+M7  Pyrimidine ring (L2)
+M8  S (L2)
+qmof-1ed0a7d  |  HOPMOQ_FSR
+Atomic structure
+Linker-node
+Motifs
+6
+12
+18
+24
+Pore-limiting diameter (Å)
+−0.6
+−0.3
+0.0
+0.3
+Mean alkyne conditional IG (mol/kg)
+ALIGNN
+n = 493, ρ = −0.462
+6
+12
+18
+24
+Pore-limiting diameter (Å)
+−0.8
+−0.4
+0.0
+0.4
+0.8
+Mean alkyne conditional IG (mol/kg)
+CGCNN
+n = 482, ρ = −0.301
+0.00
+0.08
+0.16
+0.24
+Alkyl minus alkyne conditional score (mol/kg)
+ALIGNN
+CGCNN
+0
+20
+40
+60
+80
+100
+MOFs with both carboxylate score signs (%)
+ALIGNN
+CGCNN
+Fig. S16: Matched hMOF context analyses. Each point in the top row is one MOF.
+The bottom row shows the within-parent alkyl-minus-alkyne contrasts and the fraction
+of MOFs with opposite carboxylate signs among those with at least two qualifying
+scores exceeding 0.001 mol/kg in magnitude.
+44
+
+
+H
+C
+O
+Zn
+Atomic structure
+Linker-node
+N1
+L1
+L2
+L3
+Motifs
+M1
+M2
+M3
+M4
+M5
+M6
+M7
+M8
+M9
+−0.075−0.050−0.025 0.000 0.025 0.050 0.075
+Conditional IG (mol/kg)
+hMOF-4969
+Fig. S17: Labeled ALIGNN attribution map for the main-text example hMOF-4969.
+The uptake prediction error is below 0.1 mol/kg, and all displayed scores meet the 5%
+relative completeness criterion. The finite projection preserves internal fragment bonds
+and omits six interfragment periodic closure edges. Scores are reference-dependent and
+nonadditive.
+45
+
+
+References
+[1] Terrones, G.G., Huang, S.-P., Rivera, M.P., Yue, S., Hernandez, A., Kulik, H.J.:
+Metal–Organic framework stability in water and harsh environments from Data-
+Driven models trained on the diverse WS24 data set. J. Am. Chem. Soc. 146(29),
+20333–20348 (2024)
+[2] Wilmer, C.E., Leaf, M., Lee, C.Y., Farha, O.K., Hauser, B.G., Hupp, J.T., Snurr,
+R.Q.: Large-scale screening of hypothetical metal–organic frameworks. Nature
+Chemistry 4(2), 83–89 (2012)
+[3] Rosen, A.S., Iyer, S.M., Ray, D., Yao, Z., Aspuru-Guzik, A., Gagliardi, L.,
+Notestein, J.M., Snurr, R.Q.: Machine learning the quantum-chemical proper-
+ties of metal organic frameworks for accelerated materials discovery. Matter 4(5),
+1578–1597 (2021) https://doi.org/10.1016/j.matt.2021.02.015
+[4] G´omez-Bombarelli, R., Wei, J.N., Duvenaud, D., Hern´andez-Lobato, J.M.,
+S´anchez-Lengeling, B., Sheberla, D., Aguilera-Iparraguirre, J., Hirzel, T.D.,
+Adams, R.P., Aspuru-Guzik, A.: Automatic chemical design using a data-driven
+continuous representation of molecules. ACS Central Science 4(2), 268–276 (2018)
+https://doi.org/10.1021/acscentsci.7b00572
+https://pubs.acs.org/acscii/article-
+pdf/4/2/268/7292257/oc7b00572.pdf
+[5] Irwin, J.J., Sterling, T., Mysinger, M.M., Bolstad, E.S., Coleman, R.G.: Zinc:
+A free tool to discover chemistry for biology. Journal of Chemical Informa-
+tion and Modeling 52(7), 1757–1768 (2012) https://doi.org/10.1021/ci3001277
+https://pubs.acs.org/jcisd8/article-pdf/52/7/1757/18004343/ci3001277.pdf
+[6] Landrum, G.: Rdkit: Open-source cheminformatics software (2025)
+[7] Campello, R.J.G.B., Moulavi, D., Sander, J.: Density-based clustering based on
+hierarchical density estimates. In: Pei, J., Tseng, V.S., Cao, L., Motoda, H., Xu, G.
+(eds.) Advances in Knowledge Discovery and Data Mining, pp. 160–172. Springer,
+Berlin, Heidelberg (2013)
+[8] Choudhary, K., DeCost, B.: Atomistic line graph neural network for improved
+materials property predictions. npj Computational Materials 7(1), 185 (2021)
+[9] Choudhary, K., Yildirim, T., Siderius, D.W., Kusne, A.G., McDannald, A., Ortiz-
+Montalvo, D.L.: Graph neural network predictions of metal organic framework
+co2 adsorption properties. Computational Materials Science 210, 111388 (2022)
+https://doi.org/10.1016/j.commatsci.2022.111388
+[10] Anselmi, M., Slabaugh, G., Crespo-Otero, R., Di Tommaso, D.: Molecu-
+lar graph transformer: stepping beyond alignn into long-range interactions.
+Digital Discovery 3(5), 1048–1057 (2024) https://doi.org/10.1039/d4dd00014e
+https://pubs.rsc.org/dd/article-pdf/3/5/1048/9675752/d4dd00014e.pdf
+46
+
+
+[11] Cao, Z., Magar, R., Wang, Y., Barati Farimani, A.: MOFormer: Self-Supervised
+transformer model for Metal–Organic framework property prediction. J. Am.
+Chem. Soc. 145(5), 2958–2967 (2023)
+[12] Kang, Y., Park, H., Smit, B., Kim, J.: A multi-modal pre-training transformer
+for universal transfer learning in metal–organic frameworks. Nature Machine
+Intelligence 5(3), 309–318 (2023)
+[13] Teng, Y., Tan, H., Huang, W., Shan, G.: Atomic-level interpretable multimodal
+graph neural network for predicting carbon dioxide adsorption in metal-organic
+frameworks. Communications Physics 8(1), 491 (2025)
+[14] Sundararajan, M., Taly, A., Yan, Q.: Axiomatic attribution for deep networks. In:
+Precup, D., Teh, Y.W. (eds.) Proceedings of the 34th International Conference
+on Machine Learning. Proceedings of Machine Learning Research, vol. 70, pp.
+3319–3328 (2017)
+[15] Adebayo, J., Gilmer, J., Muelly, M., Goodfellow, I., Hardt, M., Kim, B.: Sanity
+checks for saliency maps. In: Proceedings of the 32nd International Conference
+on Neural Information Processing Systems. NIPS’18, pp. 9525–9536, Red Hook,
+NY, USA (2018)
+47

@@ -1,0 +1,2987 @@
+Title: Recovering from Averages: An Inverse Problem Perspective on Machine-Learning Interatomic Potentials
+
+URL Source: https://arxiv.org/pdf/2611.26819v1
+
+Published Time: Fri, 11 Dec 2026 18:24:59 GMT
+
+Number of Pages: 30
+
+Markdown Content:
+RECOVERING FROM AVERAGES: AN INVERSE PROBLEM PERSPECTIVE ON MACHINE LEARNING INTERATOMIC POTENTIALS 
+
+TINA TORABI †∗ , CHEUK HIN HO † , CHRISTOPH ORTNER † , AND RUO NING QIU ‡
+
+Abstract. Machine learning interatomic potentials (MLIPs) approximate the potential energy surface of atomistic systems from quantum-mechanical reference data and enable molecular simula-tion at near-ab-initio accuracy at a fraction of the cost. Since they are fitted to total energies and forces, it is not obvious what is estimated: the total energy or the many-body potentials from which it is assembled. Mathematically, this can be formulated as a question whether a function can be recovered from averages of its values over random clusters. We study it for a linear model of fixed correlation order in simplified statistical setting. We show that, in the population limit, the poten-tial is identifiable in a natural weighted Sobolev space, and derive finite-sample recovery guarantees. Numerical experiments for pair, three-body, and four-body models support the theory. 
+
+Key words. machine learning interatomic potentials, many-body expansion, inverse problems, least squares, identifiability, sample complexity, Christoffel function 
+
+MSC codes. 65D15, 62J05, 65C20, 41A10 
+
+1. Introduction. Machine learning interatomic potentials (MLIPs) [4, 9] ap-proximate the potential energy surface of an atomistic system by a model fitted to quantum-mechanical reference data, typically obtained from density functional theory (DFT) [11]. They reach near-DFT accuracy at a small fraction of the cost and have become a standard tool in molecular simulation. The state of the art is dominated by equivariant graph neural networks (EGNNs) [3, 2], but even linear models such as the moment tensor potential [14], SNAP [15], and the atomic cluster expansion [9, 10] remain competitive [12] for many applications. These linear MLIPs express the total energy of a configuration R as a many-body expansion (some but not all EGNNs do so implicitly )
+
+E(R) = 
+
+> νmax
+
+X
+
+> ν=1
+
+X  
+
+> c∈ePν(R)
+
+eV (ν)(c),
+
+where ePν (R) is the set of clusters of ν + 1 atoms within a cutoff radius and eV (ν) is a ( ν + 1)-body potential. The training data consist of total energies E(R) and forces 
+
+−∇ E(R) for a set of configurations. Each observation is therefore a sum of many evaluations of the unknown potentials eV (ν). We refer to the problem of estimating the eV (ν) from such data as recovery from averages .This raises the question which object a fit to energies and forces identifies. The total energy is observed directly, and predictive accuracy for E is the standard measure of success [13, 12, 16]. The potentials eV (ν) are not observed. A fit identifies them only if the map from the potentials to the observations is injective. This distinction matters in practice: in simulation, the behaviour of the model, especially out-of-distribution, is determined by the potentials and their derivatives, not by its accuracy 
+
+> ∗
+
+Department of Mathematics, University of British Columbia, Vancouver, BC V6T 1Z2, Canada. (torabit@math.ubc.ca, corresponding author) 
+
+> †
+
+Department of Mathematics, University of British Columbia, Vancouver, BC V6T 1Z2, Canada. 
+
+> ‡
+
+Department of Mathematics, University of California San Diego, La Jolla, CA, USA; and De-partment of Mathematics and Statistics, San Diego State University, San Diego, CA, USA. 1arXiv:2611.26819v1 [math.NA] 19 Nov 2026 2 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+on the training labels. The questions we address are whether, and in which norm, the potentials eV (ν) can be recovered from energy and force observations, and whether the averaging over many clusters in each observation comes at a price of requiring more data when each observation aggregates more clusters? We study this in a simplified setting: a linear model of a single correlation order 
+
+ν, and training configurations whose clusters are independent samples from a cluster distribution ρ. Energy observations are then averages of eV (ν) over the K clusters of a configuration, and force observations are averages of its derivatives. Our results are as follows: In the population limit, the least-squares loss for energy observations is an 
+
+L2(ρ)-type norm of the error. Adding force observations adds control of the deriva-tives; the loss then becomes a weighted Sobolev-type norm. These results demonstrate that eV (ν) is indeed identifiable from aggregate observations. Finite-sample recovery guarantees follow from the general framework of Adcock et al. [1]. The worst-case guarantees grow with the number of clusters per observation, but the expected obser-vation size does not, and numerical experiments for pair, three-body, and four-body potentials confirm the latter. 
+
+Related work. Our analysis is a direct application of the theory of least-squares approximation from random samples [6, 7, 1], which admits general linear observation operators and several observation types. The novelty of our work lies in the obser-vation operators: each sample is an average over many clusters, and the resulting population geometry and variation differ from those of point evaluations. The re-sults apply whenever a global quantity is learned from a sum of local contributions. The machine learning literature on learning from aggregate observations [18] treats a related problem: Zhang et al. characterize when maximum-likelihood estimators recover individual-level parameters from aggregate supervision, up to the equivalence induced by the aggregation. We instead ask which norm governs stable recovery and how the required number of configurations depends on the number of clusters per observation and on the model dimension. In the MLIP literature the questions of identifiability and stability have received little attention; the emphasis is on predictive accuracy [13, 12, 16]. 
+
+Scope and limitations. The analysis is restricted to a single correlation order, lin-ear approximation spaces, and independent clusters with a fixed, or bounded random, number of clusters per observation. Realistic MLIPs combine several body orders, and training data generated from molecular dynamics trajectories are correlated. The single-order i.i.d. setting isolates the recovery-from-averages structure and allows the induced geometry to be characterized exactly and with elementary methods. 
+
+Outline. Section 2 formulates the problem: many-body potentials, energy and force observations, the statistical model, and the least-squares estimator. Section 3 identifies the population geometry and the Gram matrix, and establishes finite-sample recovery guarantees. Section 4 presents the numerical experiments. The appendices contain the detailed derivation, in particular proofs of the variation bounds. 
+
+2. Background and Problem Formulation. 2.1. Many-body interatomic potentials. An atomic configuration of Nat 
+
+atoms is a set R := {r1, . . . , rNat } ⊂ Rd of atomic positions. An interatomic po-tential is a map R 7 → E(R) that assigns a potential energy to each configuration; it is used, for example, in molecular dynamics and geometry optimization. (In prac-tice, atoms are annotated by their chemical elements, which we ignore for the sake of notational simplicity.) For ν ≥ 1, a ν-cluster of R is a tuple c = ( rj0 , . . . , rjν ), j0 < · · · < j ν , satisfying a 3locality criterion, for example that all pairwise distances within c are at most a cutoff radius rcut . We denote the set of ν-clusters of R by ePν (R). Most interatomic poten-tials assume that the total energy is a sum of contributions of increasing correlation order, (2.1) E(R) = 
+
+> νmax
+
+X
+
+> ν=1
+
+X  
+
+> c∈ePν(R)
+
+eV (ν)(c),
+
+where the ( ν + 1)-body potential eV (ν) : ( Rd)ν+1 → R is invariant under the Euclidean group E(d) and under permutations of its arguments. By translation invariance we may place one atom of each cluster at the origin. For 
+
+c ∈ ePν (R) we define the relative coordinates z(c) ∈ (Rd)ν and the reduced potential 
+
+V (ν) : ( Rd)ν → R by 
+
+z(c) := ( rj1 − rj0 , . . . , rjν − rj0 ), V (ν)(z(c)) := eV (ν)(c).
+
+By permutation invariance, any atom of the cluster may serve as the origin. The reduced potential remains invariant under the orthogonal group O(d); in particular, 
+
+V (ν)(−z) = V (ν)(z). Collecting the relative coordinates in the multiset Zν (R) := 
+
+{z(c) : c ∈ ePν (R)}, the expansion (2.1) becomes 
+
+E(R) = 
+
+> νmax
+
+X
+
+> ν=1
+
+X 
+
+> z∈Z ν(R)
+
+V (ν)(z).
+
+Our aim is to estimate the potentials V (ν) from observations about the total energy E. We focus on linear parametrizations: models such as the Moment Tensor Potential (MTP) and the Atomic Cluster Expansion (ACE) [9, 10, 14] parametrize each V (ν) as 
+
+V (ν) 
+
+> θ
+
+(z) = X
+
+> φ∈Bν
+
+θφ φ(z),
+
+where Bν is a set of O(d)- and permutation-invariant basis functions φ : ( Rd)ν → R.The resulting total energy (2.2) Eθ (R) = 
+
+> νmax
+
+X
+
+> ν=1
+
+X 
+
+> z∈Z ν(R)
+
+V (ν) 
+
+> θ
+
+(z)is linear in the parameters θ.
+
+2.2. Parameter estimation. Let {Rα}Nα=1 be a training set of N atomic con-figurations, and suppose that for each Rα reference calculations provide a total energy 
+
+Eref  
+
+> α
+
+and forces F ref  
+
+> α,i
+
+, i = 1 , . . . , N (α)at . The model parameters are commonly estimated by minimizing the weighted least-squares loss (2.3) 
+
+bθ ∈ arg min 
+
+> θ
+
+1
+
+N
+
+> N
+
+X
+
+> α=1
+
+wE Eθ (Rα) − Eref  
+
+> α
+> 2
+
++ wF 
+
+> N(α)at
+
+X
+
+> i=1
+
+−∇ ri Eθ (Rα) − F ref 
+
+> α,i
+> 22
+
+ ,
+
+where wE, w F ≥ 0 weight the energy and force contributions. The inverse problem underlying (2.3) is to determine the potentials V (ν), or equiv-alently the parameters θ, from total energy and force observations. In the sense of 4 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+Hadamard, this problem is well posed if a solution exists, is unique, and depends continuously on the data. Existence is not a concern for us; uniqueness and stability are: First-principles calculations provide only total energies and forces, each of which aggregates many cluster contributions, and it is conceivable that different potentials 
+
+V (ν) produce identical or nearly identical observations. This raises the central ques-tion of this work: can the potentials be recovered from such aggregated observations and, if so, is the recovery stable in a natural norm? 
+
+Remark 2.1 (Non-identifiability across body orders). Uniqueness can fail when several body orders are fitted simultaneously. Consider νmax = 2 and configurations of 
+
+n ≥ 3 atoms in which all pairs and triples lie within the cutoff, so that # Z1(R) =  n
+
+> 2
+
+
+
+and # Z2(R) =  n
+
+> 3
+
+. For any constant c, replacing V (1) by V (1) + c and V (2) by 
+
+V (2) − 3c/ (n − 2) changes the total energy by c n
+
+> 2
+
+ − 3cn−2
+
+ n
+
+> 3
+
+ = 0 and leaves all forces unchanged. The two models produce identical observations on every such configura-tion, although their components differ. For configurations with varying numbers of clusters the cancellation is no longer exact, but the same direction in parameter space remains nearly invisible to the data. We therefore consider a single correlation order throughout. 
+
+2.3. Simplified statistical model. In view of Theorem 2.1, we fix a single correlation order ν and set V (ν′) ≡ 0 for ν′̸ = ν. We write V := V (ν), Vθ := V (ν) 
+
+> θ
+
+, and 
+
+Z := Zν .Let Z be the collection of cluster coordinates of a configuration and, for an atom 
+
+i, let Z′ be the collection of clusters containing i, with ri placed at the origin. The total energy and the force on atom i are then 
+
+E = X
+
+> z∈Z
+
+V (z), Fi = X
+
+> z∈Z ′
+
+DV (z), DV (z) := 
+
+> ν
+
+X
+
+> ℓ=1
+
+∇zℓ V (z),
+
+where z = ( z1, . . . , zν ) ∈ (Rd)ν ; the force is derived in Appendix A. To simplify the presentation, we assume that the numbers of clusters are fixed. 
+
+Assumption 2.2 (Fixed numbers of clusters). There exist K, K ′ ∈ N such that 
+
+#Z = K and #Z′ = K′ for all configurations and atoms. 
+
+The extension to a bounded random number of clusters is straightforward by conditioning on K; K is then replaced by E[K] in the results of Section 3 and by 
+
+Kmax in the variation bounds. Typically K′ ≪ K, since Z′ contains only the clusters involving atom i. We define the normalized energy and force observation operators (2.4) OE(V ; Z) := 1
+
+√K
+
+X
+
+> z∈Z
+
+V (z), OF(V ; Z′) := 1
+
+√K′
+
+X
+
+> z∈Z ′
+
+DV (z).
+
+The scaling normalizes the variance of the observations; see Lemma 3.1. Assuming noise-free reference data generated by V , and up to a rescaling of the weights, the loss (2.3) can be written in terms of the observation operators. Let (Zα)Nα=1 and ( Z′ 
+
+> β
+
+)N ′ 
+
+> β=1
+
+denote the cluster collections of the energy and force obser-vations, respectively. By linearity of the observation operators, the empirical loss is (2.5) 
+
+LN,N ′ (Vθ ) = wE
+
+N
+
+> N
+
+X
+
+> α=1
+
+|O E(Vθ ; Zα) − O E(V ; Zα)|2 + wF
+
+N ′ 
+
+> N′
+
+X
+
+> β=1
+
+OF(Vθ ; Z′ 
+
+> β
+
+) − O F(V ; Z′ 
+
+> β
+
+) 225The least-squares estimator is bθ ∈ arg min θ LN,N ′ (Vθ ).
+
+Remark 2.3 (Relative weighting of energy and force data). Suppose that N ′/N ≈
+
+γ > 0. Then ¯wE
+
+¯wF
+
+≈ γ wE
+
+wF
+
+= N ′
+
+NwE
+
+wF
+
+.
+
+Thus, since N ≪ N ′, this normalization assigns a larger effective weight to each energy observation. This compensates for the smaller number of energy observations and is consistent with the larger per-observation energy weights commonly used in practice. In this form, the inverse problem is a recovery-from-averages problem: each ob-servation is a scaled sum of evaluations of V , or of DV , over many clusters. We adopt a statistical model in which the cluster coordinates are random. 
+
+Assumption 2.4 (Statistical model). There are probability measures ρ and ρ′
+
+on (Rd)ν such that 
+
+1. Cluster independence: the cluster coordinates of an energy observation are i.i.d. with law ρ, and those of a force observation are i.i.d. with law ρ′; that is, Z ∼ ρ⊗K and Z′ ∼ ρ′⊗ K′
+
+;
+
+2. Inversion symmetry: ρ′ is invariant under z 7 → − z.The energy samples Zα are i.i.d. draws from ρ⊗K , and the force samples Z′ 
+
+> β
+
+are i.i.d. draws from ρ′⊗ K′
+
+, independent of the Zα.Remark 2.5 (Configuration-level sampling). Assumption 2.4 is an idealization. Clusters within a configuration share atoms and are therefore correlated. Moreover, in (2.3) the forces are evaluated on the same configurations as the energies, so that N ′ =
+
+P 
+
+> α
+
+N (α)at and the Z′ 
+
+> β
+
+are not independent of the Zα. The measures ρ and ρ′ differ in general, since Z′ contains only clusters that involve a given atom. Inversion symmetry holds, for example, whenever ρ′ is invariant under O(d). A more realistic statistical model would first sample the atomic positions and then construct the associated clusters. For example, the atoms could be generated by a Poisson point process [8]. In this formulation, the number of clusters is random, and clusters sharing atoms are dependent. Extending the results below to such configuration-level models is left to future work. 
+
+2.4. Linear approximation and least squares. We enumerate the basis as 
+
+Bν = {φ1, . . . , φ M } and write UM := span Bν , so that 
+
+Vθ =
+
+> M
+
+X
+
+> m=1
+
+θmφm, θ = ( θ1, . . . , θ M )⊤ ∈ RM .
+
+For m = 1 , . . . , M , we define the energy and force features (2.6) ΦE
+
+> m
+
+(Z) := OE(φm; Z) = 1
+
+√K
+
+X
+
+> z∈Z
+
+φm(z), and ΦF
+
+> m
+
+(Z′) := OF(φm; Z′) = 1
+
+√K′
+
+X
+
+> z∈Z ′
+
+Dφ m(z).
+
+By linearity, OE(Vθ ; Z) = P 
+
+> m
+
+θmΦE
+
+> m
+
+(Z) and OF(Vθ ; Z′) = P 
+
+> m
+
+θmΦF
+
+> m
+
+(Z′). 6 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+The least-squares problem (2.5) is therefore equivalent to the normal equations 
+
+Gθ = f , where (2.7) 
+
+Gmn = wE
+
+N
+
+> N
+
+X
+
+> α=1
+
+ΦE
+
+> m
+
+(Zα)Φ E 
+
+> n
+
+(Zα) + wF
+
+N ′ 
+
+> N′
+
+X
+
+> β=1
+
+ΦF
+
+> m
+
+(Z′ 
+
+> β
+
+) · ΦF 
+
+> n
+
+(Z′ 
+
+> β
+
+),fm = wE
+
+N
+
+> N
+
+X
+
+> α=1
+
+ΦE
+
+> m
+
+(Zα) OE(V ; Zα) + wF
+
+N ′ 
+
+> N′
+
+X
+
+> β=1
+
+ΦF
+
+> m
+
+(Z′ 
+
+> β
+
+) · O F(V ; Z′ 
+
+> β
+
+).
+
+The parameters are uniquely determined if and only if G is positive definite, and the stability of the recovery is governed by the spectrum of G. In Section 3 we characterize the population Gram matrix E[G] and the norm it induces on UM , and bound the numbers of samples N and N ′ required for G to inherit its properties. 
+
+3. Theoretical results. We first study the infinite-data limit of the least-squares problem (2.5), which identifies the norms induced by energy and force ob-servations. We then restrict to the approximation space UM , where these norms are represented by the population Gram matrix, and finally bound the number of samples required for the empirical Gram matrix to inherit its properties. 
+
+3.1. Population geometry. Taking the expectation of the loss (2.5) under As-sumption 2.4 gives the population loss (3.1) L∞(Vθ ) := wE EZ∼ ρ⊗K |O E(Vθ − V ; Z)|2 + wF EZ′∼ρ′⊗ K′ ∥O F(Vθ − V ; Z′)∥22 ,
+
+which is the limit of the empirical loss as N, N ′ → ∞ . The following lemma computes the two expectations for a generic function u; in our application, u = Vθ − V .
+
+Lemma 3.1 (Geometry of the population observations). Let Assumption 2.4 hold, and let u : ( Rd)ν → R be O(d)-invariant with u ∈ L2(ρ) and Du ∈ L2(ρ′; Rd).Then 
+
+EZ∼ ρ⊗K |O E(u; Z)|2 = ∥u∥2 
+
+> L2(ρ)
+
++ ( K − 1) 
+
+Z
+
+u dρ 
+
+> 2
+
+,(3.2) 
+
+EZ′∼ρ′⊗ K′ ∥O F(u; Z′)∥22 = ∥Du ∥2
+
+> L2(ρ′;Rd)
+
+.(3.3) 
+
+Proof. Write Z = {z(1) , . . . , z(K)}, counted with multiplicity. Expanding the square and separating the K diagonal from the K(K − 1) off-diagonal terms, 
+
+E |O E(u; Z)|2 = 1
+
+K
+
+> K
+
+X
+
+> k=1
+
+E |u(z(k))|2 + 1
+
+K
+
+X 
+
+> k̸=j
+
+Eu(z(k))u(z(j)).
+
+Since the z(k) are i.i.d. with law ρ, each diagonal term equals ∥u∥2 
+
+> L2(ρ)
+
+and each off-diagonal term equals   R u dρ 2, which gives (3.2). The same expansion for Z′ = {z(1) , . . . , z(K′)} gives 
+
+E ∥O F(u; Z′)∥22 = ∥Du ∥2 
+
+> L2(ρ′;Rd)
+
++ ( K′ − 1) 
+
+Z
+
+Du dρ ′
+
+> 22
+
+.
+
+Since u is O(d)-invariant, u(−z) = u(z), hence Du is odd. By assumption, ρ′ is invariant under z 7 → − z, hence the change of variables z 7 → − z gives R Du dρ ′ =
+
+− R Du dρ ′, so the mean term vanishes and (3.3) follows. 7Motivated by Lemma 3.1, we define the energy-induced and energy-force-induced norms 
+
+∥u∥2E := ∥u∥2 
+
+> L2(ρ)
+
++ ( K − 1) 
+
+Z
+
+u dρ 
+
+> 2
+
+, ∥u∥2EF := wE∥u∥2E + wF∥Du ∥2
+
+> L2(ρ′;Rd)
+
+,
+
+so that L∞(Vθ ) = ∥Vθ − V ∥2EF . Since | R u dρ |2 ≤ ∥ u∥2
+
+> L2(ρ)
+
+, the energy norm is equivalent to the L2(ρ) norm, ∥u∥L2(ρ) ≤ ∥ u∥E ≤ √K ∥u∥L2(ρ), and differs from it only through the weight on the mean. Energy observations therefore control the error in L2(ρ), with the mean weighted by K; force observations additionally control its derivative in L2(ρ′). 
+
+Remark 3.2 (Origin-exchange symmetry and the H1 norm). The force norm 
+
+∥Du ∥L2(ρ′;Rd) appears to control only the combination Du = P 
+
+> ℓ
+
+∇zℓ u, which is the negative force on the origin atom of the cluster. The full gradient ∇u = ( ∇zℓ u)dℓ=1 
+
+collects the force contributions on the remaining ν atoms. Let Tℓ denote the change of origin from atom 0 to atom ℓ,
+
+Tℓz := ( z1 − zℓ, . . . , zℓ−1 − zℓ, −zℓ, zℓ+1 − zℓ, . . . , zν − zℓ).
+
+By permutation invariance of eV , ∇zℓ u(z) = −Du (Tℓz). If ρ′ is invariant under each 
+
+Tℓ, i.e. that the atoms of a force cluster are statistically indistinguishable, then 
+
+∥∇ u∥2  
+
+> L2(ρ′;( Rd)ν)
+
+= ν ∥Du ∥2
+
+> L2(ρ′;Rd)
+
+;that is, ∥D · ∥ L2(ρ′) becomes an H1 semi-norm. 
+
+3.2. Population Gram matrix on the approximation space. Lemma 3.1 does not depend on the approximation space. We now restrict to UM and impose a normalization of the basis. This has two consequences: the best-approximation error in the induced norms reduces to the L2(ρ) and Sobolev-type errors, and the induced norms are represented exactly by the population Gram matrix. 
+
+Assumption 3.3 (Basis normalization). The first basis function is constant, 
+
+φ1 ≡ 1/√K, and φ2, . . . , φ M are orthonormal in L2(ρ) with zero mean, 
+
+Z
+
+> (Rd)ν
+
+φm(z) dρ (z) = 0 , m = 2 , . . . , M. 
+
+The energy norm differs from the L2(ρ) norm only in the weight on the mean, 
+
+∥u∥2E = ∥u − ¯u∥2 
+
+> L2(ρ)
+
++ K|¯u|2, ¯u := 
+
+Z
+
+u dρ. 
+
+Since UM contains the constants, the mean of the residual can be matched exactly. 
+
+Corollary 3.4 (Best-approximation error). Under Assumption 3.3, for every 
+
+V ∈ L2(ρ),
+
+inf  
+
+> W∈UM
+
+∥V − W ∥2E = inf  
+
+> W∈UM
+
+∥V − W ∥2
+
+> L2(ρ)
+
+.
+
+If in addition DV ∈ L2(ρ′; Rd), then 
+
+inf  
+
+> W∈UM
+
+∥V − W ∥2EF = inf  
+
+> W∈UM
+
+h
+
+wE∥V − W ∥2 
+
+> L2(ρ)
+
++ wF∥D(V − W )∥2
+
+> L2(ρ′;Rd)
+
+i
+
+.8 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+Thus the best-approximation error for energy observations is the L2(ρ) error, and for combined observations a weighted Sobolev-type error in which the function is measured in L2(ρ) and its derivative in L2(ρ′); when ρ′ = ρ this is a weighted H1(ρ)error (cf. Remark 3.2). Assumption 3.3 also ensures that averaging preserves orthonormality. Define the population energy and force Gram matrices 
+
+ E[GE] 
+
+> mn
+
+:= EZ∼ ρ⊗K
+
+ΦE
+
+> m
+
+(Z)Φ E 
+
+> n
+
+(Z) ,
+
+ E[GF] 
+
+> mn
+
+:= EZ′∼ρ′⊗ K′
+
+ΦF
+
+> m
+
+(Z′) · ΦF 
+
+> n
+
+(Z′) ,
+
+and E[GEF ] := wEE[GE] + wFE[GF], which is the expectation of the empirical Gram matrix (2.7). 
+
+Lemma 3.5 (Population Gram matrix). Under Assumptions 2.4 and 3.3, the energy features {ΦE
+
+> m
+
+}Mm=1 are orthonormal in L2(ρ⊗K ), that is, E[GE] = IM , and 
+
+(3.4)  E[GF] 
+
+> mn
+
+=
+
+Z
+
+> (Rd)ν
+
+Dφ m(z) · Dφ n(z) dρ ′(z).
+
+Proof. Write Z = {z(1) , . . . , z(K)}. Separating equal and distinct cluster indices in Φ E
+
+> m
+
+(Z)Φ E 
+
+> n
+
+(Z) and using independence, (3.5) EΦE
+
+> m
+
+(Z)Φ E 
+
+> n
+
+(Z) =
+
+Z
+
+φmφn dρ + ( K − 1) 
+
+Z
+
+φm dρ 
+
+ Z
+
+φn dρ 
+
+
+
+.
+
+By Assumption 3.3 the right-hand side equals δmn : for m, n ≥ 2 by orthonormality and the zero-mean condition; for m = 1, n ≥ 2 both terms vanish since R φ1φn dρ =
+
+K−1/2 R φn dρ = 0; and for m = n = 1 it equals 1 
+
+> K
+
++ K−1 
+
+> K
+
+= 1. Hence E[GE] = IM .For the force part, the same expansion gives 
+
+EΦF
+
+> m
+
+(Z′) · ΦF 
+
+> n
+
+(Z′) =
+
+Z
+
+Dφ m · Dφ n dρ ′ + ( K′ − 1) 
+
+Z
+
+Dφ m dρ ′
+
+·
+
+Z
+
+Dφ n dρ ′
+
+.
+
+Since φm is O(d)-invariant, Dφ m is odd, and inversion symmetry of ρ′ guarantees that R Dφ m dρ ′ = 0. The second term therefore vanishes. Following [1], an observation family O is nondegenerate on UM with respect to a norm 
+
+∥ · ∥ X if there exist constants 0 < α ≤ β < ∞ such that 
+
+α∥u∥2 
+
+> X
+
+≤ E∥O (u)∥2 ≤ β∥u∥2 
+
+> X
+
+for all u ∈ UM ,
+
+where for the combined family E∥O (u)∥2 denotes the weighted sum of the energy and force terms. The lower bound ensures that no nonzero direction is invisible to the observations; the upper bound controls the size of the observation operator. 
+
+Corollary 3.6 (Observation geometry on UM ). Under Assumption 2.4, for every u = PMm=1 θmφm ∈ UM ,
+
+θ⊤E[GE]θ = EZ∼ ρ⊗K |O E(u; Z)|2 = ∥u∥2E,(3.6) 
+
+θ⊤E[GEF ]θ = wE EZ∼ ρ⊗K |O E(u; Z)|2 + wF EZ′∼ρ′⊗ K′ ∥O F(u; Z′)∥22 = ∥u∥2EF .(3.7) 
+
+Consequently, both observation families are nondegenerate with respect to their induced norms with α = β = 1 ; this holds by construction of the norms. 9
+
+Proof. By linearity, OE(u; Z) = P 
+
+> m
+
+θmΦE
+
+> m
+
+(Z), so E|O E(u; Z)|2 = θ⊤E[GE]θ by definition of the population Gram matrix, and Lemma 3.1 identifies this with ∥u∥2E.The force term is analogous. The remaining question is how many observations are needed for the empirical Gram matrix to preserve the population geometry. We address that question using the variation of the observation operators. 
+
+3.3. Finite-sample recovery. We now determine how many observations are sufficient for the empirical least-squares problem to retain the population geometry identified above. Following Adcock et al. [1], this is governed by the variation of the observation operators on the model space. Let OZ denote an observation operator with random input Z. The variation of 
+
+UM with respect to OZ is defined as (3.8) Λ( UM ) := ess sup 
+
+> Z
+
+sup 
+
+> u∈UM
+> ∥u∥X=1
+
+∥O Z (u)∥22.
+
+Thus, Λ( UM ) measures the largest size of a single observation of a unit-norm model potential. It depends on the space UM , the observation operator, and the population norm, but not on the choice of basis used to represent UM .For energy-only observations, define ΛE(UM ) = ess sup 
+
+> Z
+
+sup 
+
+> u∈UM
+> ∥u∥E=1
+
+|O E(u; Z)|2 .(3.9) For the combined setting, define ΛEF E (UM ) := ess sup 
+
+> Z
+
+sup 
+
+> u∈UM
+> ∥u∥EF =1
+
+|O E(u; Z)|2 ,(3.10) ΛEF F (UM ) := ess sup 
+
+> Z′
+
+sup 
+
+> u∈UM
+> ∥u∥EF =1
+
+∥O F(u; Z′)∥22 .(3.11) We now apply the recovery result of Adcock et al. [1] to our energy and force observation families. This gives the following finite-sample guarantee. 
+
+Theorem 3.7 (Finite-sample recovery). 
+
+Suppose Assumptions 2.2 and 2.4 hold, and let ϵ ∈ (0 , 1) .(i) Let V E 
+
+> θ
+
+∈ UM be an exact least-squares estimator obtained from N energy ob-servations. There exists a constant c > 0, such that if 
+
+(3.12) N ≥ c ΛE(UM ) log 
+
+ 2Mϵ
+
+
+
+,
+
+then the truncated estimator ˇV E 
+
+> θ
+
+:= min 
+
+n
+
+1, ∥V ∥E  
+
+> ∥VE
+> θ∥E
+
+o
+
+V E 
+
+> θ
+
+satisfies 
+
+(3.13) E V − ˇV E 
+
+> θ
+> 2E
+
+≲ inf  
+
+> W∈UM
+
+∥V − W ∥2E + Cϵ ∥V ∥2E.10 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+(ii) Suppose wE, w F > 0, and let V EF  
+
+> θ
+
+∈ UM be an exact least-squares estimator obtained from N energy observations and N ′ force observations. There exists a constant c > 0, such that if 
+
+(3.14) N ≥ cw EΛEF E (UM ) log   2Mϵ
+
+ and N ′ ≥ cw FΛEF F (UM ) log   2Mϵ
+
+ ,
+
+then the truncated estimator ˇV EF  
+
+> θ
+
+:= min 
+
+n
+
+1, ∥V ∥EF  
+
+> ∥V∥EF
+
+o
+
+V EF  
+
+> θ
+
+satisfies 
+
+E V − ˇV EF  
+
+> θ
+> 2EF
+
+≲ inf  
+
+> W∈UM
+
+∥V − W ∥2EF + Cϵ ∥V EF  
+
+> θ
+
+∥2EF .(3.15) 
+
+Proof. By Corollary 3.6, the energy and force observations are nondegenerate in their respective population norms with α = β = 1. Since UM is an M -dimensional subspace, applying the recovery theorem of Adcock et al. [1, Thm. 3.3] therefore gives the sample conditions and the corresponding recovery estimates. For (ii), write the loss as a single average over the N + N ′ observations with scaled weights ¯ wE = ( N + N ′)wE/N and ¯ wF = ( N + N ′)wF/N ′, so that the sampling operators are √ ¯wEOE and √ ¯wFOF. The multimodal form of [1, Thm. 3.3] then requires N + N ′ ≥ c max { ¯wEΛEF E , ¯wFΛEF F } log(2 M/ϵ ), which is equivalent to the two stated conditions. Here ϵ is an upper bound on the probability that empirical nondegeneracy fails. Truncation controls the error on this event, resulting in the term Cϵ ∥V ∥2 
+
+> X
+
+in the recovery bound. 
+
+Remark 3.8 (Best-approximation). The bounds in Theorem 3.7 are stated in the observation-induced norms ∥ · ∥ E and ∥ · ∥ EF , since these are the norms that the population loss naturally controls. Corollary 3.4 shows, however, that the best-approximation errors in these norms coincide with those in standard function-space norms. The same recovery bounds hold, respectively, with the best-approximation terms measured in L2(ρ) and the weighted Sobolev norm. In the remainder of this section we study the variations of the energy and force observation families in terms of the numbers of clusters K and K′ involved. 
+
+3.3.1. Worst-case sample-complexity bounds. We first consider the worst-case bounds obtained from the essential-supremum variations in Theorem 3.7. 
+
+Proposition 3.9 (Generic variation bounds). Under Assumptions 2.4 and 3.3, there exist constants CE(UM ) and CD(UM ), independent of K and K′, such that 
+
+ΛE(UM ) ≤ 1 + KC E(UM ),
+
+and 
+
+ΛEF E (UM ) ≤ 1
+
+wE
+
+ΛE(UM ), ΛEF F (UM ) ≤ K′
+
+wF
+
+CD(UM ).
+
+The proof is given in subsection B.1, where the constants CE and CD are explicitly defined in (B.2) and (B.4). Combining Proposition 3.9 with Theorem 3.7, the weights cancel and the sufficient sample sizes become 
+
+N ≥ c  1 + KC E(UM ) log   2Mϵ
+
+ , N ′ ≥ c K ′CD(UM ) log   2Mϵ
+
+ .
+
+The weights wE, w F determine the norm in which the error is measured, but not the number of observations required. For a fixed approximation space, the worst-case 11 sufficient sample sizes scale linearly with K and K′. This linear growth is not an artefact of the proof; one can readily check that it is a sharp bound. However, these bounds represent worst-case bounds and overestimate the sample sizes observed in practice as we will see next. 
+
+3.3.2. Expected sample-complexity bounds. Replacing the essential supre-mum in (3.8) by an expectation gives the typical observation size [7] and, when the empirical quantities concentrate around it, suggests the sample scale seen in practice. 
+
+Proposition 3.10 (Bounds on the expected variation). Under Assumptions 2.4 and 3.3, 
+
+(3.16) EZ∼ ρK
+
+ sup 
+
+> u∈UM
+> ∥u∥E=1
+
+|O E(u; Z)|2
+
+ = M. 
+
+Moreover, 
+
+(3.17) EZ′∼ρK′
+
+ sup 
+
+> u∈UM
+> ∥u∥EF =1
+
+∥O F(u; Z′)∥22
+
+ ≤ M − 1
+
+wF
+
+.
+
+The proof is given in subsection B.2. Heuristically, replacing the variations in Theorem 3.7 by these expectations gives the sample conditions 
+
+N ≳ M log   2Mϵ
+
+ , N ′ ≳ (M − 1) log   2Mϵ
+
+ ,
+
+independent of K and K′; the weights cancel as in subsection 3.3.1. Making this heuristic rigorous requires concentration of the empirical variation around its expec-tation, which we do not pursue here; cf. the analogous treatment in [7]. 
+
+3.3.3. Specialization to pair interactions. Consider the pairwise interaction case ν = 1, where z ∈ Rd, r = |z| ∈ [rmin , r cut ], and UM consists of radial functions 
+
+u(z) ≡ u(r) (allowing some mild abuse of notation). We assume that ρ = ρ′ is isotropic with radial marginal ρr . Let ξ : [ rmin , r cut ] → [−1, 1] be a C1 bijection with 0 < c ξ ≤ | ξ′| ≤ Cξ < ∞, and let ρr be the measure whose pushforward under ξ is the uniform probability measure on [ −1, 1]. With Pn the Legendre polynomial of degree 
+
+n, the basis (3.18) φ1 := 1
+
+√K , φn+1 (z) := √2n + 1 Pn
+
+ ξ(r), n = 1 , . . . , M − 1,
+
+satisfies Assumption 3.3, and UM is the space of polynomials of degree at most M − 1in ξ(r). This is the setting of the pairwise inteaction experiments in section 4. Although we use the Legendre basis to derive explicit bounds, the variation con-stants depend only on the resulting approximation space UM , not on the basis used to represent it. 
+
+Proposition 3.11 (Variation bounds for the Legendre space). For the approx-imation space generated by (3.18) , the energy variation satisfies 
+
+(3.19) ΛE(UM ) ≤ 1 + K(M 2 − 1) .12 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+For combined energy and force observations, 
+
+ΛEF E (UM ) ≤ 1
+
+wE
+
+1 + K(M 2 − 1)  ,(3.20) ΛEF F (UM ) ≤ K′
+
+wF
+
+ Cξ
+
+cξ
+
+2
+
+(M − 1) 2.(3.21) The proof is given in subsection B.3. Inserting these bounds into Theorem 3.7, the worst-case sample conditions for the Legendre space read 
+
+N ≳  1 + K(M 2 − 1)  log   2Mϵ
+
+ , N ′ ≳ K′ Cξ
+
+cξ
+
+2
+
+(M − 1) 2 log   2Mϵ
+
+ ,
+
+whereas the expected variations of Proposition 3.10, with dim D(UM ) = M −1, suggest 
+
+N ≳ M log(2 M/ϵ ) and N ′ ≳ (M − 1) log(2 M/ϵ ). The two differ by one factor of K
+
+or K′ and one factor of M . The numerical results in Section 4 show that the required sample sizes observed in practice are much closer to the expected-variation estimate than to the worst-case bound. 
+
+3.4. Random numbers of clusters. Assumption 2.2 was made to simplify the presentation. In practice, the number of clusters varies between configurations. We now show that our results extend to this case with minor modifications. Let κ
+
+and κ′ denote the random numbers of, respectively, clusters in an energy and force observation. Assume that κ, κ ′ ≥ 1 almost surely and that, conditionally on κ = k
+
+and κ′ = k′, the energy and force cluster coordinates are i.i.d. with laws ρ and ρ′.The observation operators are normalized using the cluster counts: 
+
+OE(u; Z) := 1
+
+√κ
+
+> κ
+
+X
+
+> j=1
+
+u(z(j)), OF(u; Z′) := 1
+
+√κ′
+
+> κ′
+
+X
+
+> j=1
+
+Du (z′(j)).
+
+Conditioning on κ = k and applying Lemma 3.1 gives 
+
+E
+
+h
+
+|O E(u; Z)|2 κ = k
+
+i
+
+= ∥u∥2 
+
+> L2(ρ)
+
++ ( k − 1) 
+
+Z
+
+u dρ 
+
+> 2
+
+.
+
+The conditional force identity does not depend on k′, since inversion symmetry gives R Du dρ ′ = 0. Averaging over κ and κ′ then gives 
+
+E |O E(u; Z)|2 = ∥u∥2 
+
+> L2(ρ)
+
++ ( E[κ] − 1) 
+
+Z
+
+u dρ 
+
+> 2
+
+,(3.22) 
+
+E ∥O F(u; Z′)∥22 = ∥Du ∥2
+
+> L2(ρ′;Rd)
+
+.(3.23) Hence the induced norms are 
+
+∥u∥2E := ∥u∥2 
+
+> L2(ρ)
+
++ ( E[κ] − 1) 
+
+Z
+
+u dρ 
+
+> 2
+
+, ∥u∥2EF := wE∥u∥2E + wF∥Du ∥2
+
+> L2(ρ′;Rd)
+
+.
+
+The constant basis function is now normalized by the expected count, φ1 ≡ 1/pE[κ], so that Φ E1 (Z) = pκ/ E[κ] and E|ΦE1 |2 = 1. If φ2, . . . , φ M are mean-zero and or-thonormal in L2(ρ), then E[GE] = IM and ( E[GF]) mn = R Dφ m · Dφ n dρ ′. Thus the 13 population Gram identities, the constants α = β = 1, and the best-approximation results remain unchanged with respect to the modified induced norms. To obtain worst-case variation bounds, suppose additionally that 1 ≤ κ ≤ Kmax , 1 ≤ κ′ ≤ K′
+
+> max
+
+.
+
+Repeating the proof of Proposition 3.9 gives ΛE(UM ) ≤ Kmax 
+
+¯K + Kmax CE(UM ),(3.24) ΛEF E (UM ) ≤ 1
+
+wE
+
+ Kmax 
+
+¯K + Kmax CE(UM )
+
+
+
+,(3.25) ΛEF F (UM ) ≤ K′
+
+> max
+
+wF
+
+CD(UM ).(3.26) Thus, the population geometry depends on the expected count E[κ], whereas the worst-case variation bounds depend on Kmax and K′
+
+> max
+
+. The expected observation-size results are unchanged. Theorem 3.7 therefore holds without Assumption 2.2, with the induced norms and variation bounds replaced by those above. 
+
+4. Numerical Results. In this section, we illustrate the theoretical results through numerical experiments. We examine the geometry induced by energy and force observations, the conditioning of the resulting least-squares problems, and the dependence of the recovery error on the number of training samples. 
+
+4.1. Pairwise Setting. To illustrate the theoretical results of Section 3, we initially consider the problem of learning a pair potential from averaged observations. Throughout, we work with the Lennard-Jones potential, (4.1) V (r) = 4 ϵ
+
+ σr
+
+12 
+
+−
+
+ σr
+
+6
+
+.
+
+We approximate V using a model class UM = span {φ1, . . . , φ M } and study recovery from energy and force observations as described in Section 3. In the numerical experiments, the basis functions are constructed after applying a change of variables to the pair distance r ∈ [rmin , r max ]: 
+
+ξ(r) = A0 + A1
+
+
+
+1 + α (r/r 0)q
+
+1 + ( r/r 0)q−p
+
+−1
+
+,
+
+where A0, A 1 are chosen such that the range of ξ becomes the interval [ −1, 1]. The basis functions are then taken to be polynomials in the transformed coordi-nate ξ(r), 
+
+φm(r) = Pm(ξ(r)) ,
+
+for example the Legendre polynomials or orthogonal polynomial adapted to the data distribution. Unless otherwise stated, we use 
+
+α = 1 , p = 2 , q = 4 , r0 = rm.
+
+This construction is chosen to mimic the radial basis construction used in practice in ACE potentials to concentrate resolution near the equilibrium bond length r0 while reducing resolution near r = 0 and near the cutoff rcut [9, 10, 17]. Throughout, we take wE = wF = 1. 14 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+4.1.1. Matched Sampling and Basis Orthogonality. In the first setting, the sampling distribution is chosen to match the orthogonality measure of the ba-sis functions. More precisely, let x(r) denote the coordinate transformation used to define the basis, and let ρx denote the corresponding orthogonality measure in the transformed coordinate. The pair distances are then sampled according to the distri-bution r ∼ x−1(ρx), so that the transformed variable x(r) is distributed according to the orthogonality measure of the basis. 10 2 10 3 10 4     
+
+> N
+> 10 0
+> 10 1
+> 10 2
+> κ(G)
+> M= 5
+> M= 10
+> M= 15
+> M= 20
+> κ= 1
+
+(a) Energy only: κ(G) vs. N for varying M with K = 18. 10 2 10 3 10 4     
+
+> N
+> 10 0
+> 10 1
+> 10 2
+> κ(G)
+> K= 5
+> K= 10
+> K= 20
+> K= 30
+> κ= 1
+
+(b) Energy only: κ(G) vs. N for varying K with M = 18. 10 2 10 3 10 4      
+
+> N
+> 10 0
+> 10 1
+> κH1 (G)
+> M= 5
+> M= 10
+> M= 15
+> M= 20
+> M= 30
+> κH1= 1
+
+(c) Combined energy and forces: 
+
+κ(G) vs. N for varying M with 
+
+K = 18. 10 2 10 3 10 4     
+
+> N
+> 10 0
+> 10 1
+> κH1 (G)
+> K= 10
+> K= 20
+> K= 30
+> K= 40
+> κH1= 1
+
+(d) Combined energy and forces: 
+
+κ(G) vs. N for varying K with 
+
+M = 18. 
+
+Fig. 1: Conditioning of the empirical Gram matrix G. Top row: energy-only setting. 
+
+Bottom row: combined energy and forces setting. In both cases, the condition number decreases and stabilizes close to 1 as N increases, indicating concentration toward a well-conditioned population Gram matrix. 
+
+Gram Matrix Conditioning. We first examine the conditioning of the empirical Gram matrix for energy-only observations in the geometry induced by the energy observations. As discussed in Section 3, its conditioning determines the stability of the recovery problem. Given a training set {Ri}Ni=1 , we consider the empirical Gram matrix GN = 1
+
+> N
+
+PNi=1 φ(Ri)φ(Ri)⊤, where φ(R) denotes the vector of averaged basis functions. Figures 1a and 1b show the condition numbers κ(GN ) as a function of the num-15 10 1 10 2         
+
+> N
+> 10 −5
+> 10 −3
+> 10 −1
+> 10 1
+> 10 3
+> 10 5
+> E‖V − V E
+> θ ‖2
+> L2(ρ)
+> K= 10
+> M= 6
+> M= 8
+> M= 10 Best
+> N∗
+> 10 110 2
+> N
+> K= 30
+> 10 110 2
+> Nobs
+> 10 110 2
+> Nobs
+
+Fig. 2: Reconstruction error ∥V − ˆVθ ∥2 
+
+> L2(ρ)
+
+as a function of the number of samples N
+
+for energy-only observations. Dashed horizontal lines indicate the approximation error and the vertical lines indicate the theoretical sample complexity needed to achieve the recovery guarantees. ber of samples N , for varying values of the basis size M (left) and the number of pairs per configuration K (right). For small N , we observe that the Gram matrix is poorly conditioned, particularly for larger values of M . As N increases, the condi-tion number decreases and stabilizes, suggesting concentration of the empirical Gram matrix around its population. The condition numbers for K = 10 and K = 30 are comparable, consistent with the theory. 
+
+H1 
+
+> D
+
+-scaled condition number. To compare the conditioning of the empirical re-gression problem in a way that is consistent with the target H1 
+
+> D
+
+error, we do not compute the condition number of the empirical Gram matrix directly. Instead, we compute a condition number relative to the H1 
+
+> D
+
+metric. This is equivalent to using an H1 
+
+> D
+
+orthogonal basis. Let GH1 be defined as (GH1 )mn := 
+
+Z
+
+φm(r)φn(r) dρ (r) + 
+
+Z
+
+φ′
+
+> m
+
+(r)φ′
+
+> n
+
+(r) dρ (r).
+
+then κH1 (G) := κ(G−1/2 
+
+> H1
+
+GG −1/2 
+
+> H1
+
+), where κ denotes the standard ℓ2-condition number. This measures how well the empirical Gram matrix G approximates the target 
+
+H1 metric GH1 . If G ≈ GH1 , then G−1/2 
+
+> H1
+
+GG −1/2 
+
+> H1
+
+≈ I, and consequently κH1 (G) ≈ 1. In this regime, G defines a norm on the approximation space that is equivalent to the H1 norm. If G is positive definite and κH1 (G) remains bounded as M increases, no direction in the approximation space becomes poorly observed in the H1 norm. Figures 1c and 1d show κH1 (GN ) as a function of the number of samples N , for varying values of the basis size M (left) and the number of pairs per configuration K (right). In all cases, κH1 (GN ) decreases toward 1 as N increases, indicating convergence of the empirical Gram matrix to the target H1 
+
+> D
+
+metric which indicates H1 
+
+> D
+
+identifiability is recovered as the sample size grows. 
+
+Recovery in L2 and H1. We now examine recovery of the pair potential from energy only observations. In this setting, we measure reconstruction error in the 
+
+L2(ρ) norm. Figure 2 shows the empirical error ∥V − ˆVθ ∥2 
+
+> L2(ρ)
+
+as a function of the number of samples N , for two values of pairs per configuration, K = 10 and K = 30, 16 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 10 1 10 2 10 3              
+
+> N
+> 10 −3
+> 10 −2
+> 10 −1
+> 10 0
+> 10 1
+> E‖V − V E
+> θ ‖2
+> H1
+> D
+> K= 10
+> M= 6
+> M= 8
+> M= 10 Best
+> N∗
+> 10 110 210 3
+> N
+> K= 30
+> 10 210 310 410 5
+> Nobs
+> 10 210 310 410 5
+> Nobs
+
+Fig. 3: Reconstruction error ∥V − ˆVθ ∥2
+
+> H1
+> D
+
+as a function of the number of samples N
+
+for combined energy and force observations. and varying basis sizes M . In all cases, the error decreases rapidly for small N before approaching the best-approximation error. Increasing M lowers this error but requires more samples to reach it. To study the recovery from combined energy and force observations, we measure the reconstruction error in the H1 
+
+> D
+
+norm, which incorporates both the function and its derivative. Figure 3 shows the empirical error ∥V − ˆVθ ∥2
+
+> H1
+> D
+
+as a function of the number of samples N , for K = 10 and K = 30 and varying basis sizes M . As in the energy-only setting, the error decreases rapidly with increasing sample size before approaching the approximation-error plateau. The results for K = 10 and 
+
+K = 30 are analogous. This is consistent with the expected-variation bounds which are independent of K.
+
+4.1.2. Mismatched Sampling. We now verify that changing the basis used to represent a fixed approximation space does not affect the conditioning of the least-squares solution (assuming exact arithmetic). We draw the pair distances from the distribution 
+
+ρ(r) ∝ r2, r ∈ [rmin , r cut ],
+
+and compare two bases of the same space UM . The first is the Legendre basis defined in (3.18). Since this basis is not orthonormal with respect to the observation geometry induced by ρ, we construct a second basis by applying a coordinate transformation to the original basis. For energy observations, define Φ E(Z) :=  ΦE1 (Z), . . . , ΦE 
+
+> M
+
+(Z), and let GE be the population Gram matrix of the original basis. Define the transformed energy features by 
+
+eΦE(Z) := Φ E(Z)G−1/2E ,
+
+so that 
+
+E
+
+h
+
+(eΦE)⊤ eΦEi
+
+= IM .
+
+We apply the same transformation using the combined energy-force Gram matrix GEF .Since both G−1/2E and G−1/2EF are invertible, these transformations only change the coordinates used to represent UM , the approximation space itself remains unchanged. 17 Figures 5a and 5b compare the two representations for K = 10 and K = 30, respectively. The population-adapted coordinates reduce the condition numbers of the empirical Gram matrices by several orders of magnitude. Despite this difference in conditioning, the reconstruction errors obtained from the two bases are indistin-guishable. Let θorig and θad denote the coefficients computed in the original and adapted coordinates, respectively. Then Vθorig = Vθad up to numerical precision, as shown in Figure 4. This confirms that the exact least-squares estimator depends on the approximation space and the observations, but not on the basis used to represent that space. A better-conditioned basis can improve the numerical coefficient problem without changing the fitted potential. 10 2 10 3      
+
+> N
+> 10 −31
+> 10 −30
+> 10 −29
+> 10 −28
+> ‖Vθorig  − Vθad  ‖2
+> L2
+> Energy observations
+> 10 210 3
+> N
+> 10 −29
+> 10 −28
+> ‖Vθorig  − Vθad  ‖2
+> H1 Energy and force observations
+> M= 6 M= 8 M= 10
+
+(a) K = 10. 10 2 10 3      
+
+> N
+> 10 −31
+> 10 −30
+> ‖Vθorig  − Vθad  ‖2
+> L2
+> Energy observations
+> 10 210 3
+> N
+> 10 −29
+> 10 −28
+> ‖Vθorig  − Vθad  ‖2
+> H1 Energy and force observations
+> M= 6 M= 8 M= 10
+
+(b) K = 30. 
+
+Fig. 4: Difference between the potentials fitted in the original and population-adapted bases for K = 10 (a) and K = 30 (b), confirming that the two bases produce the same fitted potential. 18 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 10 0
+
+10 1
+
+10 2
+
+10 3
+
+10 4
+
+10 5
+
+> κ(GE
+> N )
+
+Coefficient conditioning    
+
+> M= 6
+> M= 8
+> M= 10 Original basis Adapted basis
+
+10 −7
+
+10 −6
+
+10 −5
+
+10 −4
+
+10 −3
+
+> E‖V − Vθ‖2
+> L2
+
+Reconstruction error 
+
+10 2 10 3
+
+N
+
+10 0
+
+10 1
+
+10 2
+
+10 3
+
+10 4
+
+> κ(GEF
+> N )
+
+10 2 10 3
+
+N
+
+10 −3
+
+10 −2
+
+10 −1
+
+10 0 
+
+> E‖V − Vθ‖2
+> H1
+> K= 10
+
+(a) K = 10. 10 0
+
+10 1
+
+10 2
+
+10 3
+
+10 4
+
+> κ(GE
+> N )
+
+Coefficient conditioning    
+
+> M= 6
+> M= 8
+> M= 10 Original basis Adapted basis
+
+10 −7
+
+10 −6
+
+10 −5
+
+10 −4
+
+10 −3
+
+> E‖V − Vθ‖2
+> L2
+
+Reconstruction error 
+
+10 2 10 3
+
+N
+
+10 0
+
+10 1
+
+10 2
+
+10 3
+
+10 4
+
+> κ(GEF
+> N )
+
+10 2 10 3
+
+N
+
+10 −3
+
+10 −2
+
+10 −1 
+
+> E‖V − Vθ‖2
+> H1
+> K= 30
+
+(b) K = 30. 
+
+Fig. 5: Conditioning and reconstruction errors for the original and population-adapted bases with K = 10 (a) and K = 30 (b). The top and bottom rows show energy-only and combined energy-force recovery, respectively. The adapted basis improves the conditioning of the empirical Gram matrix, while the reconstruction error curves for the two bases lie on top of each other, since they span the same approximation space. 19 
+
+4.1.3. Recovery with a gap in the sampling distribution. We now keep the approximation space fixed and instead remove an interval from the support of the training distribution. This is a situation that routinely occurs when fitting a potential to a crystalline solid dataset. Specifically, we take K = 10, M = 10, and sample from 
+
+ρgap (r) ∝ r21[rmin , 1.15] ∪[1 .65 , r cut ](r).
+
+Thus, the training data contain no pair distances in Igap := (1 .15 , 1.65) .
+
+Figure 6 shows the reconstruction error separately on the support of the training distribution, inside the unsampled interval, and over the full interval [ rmin , r cut ]. As the number of samples increases, the error on the sampled region decreases and ap-proaches its approximation floor. The error inside Igap , however, does not decrease. The same behaviour occurs for combined energy and force observations. Derivative in-formation does not provide direct information inside an interval that is never sampled. Therefore, the population loss controls the potential only on the support of the sam-pling distribution and recovery outside this support requires additional assumptions, prior information, or additional data. 10 2 10 3 
+
+> N
+> 10 −7
+> 10 −6
+> 10 −5
+> 10 −4
+> 10 −3
+> E‖V − Vθ‖2
+> L2
+> Energy observations
+> Sampled interval Unsampled interval Full interval
+> 10 210 3
+> N
+> 10 −4
+> 10 −3
+> 10 −2
+> 10 −1
+> E‖V − Vθ‖2
+> H1
+> Energy and force observations
+
+Fig. 6: Reconstruction errors for a training distribution with no samples in Igap =(1 .15 , 1.65). Errors are evaluated on the support of the training distribution, inside the unsampled interval, and over the full interval. Increasing the number of samples improves the reconstruction on the sampled region but does not reduce the error in the gap. 
+
+4.2. Higher Body-Order Experiments. We now extend the numerical in-vestigation to three-body ( ν = 2) and four-body ( ν = 3) interactions. The goal is to verify that the results shown in the pairwise setting, holds at higher correlation orders. 
+
+4.3. Three-body. For the three-body experiment, we use the reference potential (4.2) V3b (z1, z2) = e−(r1+r2)
+
+
+
+c12 + 13
+
+2
+
+[1 + 0 .2 sin(4 r1) sin(4 r2)] ,
+
+where 
+
+ri := ∥zi∥2, cij := zi · zj
+
+rirj
+
+.
+
+The approximation spaces are constructed from the invariant ACE basis described in Appendix C. 20 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+Figure 7 shows the reconstruction errors for energy-only and combined energy-force observations. In both cases, the error decreases with the number of training configurations and approaches the corresponding best-approximation error. Increas-ing M lowers this error but requires more data before the approximation regime is reached. The results for K = 10 and K = 30 are similar, in agreement with the weak dependence on K suggested by the expected-variation bounds. 10 1 10 2 10 3
+
+N
+
+> 10 −5
+> 10 −4
+> 10 −3
+> 10 −2
+> 10 −1
+> E‖V − Vθ‖2
+> L2
+
+K = 10       
+
+> M= 8
+> M= 20
+> M= 40 Best
+> N∗
+> 10 110 210 3
+
+N
+
+K = 30     
+
+> 10 110 210 3
+> Nobs
+> 10 110 210 3
+> Nobs
+
+(a) Energy observations 10 1 10 2 10 3
+
+N
+
+> 10 −3
+> 10 −2
+> 10 −1
+> 10 0
+> 10 1
+> E‖V − Vθ‖2
+> H1
+
+K = 10       
+
+> M= 8
+> M= 20
+> M= 40 Best
+> N∗
+> 10 110 210 3
+
+N
+
+K = 30   
+
+> 10 210 3
+> Nobs
+> 10 210 3
+> Nobs
+
+(b) Energy and force observations 
+
+Fig. 7: Three-body reconstruction errors for energy-only observations (top row) and combined energy-force observations (bottom row), with K = 10 and K = 30. Dashed horizontal lines indicate the approximation error; vertical lines indicate the theoretical sample complexity N ∗.21 
+
+4.4. Four-body. For the four-body experiment, we take (4.3) 
+
+V4b (z1, z2, z3) = exp  −(r1 + r2 + r3)1 + 12
+
+X
+
+1≤i<j ≤3
+
+
+
+cij + 13
+
+2
+
+
+
+×
+
+1 + 0.46
+
+X
+
+i,j,k ∈{ 1,2,3}
+
+i,j,k distinct 
+
+sin(4 ri) sin(5 rj ) sin(6 rk)
+
+ .
+
+Figure 8 shows the corresponding energy-only and energy-force reconstruction errors. The same pattern is observed as in the three-body experiment. The errors approach the best-approximation levels, while increasing M lowers the limiting error but requires more samples. 10 1 10 2 10 3
+
+N
+
+> 10 −4
+> 10 −3
+> 10 −2
+> 10 −1
+> 10 0
+> 10 1
+> 10 2
+> E‖V − Vθ‖2
+> L2
+
+K = 10       
+
+> M= 10
+> M= 35
+> M= 100 Best
+> N∗
+> 10 110 210 3
+
+N
+
+K = 30     
+
+> 10 110 210 3
+> Nobs
+> 10 110 210 3
+> Nobs
+
+(a) Energy observations 10 1 10 2 10 3
+
+N
+
+> 10 −2
+> 10 −1
+> 10 0
+> E‖V − Vθ‖2
+> H1
+
+K = 10       
+
+> M= 10
+> M= 35
+> M= 100 Best
+> N∗
+> 10 110 210 3
+
+N
+
+K = 30   
+
+> 10 210 3
+> Nobs
+> 10 210 3
+> Nobs
+
+(b) Energy and force observations 
+
+Fig. 8: Four-body reconstruction errors for energy-only observations (top row) and combined energy-force observations (bottom row), with K = 10 and K = 30. The three- and four-body experiments therefore have the same basic recovery behavior as the pairwise experiment. In each case, the reconstruction error approaches 22 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+the best error available in the chosen approximation space, and the observed data requirements are closer to the expected-variation scale shown in subsection 3.3.2 than to the worst-case bounds. 
+
+5. Conclusion and Future Work. We introduced an approach to studying machine learning interatomic potentials from the perspective of inverse problems. The central message of this work is that local interaction models can be recovered from aggregate observations, and that the notion of stable recovery is determined by the type of observations available. Energy-only observations identify the potential in an L2 sense, while the inclusion of force information naturally lifts this to H1.The data distribution determines weights for the L2 and H1 norms. Our approach, employing the framework of [1], also immediately gives sample complexity bounds. Numerical experiments in pairwise, three-body, and four-body settings confirmed the predicted Gram-matrix concentration and validated the observation-induced H1 ge-ometry. A central observation is that the averaging in aggregate observations does not deteriorate the recovery. In the population limit it only reweights the constant mode, and while the worst-case sample complexity bounds grow with the number of clusters per observation, the expected observation size does not. The numerical tests confirm the latter: only the number of observations matters, not the number of clusters they average over. Our work should be understood as a first step in a highly idealised and simpli-fied setting involving a single correlation order and training data consistent of i.i.d. clusters, which enabled an elementary analysis. This establishes a best-case scenario against which results under more realistic assumptions can be measured. Most promi-nently, it will be necessary to extend our framework to (i) estimating all body orders at the same time, which creates a source of ill-conditioning [10]; and (ii) realistic datasets generated from molecular dynamics type sampling methods where clusters within a structure are highly correlated. 
+
+Acknowledgments. The authors acknowledge helpful discussions with Ben Ad-cock. TT was supported by the Killam Doctoral Scholarship. 
+
+Appendix A. Energy and Force Observations. Restricting to a correlation order ν, the total energy is given by (A.1) E(R) = X 
+
+> c∈eP(R)
+
+eV (c).
+
+We denote the corresponding collection of relative cluster coordinates by the mul-tiset 
+
+Z(R) := 
+
+n
+
+z(c) : c ∈ eP(R)
+
+o
+
+.
+
+Hence, the total energy can be expressed as (A.2) E(R) = X
+
+> z∈Z
+
+V (z).
+
+The corresponding atomic forces are obtained by differentiating the total energy 23 with respect to the atomic positions. In particular, the force on atom i is given by: 
+
+Fi(R) := −∇ ri E(R)= −∇ ri
+
+X 
+
+> c∈eP(R)
+> ri∈c
+
+eV  ri, rj′ 
+
+> 1
+
+, · · · , rj′
+
+> ν
+
+
+
+= −∇ ri
+
+X 
+
+> c∈eP(R)
+> ri∈c
+
+V  ri − rj′ 
+
+> 1
+
+, ri − rj′ 
+
+> 2
+
+, . . . ri − rj′
+
+> ν
+
+
+
+= X 
+
+> c∈eP(R)
+> ri∈cν
+
+X
+
+> ℓ=1
+
+∇rj′
+
+> ℓ
+
+V  ri − rj′ 
+
+> 1
+
+, ri − rj′ 
+
+> 2
+
+, . . . ri − rj′
+
+> ν
+
+
+
+Recall the collection of relative coordinates of the interacting clusters containing 
+
+i by 
+
+Z′(R, i ) := 
+
+(rj1 − ri, . . . , rjν − ri) : 
+
+j1 < · · · < j ν ,jℓ̸ = i for all ℓ, rab ≤ rcut for all a, b ∈ { i, j 1, . . . , j ν }
+
+ .
+
+Thus, the force on atom i can be represented as (A.3) Fi(R) := X
+
+> z∈Z ′(R,i )
+> ν
+
+X
+
+> ℓ=1
+
+∇zℓ V (z) ∈ Rd,
+
+where z = ( z1, . . . , zν ) ∈ (Rd)ν .
+
+Appendix B. Proofs of the variation bounds. B.1. Worst-case (Proposition 3.9). 
+
+Proof. For the energy bound, introduce the pointwise Christoffel function (B.1) KE,M (z) := sup    
+
+> u∈UM,Ru dρ =0
+> ∥u∥L2(ρ)=1
+
+|u(z)|2,
+
+and set (B.2) CE(UM ) := ess sup 
+
+> z∼ρ
+
+KE,M (z).
+
+Under Assumption 3.3, φ2, . . . , φ M form an orthonormal basis for the mean-zero func-tions in UM . Consequently, (B.3) KE,M (z) = 
+
+> M
+
+X
+
+> m=2
+
+|φm(z)|2.
+
+Moreover, since the averaged energy features are orthonormal, ΛE(UM ) = ess sup 
+
+> Z∼ ρK
+
+"
+
+1 + 
+
+> M
+
+X
+
+> m=2
+
+|ΦE
+
+> m
+
+(Z)|2
+
+#
+
+.24 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+Writing Z = {z(1) , . . . , z(K)} and applying Cauchy-Schwarz gives 
+
+> M
+
+X
+
+> m=2
+
+|ΦE
+
+> m
+
+(Z)|2 =
+
+> M
+
+X
+
+> m=2
+
+1
+
+√K
+
+> K
+
+X
+
+> k=1
+
+φm(z(k))
+
+> 2
+
+≤
+
+> K
+
+X
+
+> k=1
+> M
+
+X
+
+> m=2
+
+|φm(z(k))|2
+
+=
+
+> K
+
+X
+
+> k=1
+
+KE,M (z(k))
+
+≤ KC E(UM ).
+
+Therefore, ΛE(UM ) ≤ 1 + KC E(UM ).
+
+The inequality 
+
+∥u∥2EF ≥ wE∥u∥2E
+
+also gives 
+
+wE|O E(u; Z)|2
+
+∥u∥2EF 
+
+≤ |O E(u; Z)|2
+
+∥u∥2E
+
+,
+
+and hence ΛEF E (UM ) ≤ 1
+
+wE
+
+ΛE(UM ).
+
+For the force bound, we introduce 
+
+KD,M (z) := sup 
+
+> u∈UM
+> ∥Du ∥L2(ρ′;Rd)=1
+
+∥Du (z)∥22
+
+and set (B.4) CD(UM ) := ess sup 
+
+> z∼ρ′
+
+KD,M (z).
+
+For Z′ = {z(1) , . . . , z(K′)}, Cauchy-Schwarz gives 
+
+∥O F(u; Z′)∥22 = 1
+
+K′
+
+> K′
+
+X
+
+> k=1
+
+Du (z(k))
+
+> 22
+
+≤
+
+> K′
+
+X
+
+> k=1
+
+∥Du (z(k))∥22
+
+≤
+
+
+
+> K′
+
+X
+
+> k=1
+
+KD,M (z(k))
+
+ ∥Du ∥2
+
+> L2(ρ′;Rd)
+
+.
+
+Because 
+
+∥u∥2EF ≥ wF∥Du ∥2
+
+> L2(ρ′;Rd)
+
+,
+
+it follows that wF∥O F(u; Z′)∥22
+
+∥u∥2EF 
+
+≤ K′CD(UM ).25 Taking the suprema then proves ΛEF F (UM ) ≤ K′
+
+wF
+
+CD(UM ).
+
+B.2. Expected-case (Proposition 3.10). 
+
+Proof. For u = PMm=1 θmφm, the population energy geometry gives 
+
+∥u∥2E = ∥θ∥22, OE(u; Z) = 
+
+> M
+
+X
+
+> m=1
+
+θmΦE
+
+> m
+
+(Z).
+
+Hence sup 
+
+> u∈UM
+> ∥u∥E=1
+
+|O E(u; Z)|2 =
+
+> M
+
+X
+
+> m=1
+
+|ΦE
+
+> m
+
+(Z)|2.
+
+Taking expectations and using the orthonormality of the averaged energy features gives 
+
+EZ
+
+ sup 
+
+> u∈UM
+> ∥u∥E=1
+
+|O E(u; Z)|2
+
+ =
+
+> M
+
+X
+
+> m=1
+
+EZ |ΦE
+
+> m
+
+(Z)|2 = M. 
+
+For the force observations, define 
+
+D(UM ) := {Du : u ∈ UM } = span {Dφ 1, . . . , Dφ M } ⊂ L2(ρ′; Rd),
+
+and let 
+
+rD := dim D(UM ).
+
+Since φ1 is constant, Dφ 1 = 0, and hence rD ≤ M − 1. Let {ψj }rD 
+
+> j=1
+
+be an orthonormal basis of D(UM ) in L2(ρ′; Rd). For every u ∈ UM ,there exist coefficients a1, . . . , a rD such that 
+
+Du =
+
+> rD
+
+X
+
+> j=1
+
+aj ψj , ∥Du ∥2 
+
+> L2(ρ′;Rd)
+
+=
+
+> rD
+
+X
+
+> j=1
+
+|aj |2.
+
+If ∥u∥EF = 1, then 
+
+wF
+
+> rD
+
+X
+
+> j=1
+
+|aj |2 = wF∥Du ∥2 
+
+> L2(ρ′;Rd)
+
+≤ 1.
+
+Write Z′ = {z(1) , . . . , z(K′)}. By linearity, 
+
+OF(u; Z′) = 1
+
+√K′
+
+> K′
+
+X
+
+> k=1
+
+Du (z(k))=
+
+> rD
+
+X
+
+> j=1
+
+aj
+
+ 1
+
+√K′
+
+> K′
+
+X
+
+> k=1
+
+ψj (z(k))
+
+ .26 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+Using Cauchy-Schwarz, we obtain 
+
+∥O F(u; Z′)∥22 ≤
+
+
+
+> rD
+
+X
+
+> j=1
+
+|aj |2
+
+
+
+> rD
+
+X
+
+> j=1
+
+1
+
+√K′
+
+> K′
+
+X
+
+> k=1
+
+ψj (z(k))
+
+> 22
+
+≤ 1
+
+wF
+
+> rD
+
+X
+
+> j=1
+
+1
+
+√K′
+
+> K′
+
+X
+
+> k=1
+
+ψj (z(k))
+
+> 22
+
+.
+
+Since the RHS is independent of u, it follows that sup 
+
+> u∈UM
+> ∥u∥EF =1
+
+∥O F(u; Z′)∥22 ≤ 1
+
+wF
+
+> rD
+
+X
+
+> j=1
+
+1
+
+√K′
+
+> K′
+
+X
+
+> k=1
+
+ψj (z(k))
+
+> 22
+
+.(B.5) Each ψj is the derivative of a function in UM . Inversion symmetry therefore implies Z
+
+ψj (z) dρ ′(z) = 0 .
+
+Using independence of the cluster coordinates, we obtain 
+
+EZ′∼ρK′
+
+1
+
+√K′
+
+> K′
+
+X
+
+> k=1
+
+ψj (z(k))
+
+> 22
+
+= 1
+
+K′
+
+> K′
+
+X
+
+> k,ℓ =1
+
+E
+
+h
+
+ψj (z(k)) · ψj (z(ℓ))
+
+i
+
+= 1
+
+K′
+
+> K′
+
+X
+
+> k=1
+
+E
+
+h
+
+∥ψj (z(k))∥22
+
+i
+
+= ∥ψj ∥2 
+
+> L2(ρ′;Rd)
+
+= 1 .
+
+Here the terms with k̸ = ℓ vanish by independence and the zero-mean property of ψj .Taking expectations in (B.5) now gives 
+
+EZ′∼ρK′
+
+ sup 
+
+> u∈UM
+> ∥u∥EF =1
+
+∥O F(u; Z′)∥22
+
+ ≤ 1
+
+wF
+
+> rD
+
+X
+
+> j=1
+
+1= rD
+
+wF
+
+≤ M − 1
+
+wF
+
+.
+
+B.3. Pair-wise Case (Proposition 3.10). 
+
+Proof of Proposition 3.11. By (B.3) and (3.18), 
+
+KE,M (Z) = 
+
+> M
+
+X
+
+> m=1
+
+ΦE
+
+> m
+
+(Z) 2
+
+= 1 +  
+
+> M−1
+
+X
+
+> n=1
+
+1
+
+√K
+
+> K
+
+X
+
+> k=1
+
+√2n + 1 Pn
+
+ ξ(r(k)) 2
+
+.27 For each n, Cauchy-Schwarz gives 
+
+1
+
+√K
+
+> K
+
+X
+
+> k=1
+
+√2n + 1 Pn
+
+ ξ(r(k)) 2
+
+≤
+
+> K
+
+X
+
+> k=1
+
+(2 n + 1) Pn
+
+ ξ(r(k)) 2
+
+.
+
+Therefore, 
+
+KE,M (Z) ≤ 1 + 
+
+> K
+
+X 
+
+> k=1
+> M−1
+
+X
+
+> n=1
+
+(2 n + 1) Pn
+
+ ξ(r(k)) 2
+
+.
+
+Since |Pn(x)| ≤ 1 for x ∈ [−1, 1],  
+
+> M−1
+
+X
+
+> n=1
+
+(2 n + 1) |Pn(x)|2 ≤ 
+
+> M−1
+
+X
+
+> n=1
+
+(2 n + 1) = M 2 − 1.
+
+Hence, for every cluster collection Z,
+
+KE,M (Z) ≤ 1 + K(M 2 − 1) .
+
+Taking the essential supremum over Z yields ΛE(UM ) ≤ 1 + K(M 2 − 1) .
+
+For the energy component of the combined observations, Proposition 3.9 gives ΛEF E (UM ) ≤ 1
+
+wE
+
+1 + K(M 2 − 1)  .
+
+It remains to bound the force variation. Since u is radial, 
+
+Du (z) = u′(r)bz, ∥Du (z)∥2 = |u′(r)|.
+
+Every u ∈ UM has the form 
+
+u(r) = p(ξ(r)) ,
+
+up to its constant term, where p is a polynomial of degree at most M − 1. Therefore, 
+
+u′(r) = ξ′(r)p′(ξ(r)) ,
+
+and p′ has degree at most M − 2. We first bound p′ pointwise. Expand it in the normalized Legendre basis: 
+
+p′(x) =  
+
+> M−2
+
+X
+
+> j=0
+
+bj
+
+p2j + 1 Pj (x).
+
+By Cauchy-Schwarz and |Pj (x)| ≤ 1, 
+
+|p′(x)|2 ≤
+
+ 
+
+> M−2
+
+X
+
+> j=0
+
+|bj |2
+
+ 
+
+> M−2
+
+X
+
+> j=0
+
+(2 j + 1) |Pj (x)|2
+
+
+
+≤ (M − 1) 2 
+
+> M−2
+
+X
+
+> j=0
+
+|bj |2.28 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU 
+
+By orthonormality of the normalized Legendre polynomials,  
+
+> M−2
+
+X
+
+> j=0
+
+|bj |2 =
+
+Z 1
+
+> −1
+
+|p′(x)|2 dx 
+
+2 .
+
+Therefore, (B.6) |p′(x)|2 ≤ (M − 1) 2
+
+Z 1
+
+> −1
+
+|p′(t)|2 dt 
+
+2 .
+
+Using |ξ′(r)| ≤ Cξ and (B.6), we obtain 
+
+∥Du (z)∥22 = |u′(r)|2 ≤ C2 
+
+> ξ
+
+(M − 1) 2
+
+Z 1
+
+> −1
+
+|p′(x)|2 dx 
+
+2 .
+
+On the other hand, we have 
+
+∥Du ∥2 
+
+> L2(ρ′;Rd)
+
+=
+
+Z rcut 
+
+> rmin
+
+|ξ′(r)|2|p′(ξ(r)) |2 dρ r (r).
+
+Since |ξ′(r)| ≥ cξ ,
+
+∥Du ∥2 
+
+> L2(ρ′;Rd)
+
+≥ c2
+
+> ξ
+
+Z rcut 
+
+> rmin
+
+|p′(ξ(r)) |2 dρ r (r).
+
+Finally, because the pushforward of ρr under ξ is uniform, 
+
+∥Du ∥2 
+
+> L2(ρ′;Rd)
+
+≥ c2
+
+> ξ
+
+Z 1
+
+> −1
+
+|p′(x)|2 dx 
+
+2 .
+
+Combining these inequalities gives (B.7) ∥Du (z)∥22 ≤
+
+ Cξ
+
+cξ
+
+2
+
+(M − 1) 2∥Du ∥2
+
+> L2(ρ′;Rd)
+
+.
+
+Now write Z′ = {z(1) , . . . , z(K′)}. By Cauchy-Schwarz and (B.7), 
+
+∥O F(u; Z′)∥22 = 1
+
+K′
+
+> K′
+
+X
+
+> k=1
+
+Du (z(k))
+
+> 22
+
+≤
+
+> K′
+
+X
+
+> k=1
+
+∥Du (z(k))∥22
+
+≤ K′
+
+ Cξ
+
+cξ
+
+2
+
+(M − 1) 2∥Du ∥2
+
+> L2(ρ′;Rd)
+
+.
+
+Finally, 
+
+∥u∥2EF ≥ wF∥Du ∥2
+
+> L2(ρ′;Rd)
+
+.
+
+Thus, since ∥u∥EF = 1, 
+
+∥O F(u; Z′)∥22 ≤ K′
+
+wF
+
+ Cξ
+
+cξ
+
+2
+
+(M − 1) 2.
+
+Taking the suprema proves (3.21). 29 
+
+Appendix C. Atomic Cluster Expansion. 
+
+We construct the higher body-order approximation spaces using the atomic cluster expansion (ACE) [9, 10]. For a cluster 
+
+z = ( z1, . . . , zν ), zj = rj bzj ,
+
+the one-particle basis consists of products of radial functions and real spherical har-monics, 
+
+ψnlm (zj ) := Rn(rj )Y ml (bzj ).
+
+Summing over the neighbours gives the permutation-invariant features 
+
+Anlm (z) := 
+
+> ν
+
+X
+
+> j=1
+
+ψnlm (zj ).
+
+Products of these features are coupled to total angular momentum zero: 
+
+Bnl q (z) := X
+
+> m
+
+Cl,q 
+
+> m
+> ν
+
+Y
+
+> α=1
+
+Anαlαmα (z),
+
+where Cl,q  
+
+> m
+
+denotes the corresponding angular coupling coefficients. Restricting to the scalar components gives a O(3) invariant basis, while the neighbour sums give permutation invariance. In the numerical experiments, we use Legendre polynomials for the radial basis and retain basis functions satisfying 
+
+> ν
+
+X
+
+> α=1
+
+(nα + lα) ≤ Dtot .
+
+Correlation orders ν = 2 and ν = 3 give the three- and four-body spaces, respec-tively. The basis is generated using Polynomials4ML 1, EquivariantTensors 2, and 
+
+SpheriCart [5]. 
+
+REFERENCES [1] B. Adcock, J. M. Cardenas, and N. Dexter , A unified framework for learning with nonlinear model classes from arbitrary linear samples , in Proceedings of the 41st International Con-ference on Machine Learning, R. Salakhutdinov, Z. Kolter, K. Heller, A. Weller, N. Oliver, J. Scarlett, and F. Berkenkamp, eds., vol. 235 of Proceedings of Machine Learning Research, PMLR, 21–27 Jul 2024, pp. 169–202, https://proceedings.mlr.press/v235/adcock24a.html. [2] I. Batatia, D. P. Kovacs, G. Simm, C. Ortner, and G. Csanyi , Mace: Higher or-der equivariant message passing neural networks for fast and accurate force fields ,in Advances in Neural Information Processing Systems, S. Koyejo, S. Mohamed, A. Agarwal, D. Belgrave, K. Cho, and A. Oh, eds., vol. 35, Curran Associates, Inc., 2022, pp. 11423–11436, https://proceedings.neurips.cc/paper files/paper/2022/file/ 4a36c3c51af11ed9f34615b81edb5bbc-Paper-Conference.pdf. [3] S. Batzner, A. Musaelian, L. Sun, M. Geiger, J. P. Mailoa, M. Kornbluth, N. Molinari, T. E. Smidt, and B. Kozinsky , E(3)-equivariant graph neural networks for data-efficient and accurate interatomic potentials , Nature Communications, 13 (2022), https://doi.org/ 10.1038/s41467-022-29939-5, http://dx.doi.org/10.1038/s41467-022-29939-5. 
+
+> 1
+
+https://github.com/ACEsuit/Polynomials4ML.jl 
+
+> 2
+
+https://github.com/ACEsuit/EquivariantTensors.jl. 30 T. TORABI, C. H. HO, C. ORTNER, AND R. N. QIU [4] J. Behler and M. Parrinello , Generalized neural-network representation of high-dimensional potential-energy surfaces , Phys. Rev. Lett., 98 (2007), p. 146401, https://doi.org/10.1103/ PhysRevLett.98.146401, https://link.aps.org/doi/10.1103/PhysRevLett.98.146401. [5] F. Bigi, G. Fraux, N. J. Browning, and M. Ceriotti , Fast evaluation of spherical harmonics with sphericart , J. Chem. Phys., (2023), p. 064802. [6] A. Cohen, M. A. Davenport, and D. Leviatan , On the stability and accuracy of least squares approximations , 2018, https://arxiv.org/abs/1111.4422, https://arxiv.org/abs/1111.4422. [7] A. Cohen and G. Migliorati , Optimal weighted least-squares methods , The SMAI Journal of computational mathematics, 3 (2017), pp. 181–203, https://doi.org/10.5802/smai-jcm.24, https://smai-jcm.centre-mersenne.org/articles/10.5802/smai-jcm.24/. [8] D. Daley and D. Vere-Jones , An introduction to the theory of point processes , vol. 2 of Probability and its Applications, Springer, Germany, 2nd ed., 2003, https://doi.org/10. 1007/b97277. [9] R. Drautz , Atomic cluster expansion for accurate and transferable interatomic potentials ,Phys. Rev. B, 99 (2019), p. 014104, https://doi.org/10.1103/PhysRevB.99.014104, https: //link.aps.org/doi/10.1103/PhysRevB.99.014104. [10] G. Dusson, M. Bachmayr, G. Cs´ anyi, R. Drautz, S. Etter, C. van der Oord, and C. Or-tner , Atomic cluster expansion: Completeness, efficiency and stability , Journal of Com-putational Physics, 454 (2022), p. 110946, https://doi.org/https://doi.org/10.1016/j.jcp. 2022.110946, https://www.sciencedirect.com/science/article/pii/S0021999122000080. [11] P. Hohenberg and W. Kohn , Inhomogeneous electron gas , Phys. Rev., 136 (1964), pp. B864–B871, https://doi.org/10.1103/PhysRev.136.B864, https://link.aps.org/doi/10. 1103/PhysRev.136.B864. [12] D. Kovacs, C. Oord, J. Kucera, A. Allen, D. Cole, C. Ortner, and G. Cs´ anyi , Linear atomic cluster expansion force fields for organic molecules: Beyond rmse , Journal of Chem-ical Theory and Computation, XXXX (2021), https://doi.org/10.1021/acs.jctc.1c00647. [13] D. P. Kov´ acs, I. Batatia, E. S. Arany, and G. Cs´ anyi , Evaluation of the mace force field architecture: From medicinal chemistry to materials science , The Journal of Chem-ical Physics, 159 (2023), https://doi.org/10.1063/5.0155322, http://dx.doi.org/10.1063/5. 0155322. [14] A. V. Shapeev , Moment tensor potentials: A class of systematically improvable interatomic potentials , Multiscale Modeling & Simulation, 14 (2016), pp. 1153–1173, https://doi.org/ 10.1137/15M1054183, https://doi.org/10.1137/15M1054183, https://arxiv.org/abs/https: //doi.org/10.1137/15M1054183. [15] A. Thompson, L. Swiler, C. Trott, S. Foiles, and G. Tucker , Spectral neighbor analysis method for automated generation of quantum-accurate interatomic potentials , Journal of Computational Physics, 285 (2015), pp. 316–330, https://doi.org/https://doi.org/10.1016/ j.jcp.2014.12.018, https://www.sciencedirect.com/science/article/pii/S0021999114008353. [16] T. Torabi, M. Militzer, M. P. Friedlander, and C. Ortner , Scalable data-driven basis selection for linear machine learning interatomic potentials , Mach. Learn.: Sci. Technol., 7 (2026), p. 10769, https://doi.org/10.1088/2632-2153/ae49e2, https://arxiv.org/abs/2504. 16418. [17] W. C. Witt, C. van der Oord, E. Gelˇ zinyt ˙ e, T. J¨ arvinen, A. Ross, J. P. Darby, C. H. Ho, W. J. Baldwin, M. Sachs, J. Kermode, N. Bernstein, G. Cs´ anyi, and C. Ortner , Acepotentials.jl: A julia implementation of the atomic cluster expansion ,The Journal of Chemical Physics, 159 (2023), p. 164101, https://doi.org/10.1063/5. 0158783, https://doi.org/10.1063/5.0158783, https://arxiv.org/abs/https://pubs.aip.org/ aip/jcp/article-pdf/doi/10.1063/5.0158783/18179690/164101 1 5.0158783.pdf. [18] Y. Zhang, N. Charoenphakdee, Z. Wu, and M. Sugiyama , Learning from aggregate ob-servations , in Proceedings of the 34th International Conference on Neural Information Processing Systems, NIPS ’20, Red Hook, NY, USA, 2020, Curran Associates Inc.

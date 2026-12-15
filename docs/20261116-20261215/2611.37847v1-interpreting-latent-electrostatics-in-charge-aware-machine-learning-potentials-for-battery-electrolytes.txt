@@ -1,0 +1,402 @@
+Title: Interpreting Latent Electrostatics in Charge-Aware Machine Learning Potentials for Battery Electrolytes
+
+URL Source: https://arxiv.org/pdf/2611.37847v1
+
+Published Time: Fri, 11 Dec 2026 19:03:54 GMT
+
+Number of Pages: 34
+
+Markdown Content:
+# Interpreting Latent Electrostatics in Charge-Aware Machine Learning Potentials for Battery Electrolytes 
+
+## Abibat Adekoya-Olowofela, †,‡ Sukriti Manna, †,‡ Shola Folarin, †,‡ Mikhail Trought, ¶ Benjamin Emley, ¶ Ann Straccia, ¶ Avinesh Ojha, ∗,¶ Subramanian K.R.S. Sankaranarayanan, ∗,†,‡ and Xueping Qin ∗,‡
+
+†Department of Mechanical and Industrial Engineering, University of Illinois Chicago, Chicago, Illinois 60607, United States 
+
+‡Center for Nanoscale Materials, Argonne National Laboratory, Lemont, Illinois 60439, United States 
+
+¶Ford Motor Company, Dearborn, Michigan 48124, United States 
+
+E-mail: aojha@ford.com; skrssank@uic.edu; xqin@anl.gov 
+
+1arXiv:2611.37847v1 [physics.chem-ph] 27 Nov 2026 Abstract 
+
+Long-range electrostatic interactions strongly influence the structure, dynamics, and transport of liquid electrolytes. Although charge-aware machine-learned inter-atomic potentials (MLIPs) enable a more explicit treatment of these interactions, the physical meaning of their learned electrostatic variables remains unclear. Here, we de-velop and analyze the latent electrostatic representation learned by a Moment Tensor Potential with Latent Electrostatics (MTP–LES) for a LiPF 6/EC/EMC electrolyte. The model is trained exclusively on density functional theory (DFT) energies and forces, without supervision on atomic charges, dipole moments, Born effective charges, or ion-pair labels. We find statistically robust, practically large, and structure-resolved differences between contact ion-pair and solvent-separated ion-pair environments in the latent Li charge, the coordinating-oxygen response, and the long-range LES energy, with effect sizes exceeding |d| = 1 and 95% bootstrap confidence intervals that exclude zero. Within the model’s energy partition, the associated ensemble has an LES contri-bution approximately 0 .5 eV lower and a short-range contribution approximately 0 .9 eV higher than the dissociated ensemble, revealing compensating long- and short-range contributions that are obscured in the total energy alone. The coordinating-oxygen response remains distinct after accounting for O–Li distance, indicating sensitivity to the broader ion-pairing and solvation environment rather than to nearest-neighbor ge-ometry alone. These findings establish that latent electrostatic variables learned solely from energies and forces can distinguish ion-pairing and solvation environments in a liq-uid electrolyte, providing a basis for evaluating the learned electrostatic representation of charge-aware MLIPs against independent structural observables. 
+
+# Introduction 
+
+Electrolytes play a central role in electrochemical energy-storage technologies, including lithium-ion batteries, where ion transport, solvation, and ion association influence ionic con-ductivity, interfacial stability, and electrochemical performance 1. Capturing these phenom-2ena at the atomistic level requires an accurate description of both short-range chemical inter-actions and long-range electrostatic forces. Density functional theory (DFT) provides a first-principles description of these interactions, but its computational cost restricts simulations to relatively small systems and short timescales. Machine-learned interatomic potentials (MLIPs) offer a route to larger-scale molecular dynamics while retaining near first-principles accuracy 2. Early approaches, including the Moment Tensor Potential (MTP) and high-dimensional neural network potentials, demonstrated that representations of local atomic environments can accurately reproduce quantum-mechanical potential-energy surfaces 3,4 .More recent graph-based and equivariant architectures, including NequIP 5, MACE 6, and CACE 7, have further advanced the accuracy and transferability of MLIPs across diverse classes of materials. Long-range electrostatic interactions remain challenging because they extend beyond the finite local environments used by most MLIPs. This limitation is par-ticularly important in systems where polarization, dielectric response, ion association, and solvation are strongly influenced by electrostatics. To address this limitation, charge-aware MLIPs incorporate electrostatic interactions through fixed or environment-dependent atomic charges, charge-equilibration schemes, or latent electrostatic representations. Examples include fourth-generation high-dimensional neural network potentials (4G-HDNNPs) 8, PhysNet 9, qNEP 10 , and the QRd and EDQRd extensions of the Moment Tensor Potential 11,12 . A complementary approach is Latent Ewald Summation (LES) 13,14 , in which environment-dependent latent charges are inferred from lo-cal atomic representations and coupled through an Ewald summation while requiring su-pervision only from reference energies and forces. LES has been formulated as a general augmentation layer and combined with several short-range architectures, including CACE, MACE, NequIP, Allegro, and CHGNet 15 . Our recently developed Moment Tensor Potential with Latent Electrostatics (MTP–LES) 16 extends this strategy to invariant moment tensor descriptors. Recent work by Chalykh et al. examined explicit electrostatics within MTP-based mod-3els for EC/EMC mixtures and LiPF 6/EC/EMC electrolytes, comparing conventional MTP with fixed-charge MTP–QRd and environment-dependent MTP–EDQRd formulations 17 .Their study examined active-learning dataset construction, predictive accuracy, molecular-dynamics stability, transferability, electrolyte structure, and ionic conductivity, and showed advantages of environment-dependent charges over the fixed-charge formulation for force ac-curacy and simulation stability. The learned charge variables themselves were not analyzed as structure-resolved descriptors of ion association or local solvation. This leaves a comple-mentary question: do electrostatic variables learned solely from energy and force supervision retain interpretable information about the environments from which they emerge. This question is important because latent charges are not uniquely defined quantum-mechanical observables. Even conventional atomic partial charges depend on how the elec-tronic density is partitioned, with methods such as Bader, Hirshfeld, and DDEC assigning different atomic charges to the same underlying electronic structure 18–20 . Latent charges learned without direct charge supervision therefore should not automatically be identified with conventional physical partial charges. Their usefulness as internal descriptors instead depends on whether their variations show reproducible relationships with independently de-fined structural environments. Liquid electrolytes provide a useful setting in which to examine this relationship. Contact ion pairs (CIPs) and solvent-separated ion pairs (SSIPs) differ in Li +–anion separation and in the surrounding solvent coordination. These structural changes provide independent ref-erence descriptors against which a learned electrostatic response can be evaluated. If latent electrostatic variables respond reproducibly to these environments, they could provide infor-mation about ion association and solvation without requiring additional electronic-structure calculations or post hoc charge-partitioning analyses. In our recent work, we introduced MTP–LES as a framework for incorporating long-range electrostatics into invariant machine-learned interatomic potentials 16 . We showed that the model reproduces reference energies and forces and that its latent electrostatic representation supports the prediction of electrical-4response and structural properties, including Born effective charges, dielectric response, and infrared spectra, across chemically diverse systems. Those results established the predictive capability of the framework but did not address what information the latent electrostatic variables themselves retain about different local chemical environments. To our knowledge, it has not been systematically examined whether electrostatic vari-ables learned solely from energies and forces retain structure-resolved information about ion association and solvation in battery electrolytes. Here, we investigate this question using a LiPF 6/EC/EMC electrolyte dataset containing associated contact ion-pair and dissociated solvent-separated ion-pair configurations. The MTP–LES model is trained only on DFT energies and forces, without supervision on atomic charges, electrostatic potentials, dipole moments, coordination numbers, or ion-pair labels. We examine the learned electrostatic representation alongside independently computed structural descriptors, including Li–P sep-aration, Li–O coordination, and local solvent geometry, and use configuration-level statistical analyses to quantify differences between the two ion-pair environments. We find that the associated and dissociated ensembles exhibit robust differences in the latent electrostatic response of Li +, PF − 
+
+> 6
+
+, and coordinating solvent oxygen atoms. Decom-position of the model energy further reveals opposing short- and long-range contributions that are partly obscured in the total energy, while the coordinating-oxygen response re-mains distinct after accounting for nearest-neighbor O–Li geometry. These results show that electrostatic variables learned solely through energy and force supervision retain structure-resolved signatures of ion association and solvation. Rather than assigning these variables the status of uniquely defined physical partial charges, we evaluate their meaning through reproducible relationships with independent structural quantities. 5Results 
+
+We first establish the predictive accuracy of MTP–LES on the LiPF 6/EC/EMC electrolyte dataset and then ask whether the learned electrostatic representation captures structure-resolved signatures of ion association and local solvation. Unless otherwise stated, all anal-yses are performed on the held-out test set. The Results proceed in four stages. First, we introduce the two ion-pair environments sampled by the dataset and show that the trained model reproduces the DFT reference energies and forces. Second, we characterize the struc-tural differences between the associated and dissociated ensembles using descriptors that are independent of the model. Third, we show that the latent charges and the decomposition of the total energy into short- and long-range contributions carry systematic, ensemble-dependent electrostatic signatures. Fourth, we demonstrate that this response extends to the coordinating solvent and quantify all ensemble-level differences statistically. Together, these analyses show that a model supervised only on energies and forces develops an internal electrostatic representation that tracks the ion-pairing state and its solvation environment. 
+
+## Model system and validation 
+
+The LiPF 6/EC/EMC dataset samples two dominant ion-association environments: contact ion pairs (CIPs), in which Li + remains in direct contact with the PF − 
+
+> 6
+
+anion while also interacting with surrounding solvent molecules, and solvent-separated ion pairs (SSIPs), in which one or more solvent molecules separate Li + from PF − 
+
+> 6
+
+and the cation is more fully solvated. Representative configurations from the two ensembles are shown in Figure 1a,b. Throughout this work, we refer to the CIP ensemble as associated and the SSIP ensemble as dissociated; these two local environments provide the structural basis for all analyses that follow. The MTP–LES model was trained on DFT energies and forces of configurations drawn from both ensembles, and the checkpoint with the lowest validation error was retained (Meth-6ods). Before interpreting the learned electrostatic representation, we assess the predictive accuracy of this model on the held-out test set. Figure 1c,d compares the predicted and reference DFT energies and force components. MTP–LES reproduces the DFT potential energy surface with an energy RMSE of approximately 0.85 meV atom −1 and a force RMSE of 56.6 meV ˚ A−1. Errors for the associated and dissociated configurations, including force errors by element, are given in Supplementary Table S1. This predictive accuracy provides a basis for examining whether the model’s learned electrostatic variables encode signatures of ion association and solvation. 7(a) (b)    
+
+> −5.770 −5.765 −5.760 −5.755
+
+DFT energy (eV/atom)  
+
+> −5.770 −5.765 −5.760 −5.755
+> MTP-LES energy (eV/atom)
+> RMSE = 0.85 meV/atom R2= 0.9158
+
+(c)       
+
+> Associated Dissociated
+> −6 −4 −2 0246
+
+DFT force component (eV/ Å) 
+
+> −6 −4 −2 0246
+> MTP-LES force component (eV/ Å) RMSE = 56.6 meV/Å R2= 0.9946
+
+(d) 
+
+> Associated Dissociated
+
+Figure 1: Model system and validation of the MTP–LES model. (a) Contact ion pair (CIP, associated), in which Li + remains in direct contact with PF − 
+
+> 6
+
+. (b) Solvent-separated ion pair (SSIP, dissociated), in which one or more solvent molecules separate Li + from PF − 
+
+> 6
+
+,resulting in a more strongly solvated Li + environment. (c) Parity plot comparing MTP–LES predictions with DFT reference energies per atom on the held-out test set. (d) Parity plot comparing MTP–LES predictions with DFT reference force components on the held-out test set. Both associated and dissociated configurations are represented in the held-out test set. Color code: Li, purple; P, orange; F, blue; O, red; C, grey; H, white. 8Structural characterization of ion-pair ensembles 
+
+The structural differences between the two ion-pair environments are quantified in Figure 2. As expected, the associated and dissociated ensembles occupy distinct Li–P distance ranges, consistent with their respective ion-association states (Figure 2a,b). Dissociated configu-rations also exhibit larger Li–O coordination numbers on average, because the departure of the anion from the first shell leaves room for additional solvent molecules around Li +
+
+(Figure 2a,c). These ensemble-level differences confirm two distinct ion-pair and solvation environments. Because the ensembles were generated from separate trajectories, they should not imply a continuous structural pathway between the two states. Importantly, these struc-tural descriptors are computed from geometry alone: they are independent of the MTP–LES model and are not used during training. They therefore provide reference measurements against which the learned electrostatic response can be evaluated. 3 4 5 6 7       
+
+> Li-P distance (Å)
+> 3.00 3.25 3.50 3.75 4.00 4.25 4.50
+> Li-O coordination number
+> (a)
+> Associated mean ± SEM Dissociated mean ± SEM
+> 34567
+> Li-P distance (Å)
+> 0.0 0.2 0.4 0.6 0.8 1.0
+> Probability density
+> (b)
+> Associated Dissociated
+> 2345
+> Integer Li-O coordination number
+> 0.0 0.1 0.2 0.3 0.4 0.5
+> Fraction of Li environments
+> (c)
+> Associated Dissociated
+
+Figure 2: Structural characterization of ion association. (a) Continuous Li–O co-ordination number as a function of Li–P separation, shown as state-specific binned means 
+
+± SEM. (b) Probability distributions of the Li–P separation for the associated and disso-ciated ensembles. (c) Distribution of integer Li–O coordination numbers. Panel (a) uses a continuous coordination measure, whereas panel (c) and Table 1 use integer coordination numbers, leading to small differences in their absolute values. Together, these descriptors characterize the distinct ion-pair and solvation environments sampled by two ensembles. 9Latent electrostatic signatures emerge from energy and force su-pervision 
+
+Having established the structural differences between the associated and dissociated envi-ronments, we next examine whether the learned electrostatic response reflects these changes despite receiving no direct electrostatic supervision during training. Figure 3a shows the latent Li charge as a function of Li–P separation, and Figure 3d shows the corresponding charge distributions for these two ensembles. Associated configurations exhibit larger la-tent Li charges on average than dissociated configurations, although the two distributions overlap substantially. The mean shift between the ensembles is approximately 0 .018 on the internal latent-charge scale and is highly reproducible across the held-out test configurations (Table 1). The dependence of the latent Li charge on Li–P separation within each ensemble is more complex (Figure 3a). Within the associated branch, the latent Li charge initially increases and then decreases toward the upper end of the sampled Li–P range, whereas the dissociated branch varies only weakly. The robust result is therefore the ensemble-level difference itself, rather than any simple monotonic dependence of the latent charge on Li–P separation. The ensemble-dependent response is not confined to the cation. The mean F charge of the anion also differs between the two ensembles, and the latent P charge varies with Li– P separation (Figure 3b,c), showing that the electrostatic response to ion pairing extends across the PF − 
+
+> 6
+
+anion. Because overall charge neutrality is enforced by construction, the latent atomic charges are not mutually independent, and their correlated variation should not be interpreted as directional charge transfer between particular species. The detailed turning points of the P and F responses near the boundary between the two ensembles also lie in sparsely populated bins ( n = 4 and n = 3 configurations) and should not be assigned mechanistic significance. Since no atomic charges, electrostatic potentials, dipole moments, Born effective charges, or ion-pair labels were supplied as training targets, these ensemble-dependent shifts emerge indirectly from optimization of DFT energies and forces, indicating 10 that the learned representation encodes information associated with distinct local ion-pair environments. 3 4 5 6 7
+
+Li-P distance (Å)     
+
+> 0.44 0.45 0.46 0.47 0.48 0.49
+> Latent q Li
+> (a)
+> Associated mean ± SEM Dissociated mean ± SEM
+> 34567
+
+Li-P distance (Å)     
+
+> 0.3200 0.3225 0.3250 0.3275 0.3300 0.3325 0.3350
+> Latent q P
+> (b)
+> 34567
+
+Li-P distance (Å)    
+
+> −0.154 −0.152 −0.150 −0.148 −0.146 −0.144
+> ⟨qF⟩
+> (c)
+> 0.44 0.46 0.48 0.50
+
+Latent q Li 
+
+> 0510 15 20 25 30 35
+> Probability density
+> (d)
+> Associated Dissociated
+
+Figure 3: Latent electrostatic signatures of ion association. Latent (a) Li, (b) P, and (c) mean F charges as functions of Li–P separation, shown as state-specific binned means with error bars denoting the standard error of the mean (SEM). The associated and dissociated ensembles were binned separately, resulting in two disconnected curves. (d) Distribution of latent Li charges for the two ensembles. Associated configurations exhibit a larger latent Li charge on average, although the distributions overlap. The ensemble-dependent shifts across Li and F emerge despite the absence of direct supervision on atomic charges. 11 Latent electrostatic energy reveals short- and long-range compen-sation 
+
+The learned representation provides access not only to the latent atomic charges but also to the long-range LES contribution to the total energy. Figure 4 shows the LES, short-range, and total energy contributions as a function of Li–P separation. Associated configurations have lower LES energies on average than the dissociated configurations (Figure 4a), with a mean difference of approximately 0 .52 eV between the two ensembles (Table 1). This difference includes both the reciprocal-space sum and the self term of Eq. (3). The short-range contribution shows the opposite behavior, with higher energies for the associated configurations (Figure 4b). The variation within each branch is not strictly monotonic. The bins nearest the crossover are sparsely populated ( n = 4 and n = 3) and therefore carry larger uncertainties, so their local variation should not be overinterpreted. Within the model, the two energy contributions partially compensate for one another. Relative to the dissociated ensemble, the associated ensemble has an LES contribution lower by 0.517 eV and a short-range contribution higher by 0.915 eV. The model’s energy partition therefore assigns the associated ensemble a more favorable long-range electrostatic contribu-tion and a less favorable short-range contribution on average, a distinction that is not visible in the total energy alone. The lower LES contribution provides an additional signature of ion association within the learned representation. The predicted mean total energies of the associated and dissociated ensembles ( −1601 .50 and −1601 .90 eV per cell) differ from the DFT reference values ( −1601 .77 and −1601 .82 eV) by less than 1 meV atom −1. Because the reference calculations provide no such decomposition, we interpret these contrasts as properties of the model’s internal partition. The associated and dissociated configurations were sampled as separate ensembles, with only sparse coverage of the Li–P distances separating the two states. The energy differences reported here should therefore not be interpreted as a continuous dissociation pathway, a thermodynamic preference, or a free-energy profile. Establishing any of these would re-12 quire denser sampling across the transition region together with the corresponding entropic contributions. 3 4 5 6 7        
+
+> Li-P distance (Å)
+> −0.50 −0.25 0.00 0.25 0.50 0.75 1.00 1.25
+> ΔE LES  (eV)
+> (a)
+> 34567
+> Li-P distance (Å)
+> −0.50 −0.25 0.00 0.25 0.50 0.75 1.00 1.25
+> ΔE short  (eV)
+> (b)
+> 34567
+> Li-P distance (Å)
+> −0.50 −0.25 0.00 0.25 0.50 0.75 1.00 1.25
+> ΔE total  (eV)
+> (c)
+> Associated mean ± SEM Dissociated mean ± SEM
+
+Figure 4: Energy decompositions across the sampled ion-association environ-ments. (a) Latent LES electrostatic energy, (b) short-range energy contribution, and (c) to-tal energy as functions of Li–P separation for the associated and dissociated ion-pair ensem-bles. Energies are referenced to the mean energy of the dissociated ensemble. Associated configurations exhibit more favorable LES contributions on average but higher short-range energies, so that the two contributions partially compensate within the model’s energy par-tition. Error bars denote the standard error of the mean (SEM). 
+
+## Solvent coordination and the coordinating-oxygen response 
+
+We next ask how the learned electrostatic response relates to the local solvent environment. Figure 5a shows the Li–O radial distribution function for the two ensembles. Both ensembles show the first Li–O peak at approximately 1.95 ˚ A, indicating that the preferred Li–O contact distance is essentially unchanged between the associated and dissociated states. The weaker peak in the associated ensemble is consistent with partial displacement of solvent from the Li + coordination shell by the nearby anion. Together with the coordination statistics of Figure 2, this supports the structural picture that dissociated Li + is coordinated by more solvent oxygen atoms, consistent with solvent replacing the anion in the first shell upon dissociation. The latent response of the coordinating solvent tracks this environment, but not through coordination number alone. The mean latent charge per first-shell oxygen remains more negative in the associated ensemble throughout its sampled Li–P range, whereas the disso-13 ciated ensemble occupies a distinctly less negative range (Figure 5b). Because this quantity is normalized per coordinating oxygen, it is not simply a restatement of the coordination number: although the two ensembles overlap in Li–O coordination, their ranges of mean first-shell oxygen charge remain separated. The same conclusion follows from a local analysis. Figure 5c shows the latent charge of first-shell oxygen atoms as a function of the nearest O–Li separation. The latent oxygen charge generally becomes less negative as the nearest O–Li distance increases, although the dependence is not strictly monotonic. More importantly, the two ensembles do not collapse onto a single common curve: the associated ensemble exhibits a more negative latent oxygen response across the overlapping O–Li distance range, with the offset becoming smaller at the shortest separations. After accounting for the O–Li distance distribution, the associated-minus-dissociated difference in coordinating-oxygen latent charge is −0.028 [−0.034, −0.022]; restricting the analysis to oxygens beyond 2 .0 ˚ A and averaging within each configuration gives −0.037 [ −0.048, −0.026]. The two ensembles have nearly identical mean O–Li distances (2.13 and 2.10 ˚ A), so nearest-neighbor geometry alone cannot account for the offset. As a further control, the difference between the mean latent charges of coordinating and non-coordinating oxygen atoms within each configuration gives an associated-minus-dissociated contrast of −0.027 [ −0.033, −0.022] (Cohen’s d = −1.61). The uniform shift applied by the neutrality projection (Eq. (2)) cancels in this within-configuration difference, so the oxygen response cannot be attributed to that shift alone. The pooled coordinating-oxygen contrast also reflects differences in the proportions of coordinating oxygen types (Supplementary Table S2). Two features of the data limit how far these observations can be pushed. The highest-separation associated bin and the lowest-separation dissociated bin contain only four and three configurations, respectively, and their local variation should therefore not be overinter-preted. In addition, because charge neutrality is enforced by construction, the latent charges are coupled across the system. Their variation reflects the learned electrostatic response 14 to changes in the local environment, but the individual values should not be interpreted as uniquely defined physical partial charges. The key result is therefore the systematic difference between the two ensembles across several model-derived electrostatic quantities, evaluated alongside independently computed structural descriptors. Taken together with the anion response in Figure 3, these results show that MTP–LES encodes the ion-pair state through a collective electrostatic response involving the cation, anion, and coordinating solvent, rather than through the latent Li charge alone or any single local structural descriptor. 0 1 2 3 4 5 6 7        
+
+> Li-O distance (Å)
+> 02468
+> gLi − O (r)
+> (a)
+> Associated Dissociated
+> 34567
+> Li-P distance (Å)
+> −0.37 −0.36 −0.35 −0.34 −0.33 −0.32 −0.31
+> ⟨qO, shell ⟩
+> (b)
+> 1.8 2.0 2.2 2.4 2.6
+> Nearest O-Li distance (Å)
+> −0.36 −0.34 −0.32 −0.30 −0.28
+> Latent q O, coord
+> (c)
+
+Figure 5: Solvent structure and coordinating-oxygen latent response. (a) Li–O radial distribution functions for the associated and dissociated ensembles. (b) Mean latent charge per first-shell oxygen atom as a function of Li–P separation, shown as state-specific binned means ± SEM. (c) Latent charge of first-shell oxygen atoms as a function of the nearest O–Li distance, shown as state-specific binned means ± SEM. 
+
+## Statistical comparison of ion-pair ensembles 
+
+The structural and electrostatic differences between the associated and dissociated environ-ments were quantified using configuration-level bootstrap resampling and Cohen’s d effect sizes (Table 1). The two ensembles are structurally distinct: associated configurations have shorter Li–P separations, whereas dissociated configurations have larger Li–O coordination numbers, consistent with increased solvent coordination upon dissociation. The very large effect size for the Li–P separation (Cohen’s d = −6.39) should be interpreted as a consistency check rather than a discovered effect, since the ensembles originate from trajectories sampling distinct ion-pairing states and this coordinate differs between them by construction. 15 The learned electrostatic quantities exhibit equally robust ensemble-level differences. As-sociated configurations have larger latent Li charges, more negative coordinating-oxygen la-tent charges, and more favorable LES energies than dissociated configurations. The shift in latent Li charge is modest in magnitude but systematic across the held-out test set, giving a large effect size (Cohen’s d = +1 .04) despite substantial overlap between the two distribu-tions. All reported differences have 95% confidence intervals that exclude zero, and for all quantities except the total model energy, no bootstrap replicate crossed zero among 10,000 resamples. 
+
+Table 1: Statistical comparison of the associated and dissociated ensembles. Values are reported as mean ± standard deviation. Differences are defined as associated minus dissociated, with 95% bootstrap confidence intervals. Cohen’s 
+
+d gives the standardized effect size. The Li–P separation differs between the en-sembles by construction and is included as a consistency check. Latent charges are reported on the internal MTP–LES scale and are not interpreted as cali-brated physical partial charges. Eshort denotes the short-range contribution with the constant training-energy reference restored, such that ELES + Eshort = Etotal .Model energies are reported per simulation cell. Statistical procedures are de-scribed in the Methods.                                                                          
+
+> Quantity Associated Dissociated ∆(95% CI) Cohen’s d
+> ⟨rLi −P⟩(˚ A) 3.354 ±0.496 6.419 ±0.463 −3.065 [ −3.214 ,−2.917] −6.39
+> ⟨CN Li −O⟩3.200 ±0.736 4.263 ±0.651 −1.062 [ −1.275 ,−0.850] −1.53
+> ⟨qLi ⟩0.475 ±0.019 0.456 ±0.016 +0 .018 [+0 .013 ,+0 .024] +1 .04
+> ⟨qO,coord ⟩−0.346 ±0.036 −0.309 ±0.033 −0.037 [ −0.048 ,−0.026] −1.07
+> ⟨ELES ⟩(eV) −76 .615 ±0.262 −76 .098 ±0.391 −0.517 [ −0.618 ,−0.415] −1.55
+> ⟨Eshort ⟩(eV) −1524 .887 ±0.707 −1525 .802 ±0.802 +0 .915 [+0 .684 ,+1 .150] +1 .21
+> ⟨Etotal ⟩(eV) −1601 .502 ±0.713 −1601 .900 ±0.863 +0 .398 [+0 .156 ,+0 .641] +0 .50
+
+# Discussion 
+
+The central finding of this work is that the latent electrostatic variables learned by MTP– LES retain reproducible information about ion-pairing and solvation environments, even though the model is trained only on DFT energies and forces 14 . Associated and dissociated configurations of Li–PF 6 ion pairs in liquid electrolytes exhibit robust ensemble-level differ-16 ences in the latent Li response, the coordinating-oxygen response, and the long-range LES energy, none of which were supplied as explicit training targets. The latent electrostatic representation therefore functions as more than an auxiliary numerical degree of freedom for constructing the total energy: it encodes structure-resolved signatures of the environments represented in the training data. This interpretation does not require identifying the latent charges with any particular charge-partitioning scheme; instead, their significance lies in re-producible relationships between the learned variables and independently defined structural environments. The energy decomposition provides a complementary perspective. The associated ensem-ble exhibits an LES contribution approximately 0 .5 eV more favorable on average than that of the dissociated ensemble, whereas its short-range contribution is approximately 0 .9 eV higher. The two contributions therefore partially compensate in the total model energy. This result illustrates how a model with separate short- and long-range channels resolves energetic differences to the two ion-pair environments that are largely obscured in the total energy alone. Such a result should not, however, be interpreted as establishing a thermody-namic preference for either ion-pair state. Since the two ensembles were sampled separately and the Li–P distances separating the two states are only sparsely covered, the observed offsets represent differences between sampled ensembles rather than a potential of mean force. Establishing the latter will require controlled sampling along an appropriate reaction coordinate together with proper treatment of the associated entropic contributions. The coordinating-oxygen analysis indicates that the learned electrostatic response cannot be reduced to a single nearest-neighbor geometric descriptor. Although the latent oxygen response varies with O–Li separation, the associated ensemble exhibits more negative latent oxygen charges across the range of overlapping O–Li distances. The two ensembles also have similar mean O–Li distances despite statistically distinct latent oxygen-charge distributions. Part of this difference reflects the composition of the Li + coordination shell, which contains a larger share of EMC ether oxygens in the dissociated ensemble. Together with the differences 17 in Li–O coordination, the mean first-shell oxygen response, and the distinct behavior of Li, P, F, and coordinating oxygen atoms across the two environments, these results indicate that the latent variables are sensitive to the broader ion-pair and solvation environments rather than acting as mere proxies for a single local coordinate. These observations complement previous work on explicit and environment-dependent electrostatic MLIPs. Previous studies have shown that LES can improve predictive accuracy relative to corresponding short-range models in systems where long-range interactions are im-portant. For example, LES augmentation has improved the accuracy of CACE-based models for charged and polar molecular systems, molten salts, and liquid water 13 , and LES has sub-sequently been demonstrated across multiple MLIP architectures, including MACE, NequIP, CACE, and CHGNet 15 . The predictive contribution of LES relative to the corresponding short-range MTP architecture was also examined in our previous MTP–LES study 16 . In the context of carbonate electrolytes, Chalykh et al. further showed that environment-dependent electrostatics can improve force accuracy and simulation stability relative to a fixed-charge formulation, although these advantages were not uniform across all downstream observables 17 . The present work addresses a complementary question: rather than reassess-ing predictive gains from electrostatic augmentation, we ask what information is encoded in the learned electrostatic variables themselves and how that information relates to the local ion-pair and solvation environment. To assess whether the learned electrostatic signatures persist beyond the original dataset, we applied the trained model without retraining to the independent LiPF 6/EC/EMC dataset of Chalykh et al. 17 . This external dataset differs from the training data in salt concentration (approximately 1 M versus 0.49 M), temperature and ensemble (300 K in the NPT ensemble versus 330 K in the NVT ensemble), and exchange–correlation functional (PBE-D3 versus RPBE-D3(BJ)). The model predicts external reference forces with an RMSE of 104 meV ˚ A−1
+
+per Cartesian component, compared with 56.6 meV ˚ A−1 on our own held-out test set. The ensemble-mean latent charges remain of comparable magnitude across the two datasets, 18 including for configurations containing two ion pairs. In the external dataset, the latent Li charge ranges from 0.445 to 0.458, compared with 0.456 to 0.475 in the held-out test set; the corresponding ranges for the coordinating oxygen response are −0.348 to −0.341 against 
+
+−0.346 to −0.309, respectively (Table 1). Using the contact criterion of Chalykh et al. 17 , the external latent Li charge again distinguishes contact and separated ion-pair environments, with a mean difference of +0 .013 (95% CI [+0 .010, +0 .016]), compared with +0 .018 in our held-out test set (Table 1). The difference in Li–O coordination between the two states is also similar in the two datasets, approximately −1.06. Total energies are not directly compared because the two datasets use different DFT settings. The coordinating-oxygen contrast is smaller and not statistically resolved in the external dataset. The LES-energy contrast is likewise smaller, although differences in cell size limit direct comparison of per-cell LES energies. Overall, these results provide evidence supporting model transferability within the LiPF 6/EC/EMC electrolyte system, particularly through the persistence of the latent Li-charge signature under conditions beyond those represented in training. Several limitations define the scope of this interpretation. The associated and dissoci-ated configurations were obtained from separate trajectories sampling distinct ion-pairing environments. Consequently, the large difference in Li–P separation follows from the con-struction of the dataset and serves as a structural consistency check; the Li–P distances separating the two ensembles are sparsely sampled, and apparent turning points in sparsely populated boundary bins should not be assigned mechanistic significance. The latent charges are model-defined internal variables rather than uniquely defined quantum-mechanical ob-servables, and their absolute values should not be equated with Bader, Hirshfeld, DDEC, or other conventional partial charges 18–20 . Where absolute electrical-response quantities are required, the latent-charge scale may additionally require calibration associated with the electronic dielectric response. Because total charge is enforced to remain neutral by construc-tion, changes in the latent charges of different species are necessarily coupled, and therefore, their correlated variation in these charges should not be interpreted as direct physical charge 19 transfer between species. Finally, although the external evaluation extends the conditions considered, both datasets concern LiPF 6 in EC/EMC, and extending the analysis to other salts, solvents, and interfacial environments is a natural next step. Despite these limitations, our results demonstrate that a latent electrostatic represen-tation learned solely through energy and force supervision can retain statistically robust and chemically relevant information about distinct ion-pairing and solvation environments. Because these variables are evaluated during potential evaluation, they can, in principle, be monitored during large-scale molecular dynamics without requiring additional electronic-structure calculations or post hoc charge-partitioning analysis. Internal electrostatic vari-ables need not be assigned the status of unique physical partial charges to be scientifically useful; instead, their value lies in their reproducible relationships with independent struc-tural quantities. From this perspective, MTP–LES provides not only an efficient way to de-compose learned short- and long-range energetic contributions but also a structure-resolved latent representation that can be interrogated for signatures of the underlying electrolyte environment. More broadly, these findings highlight the potential of latent electrostatic representations to extend machine-learned interatomic potentials beyond energy and force prediction, providing new opportunities to investigate the interplay between local structure, electrostatic interactions, and chemical dynamics in complex materials systems. 
+
+# Methods 
+
+## Model development workflow 
+
+Figure 6 summarizes the workflow of this study. The DFT-labeled LiPF 6/EC/EMC configu-rations were split into training, validation, and test sets of 1296, 144, and 160 configurations, each containing both associated and dissociated environments. The MTP–LES model was trained on total energies and atomic forces from the training set, the validation set was used to monitor training and select the best checkpoint, and the held-out test set was used 20 only for the final evaluation of predictive accuracy and the subsequent structural and latent-electrostatic analyses. 
+
+Figure 6: Model development and analysis workflow. (a) An MTP–LES model is trained on DFT energies and forces of LiPF 6/EC/EMC configurations, with no supervision on charges, dipoles, or ion-pair labels. (b) The model produces latent charges qi and the long-range energy ELES . (c) These emergent latent electrostatic variables are analyzed against structural descriptors of ion association and solvation. Hydrogen atoms are omitted in (b) for clarity. 
+
+## The MTP–LES model 
+
+We recently introduced MTP–LES, a charge-aware interatomic potential for molecular sim-ulations of materials 16 . The model expresses the total potential energy as the sum of short-range and long-range contributions, 
+
+Etotal = Eshort + ELES , (1) both computed from a common set of rotationally invariant Moment Tensor Potential (MTP) descriptors {di}3. (These contributions are denoted ESR and ELR in Ref. 16 .) Two indepen-dent neural networks operate in parallel on these descriptors: a short-range branch that 21 predicts per-atom energies whose sum gives Eshort , and a charge branch that predicts per-atom latent charges {qi} with a learnable per-species bias. The raw charges are made exactly neutral for each configuration by the differentiable projection 
+
+qi = qraw  
+
+> i
+
+− 1
+
+N
+
+> N
+
+X
+
+> j=1
+
+qraw  
+
+> j
+
+, (2) which enforces P 
+
+> i
+
+qi = 0 without reference to any charge labels. Following the Latent Ewald Summation formulation 13,15 , the long-range energy is evalu-ated in reciprocal space as 
+
+ELES = 12ε0V
+
+X
+
+> 0<|k|<k c
+
+exp( −σ2k2/2) 
+
+k2 S(k) 2 − 14πε 0
+
+1
+
+√2π σ 
+
+X
+
+> i
+
+q2 
+
+> i
+
+, S(k) = X
+
+> i
+
+qi eik·ri ,
+
+(3) where V is the cell volume, σ is the Gaussian smearing width, and the reciprocal-space cutoff kc is set by the grid spacing ∆ l. The k = 0 term is omitted, corresponding to tinfoil boundary conditions. The second term removes the Gaussian self-interaction of the latent charges; because it is subtracted, ELES can be negative. No real-space pair term is included: the short-range physics is carried by the local energy branch. Because the latent charges enter the model only through Eq. (3), they are never fitted to any charge-partitioning scheme; they are internal degrees of freedom optimized end to end through the energy and force losses. Forces are obtained by automatic differentiation of Etotal with respect to atomic positions, so the electrostatic contribution to the forces is exactly consistent with Eq. (3). The energy and force contributions to the training loss are 
+
+L = wE LE + wF LF , (4) where LE and LF are the mean-squared errors of the energy per atom and the force compo-nents, with equal weights. A weak charge-magnitude regularization ( λq = 10 −3) is included as in Ref. 16 ; it involves no reference charges or electrostatic labels. Descriptor settings, net-22 work architectures, and all training hyperparameters are listed in Supplementary Table S3; the full mathematical specification of the descriptors is given in Ref. 16 .
+
+## Training 
+
+MTP–LES was trained using DFT total energies and atomic forces as the only supervision targets, with the Adam optimizer for 100 epochs (Supplementary Table S3). Training was monitored on the validation set, and the checkpoint with the lowest validation energy RMSE (0.86 meV atom −1) was retained for all analyses. No reference atomic charges, electrostatic potentials, dipole moments, Born effective charges, dielectric properties, Li–P distances, coordination numbers, or ion-pair labels were included in the training objective. Consequently, the latent electrostatic quantities analyzed in this work emerge indirectly through optimization of the energy and force losses. 
+
+## Electrolyte dataset and AIMD simulations 
+
+The dataset was generated from ab initio molecular dynamics (AIMD) simulations of LiPF 6
+
+dissolved in a mixed ethylene carbonate (EC) and ethyl methyl carbonate (EMC) solvent. Electronic-structure calculations were performed using the revised Perdew–Burke–Ernzerhof (RPBE) exchange–correlation functional 21 with Grimme’s D3 dispersion correction with the Becke-Johnson (BJ) damping 22 , as implemented in the Vienna Ab initio Simulation Package (VASP) 23,24 . Simulations were carried out under periodic boundary conditions using a cubic cell of 15 ˚ A × 15 ˚ A × 15 ˚ A including one Li +/PF − 
+
+> 6
+
+ion pair solvated by EC and EMC molecules, corresponding to 278 atoms. A plane-wave cutoff of 450 eV and the Monkhorst-Pack k-point mesh grid of (2 × 2 × 1) were used. The trajectories were propagated in the canonical ensemble (NVT) at 330 K using the Nose–Hoover thermostat and a timestep of 0.5 fs. Separate AIMD trajectories were generated to sample contact ion-pair (CIP) and solvent-separated ion-pair (SSIP) environments. The original trajectories contained 40,010 associ-23 ated (CIP) configurations and 43,593 dissociated (SSIP) configurations. Because neighboring AIMD frames are strongly correlated, representative configurations were selected indepen-dently from the two trajectories using Farthest Point Sampling (FPS) 25 . FPS was applied before data partitioning to reduce temporal redundancy while retaining structurally diverse configurations from each ensemble. A total of 800 configurations was retained from each tra-jectory, giving a combined dataset of 1,600 configurations. Applying FPS before partitioning reduced the likelihood that strongly redundant AIMD configurations were distributed across different data splits. The selected configurations were randomly divided into training, valida-tion, and test sets containing 1,296, 144, and 160 configurations, respectively. The held-out test set contained 80 associated and 80 dissociated configurations. 
+
+## Structural and latent-electrostatic analysis 
+
+Configurations were assigned to the associated (CIP) or dissociated (SSIP) ensemble accord-ing to their source AIMD trajectory. The Li–P separation was used as a structural descriptor of ion association but was not supplied to the model during training. Because the two source trajectories sample distinct ion-pair environments, Li–P separation differs strongly between the ensembles by construction and is therefore treated as a consistency check rather than an independently discovered state discriminator. Local Li + solvation was characterized using the Li–O coordination number, defined as the number of solvent oxygen atoms within the first coordination shell of Li +. A cutoff of 2.65 ˚ Awas used to define this shell, consistent with the ∼2.65 ˚ A first-solvation radius reported from molecular dynamics simulations of LiPF 6 in mixed carbonate (EC/PC/DEC/EMC) electrolytes 26 .For comparison, the pooled Li–O radial distribution function computed from the full AIMD trajectories before subsampling shows a shallow minimum near 3.05 ˚ A (Fig. 5a). To test the sensitivity of the coordination analysis to the chosen shell boundary, the calculation was repeated using cutoffs from 2.65 to 3.20 ˚ A. The associated–dissociated differences retain 24 the same direction and remain statistically significant throughout this range (Supplementary Table S4). The nearest O–Li distance was also used as a local geometric descriptor for the coordinating oxygen atoms. Latent atomic charges and energy contributions were evaluated for every configuration in the held-out test set. The latent charges of Li, P, F, and O were analyzed as functions of Li–P separation, together with the long-range LES energy, short-range energy contribution, and total model energy. For the collective electrostatic analysis, the mean latent F charge was computed within each configuration. The solvent response was characterized by the mean latent charge of the first-shell oxygen atoms, 
+
+⟨qO⟩shell = 1
+
+NO,shell 
+
+X
+
+> i∈shell
+
+qi, (5) where NO,shell is the number of oxygen atoms in the first Li + coordination shell. Using the mean rather than the total shell charge separates the per-oxygen latent response from changes in coordination number. Latent charges are reported on the internal MTP–LES scale and are interpreted as rel-ative, structure-resolved descriptors rather than uniquely defined physical partial charges. Because charge neutrality is enforced by construction, correlated changes among atomic la-tent charges were not interpreted as direct evidence of directional physical charge transfer between species. 
+
+## Binned analysis 
+
+For visualization as a function of Li–P separation, the pooled Li–P range was divided into eight equal-width distance bins. Statistics were then computed separately for the associated and dissociated ensembles, resulting in the state-specific disconnected curves shown in the figures. Bins containing fewer than three configurations were excluded from the plotted 25 curves; no populated bins fell below this threshold. The LES, short-range, and total energy contributions were analyzed using the same state-specific binning procedure. For visualization of the energy decomposition, energies were referenced to the mean of the dissociated ensemble. These relative energies were used only to compare the sampled ion-pair environments and were not interpreted as a potential of mean force or thermodynamic free-energy profile. 
+
+## Coordinating-oxygen analysis 
+
+To determine whether the latent solvent response could be explained solely by local O–Li geometry, first-shell oxygen atoms were analyzed as a function of their nearest O–Li separa-tion. Because multiple coordinating oxygen atoms can originate from the same configuration, oxygen-level observations were not treated as statistically independent. Uncertainty was estimated using a configuration-level clustered bootstrap with 10,000 resamples. Whole configurations were resampled with replacement, and all qualifying coor-dinating oxygen atoms from each selected configuration were retained together. This proce-dure was used for the quantitative ensemble comparisons reported in the text and in Table 1. The binned curves in Fig. 5c are shown with standard errors of the mean (SEM). To account for differences in the sampled O–Li distance distributions, the associated-minus-dissociated difference in coordinating-oxygen latent charge was evaluated within O–Li distance bins and then combined across bins using occupancy weights. As a complementary configuration-level analysis, first-shell oxygen atoms with O–Li dis-tances greater than 2 .0 ˚ A were averaged within each configuration before comparing the associated and dissociated ensembles. This configuration-averaged quantity is the value re-ported in Table 1. As a control for the neutrality projection, the mean latent charge of non-coordinating oxygen atoms was subtracted from that of the coordinating oxygen atoms within each configuration before comparing the two ensembles. 26 Statistical analysis 
+
+Structural descriptors and latent electrostatic quantities were compared between the associ-ated and dissociated ensembles using the held-out test set. Means and standard deviations were computed independently for each ensemble, and differences are reported throughout as associated minus dissociated. Percentile confidence intervals were estimated using 10,000 configuration-level bootstrap resamples. Standardized differences between ensembles were quantified using Cohen’s d27,28 ,computed as the difference in ensemble means normalized by the pooled standard deviation. For coordinating-oxygen quantities, the clustered-bootstrap procedure described above was used to preserve within-configuration dependence among oxygen atoms. Configuration-level resampling does not account for residual correlation between configurations drawn from the same trajectory. 
+
+# Data and code availability 
+
+The MTP–LES implementation, training and analysis scripts, and configuration files will be made publicly available upon publication. 
+
+# Acknowledgements 
+
+The first-principles training data were generated by X. Q. at the Technical University of Den-mark (DTU). This work was supported by the U.S. Department of Energy (DOE), Office of Energy Efficiency and Renewable Energy (EERE), through the High-Performance Comput-ing for Energy Innovation (HPC4EI) program. Work performed at the Center for Nanoscale Materials, a U.S. Department of Energy Office of Science User Facility, was supported by the U.S. DOE, Office of Basic Energy Sciences, under Contract No. DE-AC02-06CH11357. Computational support was provided by the National Energy Research Scientific Comput-27 ing Center (NERSC), a DOE Office of Science User Facility under Contract DE-AC02-05CH11231, as well as by the Laboratory Computing Resource Center (LCRC) at Argonne National Laboratory. 
+
+# References 
+
+(1) Xu, K. Nonaqueous Liquid Electrolytes for Lithium-Based Rechargeable Batteries. 
+
+Chemical Reviews 2004 , 104 , 4303–4418. (2) Deringer, V. L.; Caro, M. A.; Cs´ anyi, G. Machine Learning Interatomic Potentials as Emerging Tools for Materials Science. Advanced Materials 2019 , 31 , 1902765. (3) Shapeev, A. V. Moment Tensor Potentials: A Class of Systematically Improvable In-teratomic Potentials. Multiscale Modeling & Simulation 2016 , 14 , 1153–1173. (4) Behler, J.; Parrinello, M. Generalized Neural-Network Representation of High-Dimensional Potential-Energy Surfaces. Physical Review Letters 2007 , 98 , 146401. (5) Batzner, S.; Musaelian, A.; Sun, L.; Geiger, M.; Mailoa, J. P.; Kornbluth, M.; Moli-nari, N.; Smidt, T. E.; Kozinsky, B. E(3)-equivariant graph neural networks for data-efficient and accurate interatomic potentials. Nature Communications 2022 , 13 , 2453. (6) Batatia, I.; Kov´ acs, D. P.; Simm, G. N. C.; Ortner, C.; Cs´ anyi, G. MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields. Advances in Neural Information Processing Systems. 2022; pp 11423–11436. (7) Cheng, B. Cartesian atomic cluster expansion for machine learning interatomic poten-tials. npj Computational Materials 2024 , 10 , 157. (8) Ko, T. W.; Finkler, J. A.; Goedecker, S.; Behler, J. A fourth-generation high-dimensional neural network potential with accurate electrostatics including non-local charge transfer. Nature Communications 2021 , 12 , 398. 28 (9) Unke, O. T.; Meuwly, M. PhysNet: A Neural Network for Predicting Energies, Forces, Dipole Moments, and Partial Charges. Journal of Chemical Theory and Computation 
+
+2019 , 15 , 3678–3693. (10) Fan, Z.; Tang, B.; Berger, E.; others qNEP: A Highly Efficient Neuroevolution Potential with Dynamic Charges for Large-Scale Atomistic Simulations. Journal of Chemical Theory and Computation 2026 , arXiv:2601.19034. (11) Korogod, D.; others Incorporating Coulomb interactions with fixed charges in moment tensor potentials and equivariant tensor network potentials. The Journal of Chemical Physics 2026 , 164 .(12) Korogod, D.; Shapeev, A. V.; Novikov, I. S. Long-range machine-learning potentials with environment-dependent charges enable predicting LO-TO splitting and dielectric constants. Physical Review B 2026 ,(13) Cheng, B. Latent Ewald Summation for Machine Learning of Long-Range Interactions. 
+
+npj Computational Materials 2025 , 11 , 80. (14) King, D. S.; Kim, D.; Zhong, P.; Cheng, B. Machine learning of charges and long-range interactions from energies and forces. Nature Communications 2025 , 16 , 8763, arXiv:2412.15455. (15) Kim, D.; Wang, X.; Vargas, S.; Zhong, P.; King, D. S.; Inizan, T. J.; Cheng, B. A Universal Augmentation Framework for Long-Range Electrostatics in Machine Learning Interatomic Potentials. Journal of Chemical Theory and Computation 2025 , 21 , 12709– 12720. (16) Adekoya-Olowofela, A.; Manna, S.; Folarin, S.; others Long-Range Electrostatics and Born Effective Charges from Invariant Moment Tensor Potentials with Latent Ewald Summation (MTP-LES). Research Square 2026 , Preprint, Version 1. 29 (17) Chalykh, O.; Polovinkin, M.; Korogod, D.; Rybin, N.; Shapeev, A. V. Active learn-ing and explicit electrostatics enable accurate modeling of electrolytes. arXiv preprint arXiv:2510.03479 2026 ,(18) Bader, R. F. W. Atoms in Molecules. Accounts of Chemical Research 1985 , 18 , 9–15. (19) Hirshfeld, F. L. Bonded-atom fragments for describing molecular charge densities. The-oretica Chimica Acta 1977 , 44 , 129–138. (20) Manz, T. A.; Limas, N. G. Introducing DDEC6 atomic population analysis: part 1. Charge partitioning theory and methodology. RSC Advances 2016 , 6, 47771–47801. (21) Hammer, B.; Hansen, L. B.; Nørskov, J. K. Improved adsorption energetics within density-functional theory using revised Perdew-Burke-Ernzerhof functionals. Phys. Rev. B 1999 , 59 , 7413–7421. (22) Grimme, S.; Ehrlich, S.; Goerigk, L. Effect of the damping function in dispersion cor-rected density functional theory. Journal of Computational Chemistry 2011 , 32 , 1456– 1465. (23) Kresse, G.; Furthm¨ uller, J. Efficient iterative schemes for ab initio total-energy calcu-lations using a plane-wave basis set. Physical Review B 1996 , 54 , 11169–11186. (24) Kresse, G.; Joubert, D. From ultrasoft pseudopotentials to the projector augmented-wave method. Physical Review B 1999 , 59 , 1758–1775. (25) Ceriotti, M.; Tribello, G. A.; Parrinello, M. Demonstrating the Transferability and the Descriptive Power of Sketch-Map. Journal of Chemical Theory and Computation 2013 ,
+
+9, 1521–1532. (26) Chen, Y.; He, Q.; Zhao, Y.; Zhou, W.; Xiao, P.; Gao, P.; Tavajohi, N.; Tu, J.; Li, B. Breaking solvation dominance of ethylene carbonate via molecular charge engineering enables lower temperature battery. Nature Communications 2023 , 14 , 8085. 30 (27) Cohen, J. Statistical Power Analysis for the Behavioral Sciences , 2nd ed.; Lawrence Erlbaum Associates: Hillsdale, NJ, 1988. (28) Sawilowsky, S. S. New Effect Size Rules of Thumb. Journal of Modern Applied Statistical Methods 2009 , 8, 597–599. 31 Supporting Information 
+
+Interpreting Latent Electrostatics in Charge-Aware Machine Learning Potentials for Battery Electrolytes 
+
+Abibat Adekoya-Olowofela †,‡, Sukriti Manna †,‡, Shola Folarin †,‡, Mikhail Trought ¶, Benjamin Emley ¶, Ann Straccia ¶, Avinesh Ojha *, ¶, Subramanian K.R.S. Sankaranarayanan ∗,†,‡, and Xueping Qin ∗,‡
+
+> †
+
+Department of Mechanical and Industrial Engineering, University of Illinois Chicago, Chicago, Illinois 60607, United States 
+
+> ‡
+
+Center for Nanoscale Materials, Argonne National Laboratory, Lemont, Illinois 60439, United States 
+
+> ¶
+
+Ford Motor Company, Dearborn, Michigan 48124, United States 
+
+> ∗
+
+Corresponding authors: aojha@ford.com; skrssank@uic.edu; xqin@anl.gov 
+
+Table S1: Prediction errors for the two ion-pair ensembles. Energy and force errors of MTP–LES relative to DFT on the held-out test set, reported separately for the associated (CIP) and dissociated (SSIP) configurations and for the combined set. Force RMSEs are per Cartesian component and are also given by element. 
+
+Quantity Associated (CIP) Dissociated (SSIP) All 
+
+Energy RMSE (meV atom −1) 1.07 0.54 0.85 Energy mean signed error (meV atom −1) +0 .98 −0.29 +0 .34 Force RMSE (meV ˚ A−1) 56 .3 56 .9 56 .6Li 67 .2 74 .7 71 .1P 94 .2 73 .8 84 .6F 36 .5 26 .2 31 .8O 60 .0 60 .8 60 .4C 74 .1 75 .2 74 .6H 41 .9 42 .6 42 .3
+
+1Table S2: First-shell oxygen atoms resolved by type. Number of Li–O contacts within the 2.65 ˚ A first-shell cutoff in the held-out test set (80 configurations per ensemble) and mean latent charge for each oxygen type. Oxygen atoms were classified as carbonyl or ether from their bonding (one or two carbon neighbors) and assigned to EC or EMC from the composition of their molecule. Charges were first averaged over the contacts of a given type within each configuration and then over the configurations containing at least one such contact. The values are descriptive means, reported without uncertainty estimates. All first-shell oxygen atoms are included here, whereas ⟨qO,coord ⟩ in Table 1 of the main text is restricted to O–Li distances greater than 2 .0 ˚ A; this accounts for the difference between the last row and the values in Table 1. No EC ether oxygen lies within the first shell in either ensemble.                          
+
+> Contacts Mean latent charge Oxygen type Associated Dissociated Associated Dissociated EC carbonyl 80 44 −0.386 −0.396 EMC carbonyl 120 160 −0.373 −0.366 EMC ether 56 137 −0.276 −0.267 All carbonyl 200 204 −0.379 −0.371 All first-shell 256 341 −0.358 −0.330
+
+Table S3: Architecture and training hyperparameters of the MTP–LES model. Notation follows Ref. [1]. 
+
+Parameter Value 
+
+Descriptors (invariant MTP) 
+
+Radial cutoff 4.5 ˚ AChebyshev radial polynomials nrad 12 Radial channels nμ 8Body order νmax 2Level cutoff ℓmax 24 
+
+Model branches 
+
+Short-range branch (two residual blocks) (256, 128, 64) Charge branch (64, 32), per-species bias 
+
+Latent Ewald summation 
+
+Gaussian smearing width σ 1.0 ˚ AReciprocal-space grid spacing ∆ l 2.0 ˚ A−1
+
+Gaussian self-interaction term subtracted 
+
+Training 
+
+Optimizer Adam Initial learning rate 3 × 10 −4, cosine-annealed to 10 −5
+
+Batch size 4Weight decay 10 −5
+
+Epochs 100 Charge-magnitude regularization λq 10 −3
+
+Train / validation / test configurations 1296 / 144 / 160 2Table S4: Sensitivity of coordination-based results to the first-shell cutoff. Associated-minus-dissociated differences in the integer Li–O coordination number and the coordinating-oxygen latent charge ⟨qO,coord ⟩, recomputed on the held-out test set for first-shell cutoffs rc = 2 .65–3 .20 ˚ A. For ⟨qO,coord ⟩, only first-shell oxygens with O–Li distances greater than 2.0 ˚ A were included, with values averaged per configuration as in Table 1 of the main text. Confidence intervals were obtained from 10,000 configuration-level bootstrap resamples. The associated–dissociated differences retain the same direction, with 95% confidence intervals that exclude zero at all cutoffs. 
+
+rc (˚ A) Quantity ∆ (assoc. − dissoc.) [95% CI] Cohen’s d
+
+2.65 CN Li −O −1.062 [ −1.275 , −0.850] −1.53 2.65 ⟨qO,coord ⟩ −0.037 [ −0.048 , −0.026] −1.07 2.80 CN Li −O −1.050 [ −1.250 , −0.838] −1.55 2.80 ⟨qO,coord ⟩ −0.041 [ −0.051 , −0.030] −1.20 2.90 CN Li −O −1.013 [ −1.213 , −0.800] −1.50 2.90 ⟨qO,coord ⟩ −0.041 [ −0.051 , −0.030] −1.22 3.00 CN Li −O −0.838 [ −1.038 , −0.638] −1.29 3.00 ⟨qO,coord ⟩ −0.035 [ −0.045 , −0.025] −1.03 3.05 CN Li −O −0.788 [ −0.987 , −0.587] −1.22 3.05 ⟨qO,coord ⟩ −0.032 [ −0.042 , −0.022] −0.96 3.10 CN Li −O −0.700 [ −0.900 , −0.500] −1.06 3.10 ⟨qO,coord ⟩ −0.031 [ −0.041 , −0.020] −0.93 3.20 CN Li −O −0.562 [ −0.775 , −0.350] −0.82 3.20 ⟨qO,coord ⟩ −0.030 [ −0.039 , −0.020] −0.92 
+
+## References 
+
+[1] Abibat Adekoya-Olowofela, Sukriti Manna, Shola Folarin, et al. Long-range electrostatics and born effective charges from invariant moment tensor potentials with latent ewald summation (mtp-les). Research Square , August 2026. Preprint, Version 1. 3

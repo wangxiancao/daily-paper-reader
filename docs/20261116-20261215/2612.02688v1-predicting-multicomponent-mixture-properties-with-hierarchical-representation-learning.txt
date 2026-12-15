@@ -1,0 +1,2317 @@
+Predicting Multicomponent Mixture Properties with Hierarchical
+Representation Learning
+Luca Mondonico1, Jacob Florian2, Ryan Lam1, Yi Cui1,3,4, and Zhenan Bao*2
+1Department of Materials Science and Engineering, Stanford University, Stanford,
+California 94305, United States
+2Department of Chemical Engineering, Stanford University, Stanford, California 94305,
+United States
+3Department of Energy Science and Engineering, Stanford University, Stanford, California
+94305, United States
+4Stanford Institute for Materials and Energy Sciences, SLAC National Accelerator
+Laboratory, Menlo Park, California 94025, United States
+*Email: zbao@stanford.edu
+Abstract
+The properties of multicomponent mixtures, from battery electrolytes to ionic liquids and deep eutec-
+tic solvents, depend on the molecular structure of each component, the composition and the interactions
+among components. Machine-learning models for such mixtures often assign fixed solvent and salt roles
+or accept only a single salt, which limits the formulations they can represent. Here we introduce Per-
+Form, a hierarchical model that represents a mixture from chemical moieties to molecules to the full
+formulation and treats all components interchangeably, so that one architecture handles variable num-
+bers of solvents and salts, including salt-free mixtures, with predictions invariant to component order.
+On public benchmarks of ionic conductivity, viscosity, density and enthalpy of mixing, PerForm achieves
+state-of-the-art performance on four of the five tasks against seven baselines, reducing root-mean-square
+error by up to 26% relative to the strongest baseline, without pretraining or three-dimensional structures.
+Ablations attribute this performance to both the moiety-level molecular encoder and attention across
+components, and the model generalizes to unseen compositions. We further validate PerForm experi-
+mentally by measuring the conductivity of published electrolyte formulations excluded from its training
+data.
+Keywords
+mixture property prediction; multicomponent mixtures; molecular representation learning; hierarchical at-
+tention; formulation design
+1
+Introduction
+Data-driven approaches are increasingly used in electrolyte design1 and molecular discovery,2 but predicting
+the properties of multicomponent mixtures requires representations that account for both chemical structure
+and composition. Because chemical moieties form molecules that combine into formulations with gener-
+ally non-additive properties,3,4 representations built around this hierarchy can connect local chemistry to
+interactions between components.
+Ionic conductivity (IC) prediction for battery electrolytes provides a motivating example of this prob-
+lem. Li-metal anodes have a theoretical specific capacity of 3,860 mAh/g, compared with 372 mAh/g for
+1
+arXiv:2612.02688v1  [cs.LG]  1 Dec 2026
+
+
+graphite,5,6 but their performance depends strongly on electrolyte chemistry.7–9 Although modern Li-metal
+electrolytes combine multiple solvents, salts, and additives,10–12 conductivity benchmarks and published
+evaluations of models such as F-GCN and SMI-TED-IC have concentrated on single-salt Li-ion formula-
+tions,13–15 leaving evaluation across multi-salt mixtures limited.
+Electrolyte modeling spans descriptor-based methods, density functional theory,16 machine-learning force
+fields,17,18 and molecular representation learning. Within representation learning, SMILES-based approaches
+learn molecular embeddings and combine them into mixture representations,19–21 whereas topology-based
+models such as MolSets aggregate molecular graph representations.3 Geometry-based methods, including
+DiffMix and Uni-ELF, add explicit 3D information at the cost of conformer generation or simulation.22,23
+These methods also differ in their use of pretraining: F-GCN13 draws on widely used graph neural network
+encoders24–27 pretrained on quantum-chemical properties, whereas SMI-TED-IC 14 fine-tunes a transformer
+pretrained on molecular strings. Whether additional geometric information improves prediction depends on
+the task and dataset.28
+In our previous work, we developed HELENA, which uses hierarchical moiety representations to predict
+Coulombic efficiency in lithium-metal electrolytes.29 PerForm generalizes this approach to multicomponent
+mixture-property learning through a shared formulation representation without fixed solvent or salt roles.
+Whereas HELENA used separate solvent and salt attention to predict a single property, PerForm uses one
+formulation encoder for variable numbers of solvents and salts and is evaluated on four property types. Its
+molecular encoder, MOTIF (Moiety Topological Interaction Framework), combines hard adjacency mask-
+ing with multiplicative topological-distance weighting, connecting local moiety connectivity to longer-range
+relationships within the molecular graph.
+The molecular representations then pass through this shared
+formulation encoder, which, together with masked pooling, guarantees invariance to component ordering.
+Learned multiplicative gates incorporate molar ratios and temperature into this hierarchical representation.
+To evaluate this generalization, we benchmark PerForm on public datasets for electrolyte conductivity,
+ionic-liquid and deep-eutectic-solvent viscosity, and liquid-mixture density and enthalpy of mixing, spanning
+chemically distinct systems that range from mixtures with several salts to those containing no salt. The
+same architecture is trained separately for each task and compared with seven baseline models wherever
+their input representations support the dataset, with common subsets providing additional comparisons on
+identical formulations supported by all eight models. We further test generalization to compositions absent
+from training and use architectural ablations on CALiSol15 to distinguish the contribution of each mechanism
+from that of its input information. Finally, because benchmark test sets come from the same datasets as the
+training data, we also evaluate the trained CALiSol models on twelve published electrolytes, absent from
+training, that we prepared and measured in-house.
+2
+Results and Discussion
+2.1
+PerForm and MOTIF architecture
+PerForm represents a mixture through the hierarchy of chemical moieties, molecules and formulations, using
+component SMILES strings, amounts and temperature to predict a mixture property (Figure 1; Supple-
+mentary Section S1). This construction allows the molecular encoder to describe local chemical structure
+before the formulation encoder learns how the component representations combine within a mixture.
+At the molecular level, MOTIF uses two attention branches with complementary structural constraints.
+The local branch lets each moiety attend to itself and its directly bonded neighbors through a hard adjacency
+mask, whereas the global branch multiplicatively weights learned, nonnegative attention scores by topological
+distance. Their combination represents both local connectivity and relationships along longer paths through
+the molecular graph without requiring three-dimensional conformations (Section 4.3).
+The formulation encoder then combines these molecular representations with their component amounts
+and applies shared attention across the components, allowing multiple solvents and salts to occupy inter-
+changeable positions. Masked pooling makes the output invariant to component ordering, after which a
+learned temperature gate conditions the representation for property regression (Section 4.4). The full model
+contains approximately 6.37 million trainable parameters, whose allocation across model components is
+detailed in Supplementary Section S1.4 and Supplementary Table S2.
+2
+
+
+Figure 1: Hierarchical architecture of PerForm and the MOTIF molecular encoder. The top
+panel shows the full pipeline: MOTIF encoding, a shared molecular transformation MLP, component-amount
+gating (Gmr), role-agnostic formulation multi-head attention (MHA), masked pooling, temperature gating
+(gtemp), and a multilayer perceptron (MLP) prediction head. The molecule layer uses a shared two-layer
+MLP with residual addition and layer normalization, followed by masked sum pooling over moieties. The
+molar-ratio encoder shown in the diagram processes the supplied component amounts, whose conventions
+are specified in Section 4.1.
+The bottom panel shows the local adjacency-masked and global distance-
+weighted branches of MOTIF. Their outputs are concatenated and combined with the input through a
+residual connection (Eq. 6). The symbols ⊕and ⊙denote concatenation along the feature dimension and
+element-wise multiplication, respectively.
+3
+
+
+2.2
+Public benchmarks across mixture properties
+The five full benchmarks cover four property types and different formulation structures.
+CALiSol-23,15
+denoted CALiSol hereafter, provides 10,280 electrolyte-conductivity records with one salt and up to four
+solvents after preprocessing and the exclusions described in Section 2.5. ILThermo, 30,31 obtained through
+CheMixHub,32 contributes 69,983 viscosity records spanning pure components and mixtures with up to three
+salts.
+The DES viscosity benchmark contains 3,325 records of binary formulations, including both salt-
+containing and neutral pairs.33 The two CheW benchmarks use the same 29,633 salt-free compositions with
+one to five components at 300 K, with density and enthalpy of mixing obtained from molecular simulations.4
+Dataset sources, retained chemical coverage and preprocessing are documented in Supplementary Section
+S2.1 and Supplementary Tables S3 and S4.
+Because some baseline implementations require a single salt, a neutral solvent or a restricted set of
+elements, we report full-dataset results only for models that can represent every row and also evaluate
+ILThermo-common (44,966 rows) and DES-common (2,358 rows), which all eight models can represent. The
+compatibility rules and input adaptations that define these comparisons are specified in Supplementary
+Sections S2.2 and S2.3 and Supplementary Table S5.
+2.3
+Property prediction and compositional generalization
+We first examined the choice of conductivity target on CALiSol by training PerForm on either log-transformed
+ionic conductivity (LIC) or conductivity in mS/cm (IC), using the five-fold cross-validation procedure de-
+scribed in Section 4.6. The LIC model gives a test root-mean-square error (RMSE) of 0.089 ± 0.005 and R2 =
+0.984 ± 0.002, whereas the IC model gives RMSE 0.609 ± 0.092 mS/cm and R2 = 0.980 ± 0.006 (Table 1).
+The more uniform residuals on the log scale motivate LIC for the conductivity benchmark, consistent with
+the variance-stabilizing rationale for logarithmic transformations34,35 and prior electrolyte modeling.14 De-
+tailed metrics and the corresponding parity and loss plots appear in Supplementary Sections S3.1.1 and
+S3.1.2, Supplementary Tables S6 and S7, and Supplementary Figures S1–S3.
+Table 1: Held-out CALiSol test performance with log-transformed (LIC) and direct (IC) con-
+ductivity targets. Values are mean ± sample standard deviation across five fitted models evaluated on
+the same 1,028 test observations. RMSE follows the evaluation scale stated in each row, whereas R2 is
+dimensionless.
+Training target
+Evaluation scale
+RMSE ↓
+R2 ↑
+LIC
+log10(mS/cm)
+0.089±0.005
+0.984±0.002
+IC
+mS/cm
+0.609±0.092
+0.980±0.006
+Across the five full property benchmarks, PerForm has the lowest mean RMSE on CALiSol, ILThermo,
+DES and CheW density (Table 2; Figure 2). On CALiSol, its RMSE of 0.089 ± 0.005 compares with
+0.104 ± 0.009 for AttentiveFP, the strongest evaluated baseline. PerForm reaches RMSE 0.119 ± 0.015 on
+ILThermo, compared with 0.155 ± 0.012 for AttentiveFP, and 0.093 ± 0.012 on DES, compared with 0.125
+± 0.009 for SMI-TED-IC. Relative to the strongest baseline on each dataset, these correspond to RMSE
+reductions of approximately 14%, 23% and 26% for CALiSol, ILThermo and DES, respectively. On CheW
+density, PerForm and AttentiveFP are tied at the reported precision (0.005 ± 0.001 g/cm3), but PerForm
+has the lower unrounded mean. On CheW enthalpy, AttentiveFP has the lowest mean RMSE (0.274 ± 0.013
+kJ/mol), followed by PerForm (0.281 ± 0.003).
+On the common subsets, PerForm achieves the lowest mean RMSE for DES-common (0.102 ± 0.010),
+compared with 0.141 ± 0.033 for GeoMix-TFN. SMI-TED-IC leads on ILThermo-common with RMSE 0.123
+± 0.012, followed by PerForm at 0.136 ± 0.015. Across the full benchmarks and common subsets, PerForm
+ranks first or second by mean RMSE, while the strongest competing model varies across datasets.
+All
+seven dataset-specific baseline comparison figures, including the common-subset parity plots, are provided
+in Supplementary Section S3.2 and Supplementary Figures S4–S10.
+We assessed generalization to new compositions through a composition-overlap analysis, reported in Sup-
+plementary Section S3.3 and Supplementary Table S8, and a separate CALiSol leave-mixture-out
+4
+
+
+Figure 2: Test-set parity of PerForm across five mixture-property benchmarks.
+The top row
+shows CALiSol conductivity, ILThermo viscosity and DES viscosity; the bottom row shows CheW density
+and enthalpy of mixing. Axes use log10(mS/cm), ln(Pa s), log10(mPa s), g/cm3 and kJ/mol, respectively.
+Points show held-out test observations for fold 1, the dashed line shows where predictions match the dataset
+values, and marginal curves show kernel density estimates. Displayed RMSE and R2 values summarize test
+performance across all five fitted folds as mean ± sample standard deviation, as in Table 2.
+5
+
+
+Table 2: Comparison of PerForm and seven baselines across mixture-property benchmarks.
+Values are test mean ± sample standard deviation across five fitted models using identical splits within each
+dataset, with panels (a) and (b) reporting the full benchmarks and panel (c) the common subsets supported
+by all eight models. RMSE follows the target scales in Supplementary Table S3 and R2 is dimensionless,
+while bold and underline identify the best and second-best means using unrounded values. A dash denotes
+a model–dataset pair that the evaluated implementation could not represent.
+(a) Full benchmarks: RMSE
+Model
+CALiSol
+ILThermo
+DES
+CheW density CheW enthalpy
+XGBoost (2016)
+0.161±0.006
+0.823±0.006
+0.169±0.003
+0.058±0.000
+0.952±0.003
+AttentiveFP (2019)
+0.104±0.009
+0.155±0.012
+0.172±0.063
+0.005±0.001
+0.274±0.013
+F-GCN (2023)
+0.153±0.004
+–
+0.245±0.003
+0.014±0.000
+0.505±0.008
+MM-MoLFormer (2023)
+0.127±0.026
+0.225±0.046
+0.193±0.047
+0.010±0.001
+0.332±0.005
+MolSets-SAGE (2024)
+0.117±0.013
+–
+–
+–
+–
+SMI-TED-IC (2025)
+0.132±0.033
+–
+0.125±0.009
+0.007±0.001
+0.297±0.006
+GeoMix-TFN (2025)
+0.141±0.015
+–
+–
+–
+–
+PerForm (Ours)
+0.089±0.005 0.119±0.015 0.093±0.012
+0.005±0.001
+0.281±0.003
+(b) Full benchmarks: R2
+Model
+CALiSol
+ILThermo
+DES
+CheW density CheW enthalpy
+XGBoost (2016)
+0.946±0.004
+0.822±0.003
+0.944±0.002
+0.654±0.001
+0.114±0.005
+AttentiveFP (2019)
+0.978±0.004
+0.994±0.001
+0.935±0.053
+0.997±0.001
+0.926±0.007
+F-GCN (2023)
+0.952±0.002
+–
+0.881±0.002
+0.981±0.001
+0.751±0.008
+MM-MoLFormer (2023)
+0.966±0.014
+0.986±0.006
+0.923±0.038
+0.989±0.002
+0.892±0.003
+MolSets-SAGE (2024)
+0.972±0.006
+–
+–
+–
+–
+SMI-TED-IC (2025)
+0.963±0.018
+–
+0.969±0.004
+0.996±0.001
+0.914±0.004
+GeoMix-TFN (2025)
+0.959±0.009
+–
+–
+–
+–
+PerForm (Ours)
+0.984±0.002 0.996±0.001 0.983±0.005
+0.998±0.001
+0.923±0.002
+Table 2: Comparison of PerForm and seven baselines (continued). Common-subset results follow
+the conventions of panels (a) and (b).
+(c) Common subsets
+Model
+ILThermo-common
+RMSE
+R2
+DES-common
+RMSE
+R2
+XGBoost (2016)
+0.760±0.004
+0.810±0.002
+0.183±0.007
+0.896±0.008
+AttentiveFP (2019)
+0.141±0.004
+0.993±0.000
+0.183±0.006
+0.896±0.006
+F-GCN (2023)
+0.367±0.009
+0.955±0.002
+0.234±0.005
+0.830±0.007
+MM-MoLFormer (2023)
+0.205±0.023
+0.986±0.003
+0.210±0.049
+0.857±0.066
+MolSets-SAGE (2024)
+0.158±0.008
+0.992±0.001
+0.168±0.019
+0.912±0.021
+SMI-TED-IC (2025)
+0.123±0.012
+0.995±0.001
+0.150±0.010
+0.930±0.009
+GeoMix-TFN (2025)
+0.293±0.105
+0.969±0.024
+0.141±0.033
+0.936±0.030
+PerForm (Ours)
+0.136±0.015
+0.994±0.001
+0.102±0.010
+0.968±0.007
+6
+
+
+Figure 3: Temperature dependence in CALiSol predictions. The LIC panel (left) uses log10(mS/cm)
+and the IC panel (right) uses mS/cm, with each point colored by its recorded temperature in ◦C. The shared
+color scale displays the temperature trend across observations of varying composition, and the dashed line
+shows where predictions match the dataset values.
+experiment in which all temperature observations of each test composition were excluded from training and
+validation. PerForm retains RMSE 0.130 ± 0.029 and R2 = 0.970 ± 0.015 on 1,059 test observations, which
+indicates generalization to unseen compositions within the represented chemical domain. The salt-count
+analysis on full ILThermo further examines performance on mixtures with two and three salts (Supple-
+mentary Table S9).
+Temperature is a primary variable for electrolyte conductivity, which in liquid electrolytes generally in-
+creases with temperature as viscosity decreases and ion mobility increases.36–39 Because CALiSol records
+span −79.0 to 204.3 °C (Supplementary Table S4), we examined the conductivity predictions as a func-
+tion of temperature to assess how well PerForm captures this dependence across compositions; the model
+receives temperature through the learned gate described in Section 2.1. Coloring the predictions by recorded
+temperature shows that PerForm reproduces the observed increase in conductivity with temperature across
+the CALiSol formulations (Figure 3). Performance within temperature intervals is reported in Supple-
+mentary Section S3.4 and Supplementary Table S10.
+2.4
+Contributions of model components and architectural choices
+The two CALiSol ablation studies in Table 3 distinguish the contribution of each component from the
+mechanism used to process its inputs. Removing MOTIF increases RMSE from 0.089 ± 0.005 to 0.227 ±
+0.044, while removing formulation attention increases it to 0.163 ± 0.016. The inputs also contribute sub-
+stantially: removing component-amount information gives RMSE 0.348 ± 0.003, and removing temperature
+gives 0.628 ± 0.005 with R2 = 0.190 ± 0.012 (Supplementary Section S3.5; Supplementary Figures
+S11 and S12). In the mechanism study described in Supplementary Section S3.6, replacing hard ad-
+jacency masking, multiplicative distance weighting, role-agnostic formulation attention or the learned gates
+with any of the tested alternatives increases mean RMSE relative to the full model.
+Replacing the formulation attention block with a Deep Sets aggregator,40 while retaining the same
+MOTIF encoder, tests whether jointly processing the components adds value beyond symmetric pooling.
+This replacement raises RMSE to 0.117 ± 0.009, approximately 32% above the full model.
+2.5
+Validation on unseen formulations
+Cross-validation on CALiSol15 measures performance on records from the same dataset as the training data,
+but it does not show how a model performs on electrolytes outside that dataset. To test whether a model
+trained on literature data predicts electrolytes prepared and measured independently in our laboratory, and
+7
+
+
+Table 3: Component and mechanism ablations on CALiSol. All variants use the LIC target, the same
+five folds and the same 1,028 held-out test observations, with full PerForm as the shared reference for both
+studies. Component ablations remove individual modules or inputs, whereas mechanism ablations retain the
+inputs and replace one design choice. Values are test mean ± sample standard deviation, with RMSE on
+the LIC scale defined in Supplementary Table S3 and dimensionless R2; variant definitions are provided
+in Supplementary Sections S3.5 and S3.6.
+Variant
+RMSE ↓
+R2 ↑
+Components
+Full
+0.089±0.005
+0.984±0.002
+No MOTIF
+0.227±0.044
+0.891±0.040
+No formulation attention
+0.163±0.016
+0.945±0.010
+No molar ratio
+0.348±0.003
+0.752±0.005
+No temperature
+0.628±0.005
+0.190±0.012
+Minimal model
+0.648±0.003
+0.138±0.008
+Softmax (no ReLU)
+0.104±0.003
+0.978±0.001
+Mechanisms
+Vanilla attention
+0.099±0.004
+0.980±0.002
+Hadamard adjacency
+0.113±0.015
+0.973±0.007
+Additive distance bias
+0.096±0.005
+0.981±0.002
+Role-assigned formulation
+0.098±0.007
+0.980±0.003
+Temperature concatenation
+0.125±0.011
+0.968±0.006
+Molar-ratio concatenation
+0.129±0.013
+0.966±0.007
+Deep Sets aggregator
+0.117±0.009
+0.972±0.004
+how its performance changes for formulations whose salt–solvent systems and molecules it has never seen,
+we evaluated the five CALiSol models from the benchmark on twelve published electrolytes, which we pre-
+pared and measured at 25 °C (Section 4.9). These formulations combine lithium salts with the carbonates
+propylene carbonate (PC), diethyl carbonate (DEC), ethyl methyl carbonate (EMC) and dimethyl car-
+bonate (DMC), the ethers tetrahydrofuran (THF), 1-methoxy-2-propoxyethane (MPE), 1,2-diethoxyethane
+(DEE), dimethoxymethane (DMM) and 1,2-dimethoxyethane (DME), and the fluorinated ethers bis(2,2,2-
+trifluoroethyl) ether (BTFE), 1,2-bis(2,2,2-trifluoroethoxy)ethane (F6DEE), 1,1,2,2-tetrafluoroethyl 2,2,3,3-
+tetrafluoropropyl ether (TTE) and 2,2,3,3-tetrafluoro-1,4-dimethoxybutane (FDMB). No model was trained,
+validated or tested on any of these formulations or their salt–solvent systems. The four systems that occur
+in CALiSol, LiBF4 in PC, LiBF4 in PC–DEC, LiPF6 in PC and lithium bis(trifluoromethanesulfonyl)imide
+(LiTFSI) in DME, were removed with their 2,968 records before splitting (Supplementary Section S2.1),
+and seven of the solvents, MPE, DEE, DMM, F6DEE, FDMB, TTE and BTFE, are absent from CALiSol
+altogether. Table 4 compares the mean of the five predictions with our measurement and, for reference, with
+the published value, while the predictions of the individual models are given in Supplementary Section
+S4.1 and Supplementary Table S11.
+For the five carbonate-based electrolytes, the absolute error ranges from 0.18 to 0.76 mS/cm for measured
+conductivities between 1.58 and 5.61 mS/cm. For the three LiBF4 electrolytes in PC and PC–DEC, the
+predictions lie within 0.18–0.42 mS/cm of our measurements. The fifth carbonate-based formulation is the
+high-entropy electrolyte 1 M lithium bis(fluorosulfonyl)imide (LiFSI) in EMC:DMC:DEC:TTE:BTFE,12 in
+which TTE and BTFE make up 85% of the solvent volume, and its conductivity is predicted to within 0.58
+mS/cm.
+Among the ether-based electrolytes, LiFSI in THF is predicted to within 0.08 mS/cm, whereas the
+absolute error of the other six ranges from 1.04 to 10.95 mS/cm, with the largest error for LiTFSI in DME,
+a combination whose CALiSol records were held out although DME and LiTFSI each occur in other training
+formulations. These larger errors coincide with the sparse coverage of ether-based electrolytes in the training
+data, since 9,349 of the 10,280 CALiSol records contain a carbonate or ester solvent and the 19 records
+8
+
+
+Table 4: Ionic conductivity of twelve published electrolytes absent from training, measured
+in-house and predicted by PerForm. Measurements and predictions are at 25 °C, whereas literature
+values are those reported in the cited source at the listed temperature. PerForm values are the mean ±
+sample standard deviation of the five CALiSol models, and the absolute error is taken between the PerForm
+prediction and our measurement.
+Ionic Conductivity (mS/cm)
+Electrolyte Formulation
+Literature
+T (°C)
+Literature
+Measured
+PerForm
+Absolute Error
+(mS/cm) ↓
+Carbonate-Based Electrolytes
+7.836 PC : 1.693 DEC : 1.495 LiBF4 41
+19.5
+2.21
+2.40
+2.74 ± 0.38
+0.34
+9.795 PC : 1.504 LiBF4 41
+29.4
+2.73
+1.90
+2.32 ± 0.19
+0.42
+1.0 M LiBF4 in PC 42
+25.4
+0.15
+3.10
+3.28 ± 0.27
+0.18
+1 M LiPF6 in PC 43
+25.0
+5.40
+5.61
+6.37 ± 0.37
+0.76
+1 M LiFSI in EMC:DMC:DEC:TTE:BTFE 12
+25.0
+1.59
+1.58
+1.00 ± 0.86
+0.58
+Ether-Based Electrolytes
+0.9 M LiFSI in THF 44
+25.0
+19.79
+12.50
+12.42 ± 2.58
+0.08
+1 M LiFSI in MPE 45
+25.0
+6.91
+6.72
+4.00 ± 1.11
+2.72
+3 M LiFSI in DEE 46
+25.0
+8.11
+8.23
+2.21 ± 0.32
+6.02
+1.2 M LiFSI in F6DEE 47
+25.0
+4.48
+4.72
+1.05 ± 0.74
+3.67
+0.9 M LiFSI in DMM 46
+25.0
+2.93
+3.01
+4.05 ± 1.46
+1.04
+1 M LiFSI in FDMB 48
+25.0
+3.50
+3.61
+4.92 ± 1.58
+1.31
+1 M LiTFSI in DME 48
+25.0
+16.40
+16.10
+5.15 ± 1.46
+10.95
+containing LiFSI all use ethylene carbonate and EMC without an ether.
+2.6
+Analysis of learned moiety attention
+Attention weights indicate which moiety pairs a trained encoder emphasizes when it builds a molecu-
+lar representation, which can help relate learned representations to chemical structure.
+In HELENA,
+moiety-level attention patterns were related to known physicochemical trends across electrolyte molecules.29
+We examine MOTIF attention for tetraethyl orthosilicate (TEOS),49 2-[2-(2,2-difluoroethoxy)ethoxy]-1,1,1-
+trifluoroethane (F5DEE)47 and LiTFSI, which were chosen for their roles in electrolyte design as, respectively,
+a solid electrolyte interphase (SEI) modifier, a fluorinated ether solvent and a lithium salt relevant to multi-
+salt formulations, rather than sampled from CALiSol, in which F5DEE does not occur. The visualization,
+computed with a CALiSol-trained model, shows local attention concentrated on a restricted set of moiety
+pairs and broader variation in the global branch (Supplementary Section S4.2; Supplementary Figure
+S13).
+Because the adjacency mask and distance kernel impose some of the structure visible in these heatmaps,
+the attention patterns reflect the learned representation together with its structural priors. In the local
+branch, the mask permits attention only between a moiety and itself or its bonded neighbors, so the absence
+of weight on non-bonded pairs follows from the architecture, and the learned part is how weight is distributed
+among the permitted pairs. In the global branch, the distance kernel multiplies the non-negative query–key
+similarities by a factor that increases with topological distance, so part of the variation with distance is
+imposed by the kernel and the remainder reflects learned similarities. The heatmaps therefore show which
+interactions the trained encoder emphasizes, but not whether those interactions are needed for predictive
+performance, which the ablations in Section 2.4 test.
+9
+
+
+3
+Conclusions
+PerForm provides a hierarchical framework for mixture-property learning that combines moiety-level molec-
+ular representations with a role-agnostic formulation encoder. Across the tested benchmarks, this framework
+achieves state-of-the-art performance for conductivity, viscosity and density without pretraining or three-
+dimensional conformations. The CALiSol ablations connect this performance to both the molecular and the
+formulation levels of the hierarchy: RMSE increases when MOTIF is removed or when formulation attention,
+which models interactions among components, is replaced with a Deep Sets aggregator (Section 2.4).
+The public benchmarks establish applicability across different properties and formulation structures,
+including ionic-liquid mixtures with multiple salts and salt-free molecular mixtures. The in-house measure-
+ments extend the composition-disjoint evaluation of Section 2.3 to formulations prepared in the laboratory,
+where carbonate-based electrolytes absent from training were predicted to within 0.76 mS/cm of our mea-
+surements, while the larger errors for ether-based LiFSI electrolytes coincide with sparse ether coverage in
+the training data; extending this coverage requires additional data but no change to the role-agnostic archi-
+tecture. Coupling the representation to additional property targets and further prospective measurements
+could extend PerForm to multi-objective materials design and closed-loop experimentation.
+4
+Methods
+4.1
+Dataset sources and processing
+Dataset preparation, molecular-structure corrections, target scales and row counts for the five prediction
+tasks of Section 2.2 are documented in Supplementary Section S2.1. Invalid or missing records and
+components outside the tokenizer’s coverage were removed before splitting, and the CALiSol benchmark also
+excludes the four salt–solvent systems held out in Section 2.5.
+Component structures were represented by canonical RDKit SMILES, treating a disconnected ionic com-
+pound as one salt component. Whereas ILThermo, DES and CheW provide source mole fractions that are
+normalized to sum to one, CALiSol retains published solvent ratios and salt concentrations in the weight,
+volume, mole, molality and molarity conventions documented in Supplementary Section S2.1. Each task
+is trained separately using LIC = log10(σ/[mS/cm]) for CALiSol, ln(η/[Pa s]) for ILThermo, log10(η/[mPa s])
+for DES, density in g/cm3 or enthalpy of mixing in kJ/mol.
+4.2
+Moiety representation and graph construction
+In Sections 4.2–4.4, ⊕denotes concatenation along the feature dimension and ⊙element-wise multiplication;
+gates marked ⊙are realized by an MLP+Sigmoid block with output in (0, 1)dmodel. We decompose each
+component molecule (identified by its SMILES string) into its constituent chemical moieties, which replace
+atoms as the units of the molecular graph. This process uses a tokenizer adapted from HELENA,29 with 49
+predefined SMARTS patterns50 for functional groups (e.g., “ether”, “carbonyl”), ionic species and selected ring
+structures. For each molecule, the tokenizer generates a sequence of integer moiety tokens x = (x1, . . . , xM)
+for M moieties, a moiety-level adjacency matrix A ∈{0, 1}M×M encoding which moieties are directly
+bonded, and a shortest-path distance matrix D ∈ZM×M
+≥0
+capturing the topological distance between moiety
+pairs. Functional-group matches take priority over rings, and larger matches over smaller ones; a greedy
+pass selects non-overlapping moieties (Supplementary Algorithm S1).
+Ring structures not covered by the predefined SMARTS patterns receive additional tokens based on
+ring size.
+Moiety embeddings are learned during training using the vocabulary size determined during
+preprocessing. The dictionary is reproduced in Supplementary Table S1; coverage and scope are discussed
+in Supplementary Sections S1.1 and S1.2.
+4.3
+MOTIF molecular encoder
+The tokenized molecular graph is processed by MOTIF, a dual-branch attention block that learns context-
+aware moiety representations and consists of a stack of L identical MOTIF layers.
+10
+
+
+The moiety tokens x are mapped through a learnable embedding table and scaled by √dmodel, after
+which dropout and a linear projection produce the initial representations H(0) ∈RM×dmodel supplied to the
+MOTIF layers. Each layer at depth l receives H(l) and processes it through a dual-attention mechanism.
+The embedding is split along the channel dimension into two halves: H(l) →[H(l)
+l ; H(l)
+g ], where Hl, Hg ∈
+RM×(dmodel/2). Both halves are processed by attention but with distinct, chemistry-motivated structural
+priors: the local branch enforces hard adjacency masking from A, while the global branch applies a multi-
+plicative topological-distance kernel from D.
+In the local branch, the first half, H(l)
+l , is processed by multi-head attention (MHA) that incorporates
+the chemical graph structure, with the attention for each head h given by:
+headl,h = softmax
+ 
+Ql,hKT
+l,h
+√dk
++ A′
+!
+Vl,h
+(1)
+where Ql,h, Kl,h, Vl,h = H(l)
+l Wl,h
+q,k,v. The binary adjacency matrix A ∈{0, 1}M×M is transformed into
+an attention mask A′ defined as:
+A′
+ij =
+ 0
+if i = j or Aij = 1
+−∞
+otherwise
+(2)
+Together with a padding mask set to −∞for padding tokens, this mask restricts each moiety’s attention
+to itself and its chemically bonded, non-padding neighbors.
+In the global branch, the second half, H(l)
+g , is processed by an MHA mechanism where attention scores
+are weighted by a rescaled distance matrix D′ that increases monotonically with topological distance, biasing
+attention toward long-range interactions:
+D′
+ij =
+1 + e
+1 + e1−Dij
+(3)
+This shifted logistic equals 1 at Dij = 0 and saturates at 1 + e, giving a smooth, bounded distance bias.
+headg,h = softmax
+ 
+ReLU(Qg,hKT
+g,h) ⊙D′
+√dk
+!
+Vg,h
+(4)
+where the ReLU enforces non-negative similarities, so that increasing the positive distance weight cannot
+make a negative similarity more negative. The ablations in Section 2.4 compare this multiplicative composi-
+tion against vanilla attention, an additive distance bias inside softmax, and softmax-without-ReLU; all three
+underperform.
+Within each branch b ∈{l, g}, the per-head outputs are first concatenated and projected by a learned
+output matrix Wb
+O:
+Zb = Concat(headb,1, . . . , headb,H) Wb
+O,
+b ∈{l, g}.
+(5)
+The two branch outputs are then merged into a single per-moiety representation by channel-wise con-
+catenation along the feature dimension and added to the layer’s input via a residual connection followed by
+layer normalization:
+Hatt = LayerNorm
+ H(l) + Dropout(Zcat)
+
+,
+where
+Zcat = Zl ⊕Zg ≡Concat(Zl, Zg).
+(6)
+The result is then passed through a position-wise feed-forward network (FFN) with its own residual
+connection and layer normalization to produce the layer output:
+H(l+1) = LayerNorm (Hatt + Dropout(FFN(Hatt))) .
+(7)
+After L MOTIF layers, the output H(L) ∈RM×dmodel contains the context-aware moiety embeddings.
+11
+
+
+4.4
+Formulation encoder and property prediction
+The shared formulation encoder aggregates the N component representations and incorporates component
+amounts and temperature through Eqs. 8–14. The scalar rj denotes the supplied amount of component j;
+the molar-ratio encoder retains this name for the general amount gate, including CALiSol inputs in their
+published conventions.
+For each molecule j, the moiety embeddings H(L)
+j
+from MOTIF are passed through a shared MLP,
+followed by residual addition and layer normalization:
+H′
+j = LayerNorm(H(L)
+j
++ MLPs(H(L)
+j
+))
+(8)
+where MLPs consists of two linear layers separated by a GELU activation and is applied independently
+to each moiety, with the same parameters shared across all molecules in the formulation.
+These transformed moiety embeddings are then aggregated via masked summation to produce a single
+molecule embedding:
+ej =
+Mj
+X
+m=1
+h′
+j,m
+(9)
+where h′
+j,m ∈Rdmodel is the m-th row of H′
+j, corresponding to the embedding of the m-th moiety in
+molecule j. This results in a sequence of N molecule embeddings E = [e1, . . . , eN]T ∈RN×dmodel.
+To encode composition, a single shared MLP with GELU activations and a final sigmoid acts indepen-
+dently on each scalar component amount in mr ∈RN, producing the corresponding row of Gmr ∈RN×dmodel.
+The molecule embeddings are then gated element-wise:
+E′ = E ⊙Gmr
+(10)
+where components with zero amount are explicitly masked to have zero gating weights.
+The gated components are then combined through multi-head attention without positional encodings
+across the N molecule embeddings E′ to learn intermolecular interactions:
+Zattn = MHA(E′, E′, E′)
+(11)
+where a key padding mask derived from mr > 0 prevents attention to molecules with zero amount. This
+is followed by a residual connection, dropout, and layer normalization:
+Zform = LayerNorm(E′ + Dropout(Zattn))
+(12)
+The output Zform ∈RN×dmodel is reduced to a single vector zpool ∈Rdmodel by masked average pooling
+over molecules with non-zero amounts:
+zpool =
+1
+|M|
+X
+j∈M
+zform,j
+(13)
+where M = {j : mrj > 0} is the set of present molecules and zform,j ∈Rdmodel is the j-th row of Zform.
+The scalar temperature T, expressed in kelvin, is passed through a temperature encoder comprising an
+MLP with GELU activations and a final Sigmoid activation to produce the gating vector gtemp ∈Rdmodel.
+This gate conditions the pooled representation to give the final formulation vector:
+zfinal = zpool ⊙gtemp
+(14)
+Theorem 1 (Set-Permutation Invariance of PerForm).
+Let fPerForm denote the full framework. For any permutation π of the N molecule slots and any temper-
+ature T,
+fPerForm({(molj, rj)}N
+j=1, T) = fPerForm({(molπ(j), rπ(j))}N
+j=1, T)
+12
+
+
+Each pre-pool step (MOTIF, the shared transformation MLP, molar-ratio gating via shared MLP, role-
+agnostic MHA with content-based padding mask from mr > 0) is permutation-equivariant; masked mean
+pooling over M = {j : mrj > 0} collapses equivariance into invariance, and all subsequent operations act on
+the single pooled vector. A full proof is provided in Supplementary Section S1.3.
+The statement concerns deterministic evaluation with dropout disabled; during training, equality for a
+particular stochastic realization requires the dropout masks to be permuted consistently with the inputs.
+This final, fully contextualized vector zfinal is passed through a two-layer MLP prediction head with
+GELU activation and dropout to regress a single scalar value ˆy:
+ˆy = W2 · Dropout(GELU(W1zfinal + b1)) + b2
+(15)
+where W1 ∈R(dmodel/2)×dmodel, W2 ∈R1×(dmodel/2), and b1, b2 are bias terms.
+For the CALiSol target comparison, we train two separate models: one where ˆy = IC (direct conductivity
+in mS/cm) and one where ˆy = LIC (log-transformed conductivity). The other property tasks use the same
+scalar prediction head on their respective target scales.
+4.5
+Training and computational implementation
+We trained PerForm with AdamW51 and a OneCycleLR schedule,52 selecting checkpoints by validation
+performance and stopping when that performance ceased to improve. The complete architecture, optimizer,
+augmentation and stopping settings are documented in Supplementary Section S5.1 and Supplemen-
+tary Table S12, with recorded training time and memory use in Supplementary Section S5.2 and
+Supplementary Table S13.
+4.6
+Validation and generalization protocols
+For each full dataset, a row-level split with seed 42 fixes a 10% held-out test set, while five-fold cross-
+validation partitions the remaining 90% so that each fitted model uses approximately 72% of all rows for
+training and 18% for validation. Evaluation of the selected checkpoints on the shared test set gives the
+reported means and sample standard deviations across five fitted models. All models within a dataset use
+identical training, validation and test observations, with common-subset folds obtained by restricting the
+parent folds to supported rows. Per-fold conductivity results are reported in Supplementary Section
+S3.1.
+For the composition-overlap analysis, rows were grouped by components and amounts, ignoring temper-
+ature, and test predictions were partitioned according to whether their composition appeared in that fold’s
+training data. A separate CALiSol leave-mixture-out experiment split composition groups before assigning
+rows, making training, validation and test compositions disjoint. We also evaluated test predictions within
+temperature bins, and the three analyses are reported in Supplementary Sections S3.3 and S3.4. Tar-
+get standardization, where used by a baseline, uses training-fold statistics, and label-free molecular caches
+and vocabularies are constructed during preprocessing; test targets are not used for training or checkpoint
+selection.
+4.7
+Baseline implementation and benchmarking
+Seven baselines were fitted on the same dataset-specific splits and target scales as PerForm, and all reported
+scores were computed from these fits. The original model implementations were retained, with adapters
+supplying the fixed splits, complete formulation inputs and deterministic evaluation, as detailed in Sup-
+plementary Sections S2.2 and S2.3. Validation data select neural-model checkpoints, while XGBoost
+retains its fixed 100 boosting rounds.
+XGBoost (2016)53 used five composition-weighted descriptors: solvent oxygen fraction, fluorine-to-oxygen
+ratio, inorganic-to-organic atom ratio, salt carbon fraction, and temperature. Among the molecular-string
+models, MM-MoLFormer (2023)19 retained its molecular representation and pretrained tokenizer vocab-
+ulary, while SMI-TED-IC (2025)14 used the pretrained SMI-TED-Light checkpoint (289 million parame-
+ters). AttentiveFP (2019)54 used graph-attention molecular representations, and MolSets-SAGE (2024)3
+used GraphSAGE representations with separate solvent and salt inputs; F-GCN (2023)13 retained its frozen
+13
+
+
+pretrained molecular graph encoders and trained the formulation head. GeoMix-TFN (2025)55 used Tensor
+Field Networks and three-dimensional conformers generated for each solvent and salt molecule, making it
+the only evaluated model that requires three-dimensional input.
+Because a model was trained on a dataset only when it could represent every row (Section 2.2), eight
+models were trained on CALiSol and both common subsets, six on DES and both CheW tasks, and four on
+full ILThermo, restrictions that describe the implementations evaluated here.
+4.8
+Attention analysis
+Attention weights from the CALiSol-trained model were extracted from the final MOTIF layer (L = 4) and
+averaged over six heads for TEOS, F5DEE and LiTFSI. The resulting heatmaps are reported in Supple-
+mentary Section S4.2 and Supplementary Figure S13, with separate color scales for local and global
+attention.
+4.9
+Ionic conductivity measurements
+Lithium bis(fluorosulfonyl)imide (LiFSI, 99.9%) was purchased from Arkema.
+Lithium tetrafluoroborate
+(LiBF4, 99.9%) from Sigma-Aldrich was dried at 70 °C for 24 h. Battery-grade 1,2-dimethoxyethane (DME,
+99.5%), diethoxymethane (DEM), propylene carbonate (PC), and diethyl carbonate (DEC) from Sigma-
+Aldrich were used as received.
+The twelve formulations in Section 2.5 were chosen from published electrolytes and restricted to com-
+ponents available in our laboratory. Each formulation was prepared in an argon-filled glovebox, and its
+conductivity was measured at room temperature (25 °C) in a two-electrode Swagelok cell with polished
+stainless-steel electrodes (1 cm2 area, 1 mm separation) and no separator. A Biologic VSP potentiostat
+measured resistance R at 500 kHz, from which conductivity was calculated as σ = k/R. The cell constant k
+was calibrated using 1 M LiFSI in DME, assuming 15 mS/cm conductivity.
+4.10
+Implementation and environment
+PerForm was implemented in Python 3.12.14 with PyTorch 2.13.0 and PyTorch Geometric 2.7.0 and trained
+on NVIDIA GPUs with CUDA 12.9. RDKit 2026.03.5 was used for SMILES canonicalization, SMARTS
+substructure matching and conformer generation, NetworkX 3.6.1 for moiety-level shortest-path distances,
+and NumPy 2.5.2 and pandas 3.0.5 for data handling. Evaluation metrics were computed with scikit-learn
+1.9.0. XGBoost 3.4.1 provided the gradient-boosting baseline, and the other baselines were run in their
+original PyTorch or TensorFlow environments. Figures were generated with Matplotlib 3.11.1, using SciPy
+1.18.0 for kernel density estimates.
+Data and Software Availability
+The public datasets are available from the cited CALiSol, ILThermo/CheMixHub, DES and CheW sources.
+The code, the conductivity measurements of the twelve electrolytes prepared in-house and the SMILES of
+all compounds are provided on GitHub at https://github.com/lmondonico/bao-cui-perform under the MIT
+License, except for third-party baseline code, which keeps its original licenses. The trained model weights
+and all results are deposited on Zenodo at https://doi.org/10.5281/zenodo.24574337 under the CC BY 4.0
+license.
+Supporting Information
+The Supporting Information contains model and tokenization details, dataset preprocessing and splits, base-
+line adaptations, additional benchmark and ablation results, attention maps and hyperparameters.
+14
+
+
+Acknowledgements
+This project was performed on a 741GE-TNRT workstation with 4× NVIDIA RTX 6000 Ada GPUs provided
+by Supermicro Computer Inc. (980 Rock Ave, San Jose, CA 95131, United States). This work is also sup-
+ported by the US Department of Energy, under the Assistant Secretary for Energy Efficiency and Renewable
+Energy, Office of Vehicle Technologies, Battery Materials Research (BMR) Program, and by the Battery500
+Consortium, under contract DE-AC02-76SF00515. L.M. acknowledges support from the Stanford HAI Data
+Science Scholars Program.
+AI disclosure: During the preparation of this work, the authors used Claude (Anthropic) to assist
+with structural organization, readability improvements, and proofreading. After using this tool, the authors
+reviewed and edited the content as necessary and take full responsibility for the content of the published
+work.
+Author contributions
+L.M. designed the model architecture, trained the model, and performed ablation, interpretability and in-
+ference studies. J.F. conducted the ionic conductivity measurements. R.L. assisted with data analysis and
+model training. All authors discussed and analyzed the data. L.M. wrote the manuscript, and all authors
+contributed to its editing and revision. Z.B. and Y.C. supervised the project in all aspects.
+Competing interests
+The authors declare no competing financial interest.
+References
+[1] Kim, S. C. et al. Data-driven electrolyte design for lithium metal anodes. Proceedings of the National
+Academy of Sciences 2023, 120, e2214357120.
+[2] Stokes, J. M. et al. A deep learning approach to antibiotic discovery. Cell 2020, 180, 688–702.e13.
+[3] Zhang, H.; Lai, T.; Chen, J.; Manthiram, A.; Rondinelli, J. M.; Chen, W. Learning molecular mixture
+property using chemistry-aware graph neural network. PRX Energy 2024, 3, 023006.
+[4] Chew, A. K.; Afzal, M. A. F.; Kaplan, Z.; Collins, E. M.; Gattani, S.; Misra, M.; Chandrasekaran, A.;
+Leswing, K.; Halls, M. D. Leveraging high-throughput molecular simulations and machine learning for
+the design of chemical mixtures. npj Computational Materials 2025, 11, 72.
+[5] Lin, D.; Liu, Y.; Cui, Y. Reviving the lithium metal anode for high-energy batteries. Nature Nanotech-
+nology 2017, 12, 194–206.
+[6] Cheng, X.-B.; Zhang, R.; Zhao, C.-Z.; Zhang, Q. Toward safe lithium metal anode in rechargeable
+batteries: a review. Chemical Reviews 2017, 117, 10403–10473.
+[7] Tikekar, M. D.; Choudhury, S.; Tu, Z.; Archer, L. A. Design principles for electrolytes and interfaces
+for stable lithium-metal batteries. Nature Energy 2016, 1, 16114.
+[8] Zhang, W.; Sayavong, P.; Xiao, X.; Oyakhire, S. T.; Shuchi, S. B.; Vilá, R. A.; Boyle, D. T.; Kim, S. C.;
+Kim, M. S.; Holmes, S. E.; Ye, Y.; Li, D.; Bent, S. F.; Cui, Y. Recovery of isolated lithium through
+discharged state calendar ageing. Nature 2024, 626, 306–312.
+[9] Bard, A. J.; Faulkner, L. R.; White, H. S. Electrochemical Methods: Fundamentals and Applications,
+3rd ed.; John Wiley & Sons, 2022.
+15
+
+
+[10] Chang, C.; Yao, Y.; Li, R.; Cong, Z.; Li, L.; Guo, Z. H.; Hu, W.; Pu, X. Stable lithium metal batteries
+enabled by localized high-concentration electrolytes with sevoflurane as a diluent. Journal of Materials
+Chemistry A 2022, 10, 9001–9009.
+[11] Efaw, C. M. et al. Localized high-concentration electrolytes get more localized through micelle-like
+structures. Nature Materials 2023, 22, 1531–1539.
+[12] Kim, S. C. et al. High-entropy electrolytes for practical lithium metal batteries. Nature Energy 2023,
+8, 814–826.
+[13] Sharma, V.; Giammona, M.; Zubarev, D.; Tek, A.; Nugyuen, K.; Sundberg, L.; Congiu, D.; La, Y.-H.
+Formulation graphs for mapping structure-composition of battery electrolytes to device performance.
+Journal of Chemical Information and Modeling 2023, 63, 6998–7010.
+[14] Zohair, M.; Sharma, V.; Soares, E. A.; Nguyen, K.; Giammona, M.; Sundberg, L.; Tek, A.; Vital
+Brazil, E.; La, Y.-H. Chemical foundation model-guided design of high ionic conductivity electrolyte
+formulations. npj Computational Materials 2025, 11, 283.
+[15] de Blasio, P.; Elsborg, J.; Vegge, T.; Flores, E.; Bhowmik, A. CALiSol-23: Experimental electrolyte
+conductivity data for various Li-salts and solvent combinations. Scientific Data 2024, 11, 750.
+[16] Duignan, T. T.; Kathmann, S. M.; Schenter, G. K.; Mundy, C. J. Toward a first-principles framework
+for predicting collective properties of electrolytes. Accounts of Chemical Research 2021, 54, 2833–2843.
+[17] Gong, S. et al. A predictive machine learning force-field framework for liquid electrolyte development.
+Nature Machine Intelligence 2025, 7, 543–552.
+[18] Magdău, I.-B.; Arismendi-Arrieta, D. J.; Smith, H. E.; Grey, C. P.; Hermansson, K.; Csányi, G. Machine
+learning force fields for molecular liquids: Ethylene Carbonate/Ethyl Methyl Carbonate binary solvent.
+npj Computational Materials 2023, 9, 146.
+[19] Soares, E.; Sharma, V.; Vital Brazil, E.; Cerqueira, R.; Na, Y.-H. Capturing formulation design of
+battery electrolytes with chemical large language model. AI for Accelerated Materials Design—NeurIPS
+2023 Workshop. 2023.
+[20] Priyadarsini, I.; Sharma, V.; Takeda, S.; Kishimoto, A.; Hamada, L.; Shinohara, H. Improving perfor-
+mance prediction of electrolyte formulations with transformer-based molecular representation model.
+arXiv 2024, arXiv:2406.19792.
+[21] Li, X.; Feng, Z.; Chen, Y.; Dai, W.; He, Z.; Zhou, Y.; Jiao, S. COEFF-KANs: A Paradigm to Address
+the Electrolyte Field with KANs. arXiv 2024, arXiv:2407.20265.
+[22] Zhu, S.; Ramsundar, B.; Annevelink, E.; Lin, H.; Dave, A.; Guan, P.-W.; Gering, K.; Viswanathan, V.
+Differentiable modeling and optimization of non-aqueous Li-based battery electrolyte solutions using
+geometric deep learning. Nature Communications 2024, 15, 8649.
+[23] Zeng, B.; Chen, S.; Liu, X.; Chen, C.; Deng, B.; Wang, X.; Gao, Z.; Zhang, Y.; E, W.; Zhang, L.
+Uni-ELF: A Multi-Level Representation Learning Framework for Electrolyte Formulation Design. arXiv
+2024, arXiv:2407.06152.
+[24] Scarselli, F.; Gori, M.; Tsoi, A. C.; Hagenbuchner, M.; Monfardini, G. The graph neural network model.
+IEEE Transactions on Neural Networks 2009, 20, 61–80.
+[25] Kipf, T. N.; Welling, M. Semi-supervised classification with graph convolutional networks. International
+Conference on Learning Representations (ICLR). 2017.
+[26] Veličković, P.; Cucurull, G.; Casanova, A.; Romero, A.; Liò, P.; Bengio, Y. Graph attention networks.
+International Conference on Learning Representations (ICLR). 2018.
+16
+
+
+[27] Gilmer, J.; Schoenholz, S. S.; Riley, P. F.; Vinyals, O.; Dahl, G. E. Neural message passing for quantum
+chemistry. Proceedings of the 34th International Conference on Machine Learning. 2017; pp 1263–1272.
+[28] Guzman Cordero, A.; Thiede, L.; Tom, G.; Aspuru-Guzik, A.; Strieth-Kalthoff, F.; Kristiadi, A. Dimen-
+sion Deficit: Is 3D a Step Too Far for Optimizing Molecules? AI for Accelerated Materials Design—
+NeurIPS 2024 Workshop. 2024.
+[29] Su, H.; Mondonico, L.; Florian, J.; Choi, I. R.; Lyu, H.; Bao, Z.; Cui, Y. Hierarchical Moiety Insights
+Drive Rational Design of High-Efficiency Lithium-Metal Electrolyte Formulations. Nature Energy 2026,
+In press. Preprint: ChemRxiv 2025, DOI: 10.26434/chemrxiv-2025-c0ttj-v3.
+[30] Dong, Q.; Muzny, C. D.; Kazakov, A.; Diky, V.; Magee, J. W.; Widegren, J. A.; Chirico, R. D.;
+Marsh, K. N.; Frenkel, M. ILThermo: A Free-Access Web Database for Thermodynamic Properties of
+Ionic Liquids. Journal of Chemical & Engineering Data 2007, 52, 1151–1159.
+[31] Kazakov, A.; Magee, J.; Chirico, R.; Diky, V.; Kroenlein, K.; Muzny, C.; Frenkel, M. Ionic Liquids
+Database – ILThermo (v2.0). 2013; National Institute of Standards and Technology, Gaithersburg, MD.
+[32] Rajaonson, E. M.; Rajabi Kochi, M.; Mejía Mendoza, L. M.; Moosavi, S. M.; Sanchez-Lengeling, B.
+CheMixHub: Datasets and Benchmarks for Chemical Mixture Property Prediction. Advances in Neural
+Information Processing Systems. 2025.
+[33] Makarov, D. M.; Kolker, A. M. Viscosity of deep eutectic solvents: Predictive modeling with experi-
+mental validation. Fluid Phase Equilibria 2025, 587, 114217.
+[34] Osborne, J. W. Improving your data transformations: Applying the Box-Cox transformation. Practical
+Assessment, Research, and Evaluation 2010, 15, 1–9.
+[35] Feng, C.; Wang, H.; Lu, N.; Chen, T.; He, H.; Lu, Y.; Tu, X. M. Log-transformation and its implications
+for data analysis. Shanghai Archives of Psychiatry 2014, 26, 105–109.
+[36] Xu, K. Nonaqueous liquid electrolytes for lithium-based rechargeable batteries. Chemical Reviews 2004,
+104, 4303–4418.
+[37] Ngai, K. L. Relaxation and Diffusion in Complex Systems; Springer Science & Business Media, 2011.
+[38] Kontogeorgis, G. M.; Maribo-Mogensen, B.; Thomsen, K. The Debye-Hückel theory and its importance
+in modeling electrolyte solutions. Fluid Phase Equilibria 2018, 462, 130–152.
+[39] Zhang, W.; Chen, X.; Wang, Y.; Wu, L.; Hu, Y. Experimental and modeling of conductivity for elec-
+trolyte solution systems. ACS Omega 2020, 5, 22465–22474.
+[40] Zaheer, M.; Kottur, S.; Ravanbakhsh, S.; Póczos, B.; Salakhutdinov, R.; Smola, A. J. Deep sets. Ad-
+vances in Neural Information Processing Systems. 2017; pp 3391–3401.
+[41] Ding, M. S. Electrolytic conductivity and glass transition temperatures as functions of salt content,
+solvent composition, or temperature for LiBF4 in propylene carbonate + diethyl carbonate. Journal of
+Chemical & Engineering Data 2004, 49, 1102–1109.
+[42] Qiao, L.; Cui, Z.; Chen, B.; Xu, G.; Zhang, Z.; Ma, J.; Du, H.; Liu, X.; Huang, S.; Tang, K.; Dong, S.;
+Zhou, X.; Cui, G. A promising bulky anion based lithium borate salt for lithium metal batteries.
+Chemical Science 2018, 9, 3451–3458.
+[43] Fan, X.; Chen, L.; Borodin, O.; Ji, X.; Chen, J.; Hou, S.; Deng, T.; Zheng, J.; Yang, C.; Liou, S.-C.;
+Amine, K.; Xu, K.; Wang, C. Non-flammable electrolyte enables Li-metal batteries with aggressive
+cathode chemistries. Nature Nanotechnology 2018, 13, 715–722.
+[44] Zhang, S. et al. Oscillatory solvation chemistry for a 500 Wh kg−1 Li-metal pouch cell. Nature Energy
+2024, 9, 1285–1296.
+17
+
+
+[45] Choi, I. R. et al. Asymmetric ether solvents for high-rate lithium metal batteries. Nature Energy 2025,
+10, 365–379.
+[46] Chen, Y.; Liao, S.-L.; Gong, H.; Zhang, Z.; Huang, Z.; Kim, S. C.; Zhang, E.; Lyu, H.; Yu, W.; Lin, Y.;
+Sayavong, P.; Cui, Y.; Qin, J.; Bao, Z. Hyperconjugation-controlled molecular conformation weakens
+lithium-ion solvation and stabilizes lithium metal anodes. Chemical Science 2024, 15, 19805–19819.
+[47] Yu, Z. et al. Rational solvent molecule tuning for high-performance lithium metal battery electrolytes.
+Nature Energy 2022, 7, 94–106.
+[48] Yu, Z. et al. Molecular design for electrolyte solvents enabling energy-dense and long-cycling lithium
+metal batteries. Nature Energy 2020, 5, 526–533.
+[49] Dudley, J. T.; Wilkinson, D. P.; Thomas, G.; LeVae, R.; Woo, S.; Blom, H.; Horvath, C.; Juzkow, M. W.;
+Denis, B.; Juric, P.; Aghakian, P.; Dahn, J. R. Conductivity of electrolytes for rechargeable lithium
+batteries. Journal of Power Sources 1991, 35, 59–82.
+[50] Daylight Chemical Information Systems, Inc., SMARTS – A Language for Describing Molecular Pat-
+terns. Daylight Theory Manual, version 4.9, 2011.
+[51] Loshchilov, I.; Hutter, F. Decoupled weight decay regularization. International Conference on Learning
+Representations (ICLR). 2019.
+[52] Smith, L. N.; Topin, N. Super-convergence: Very fast training of neural networks using large learning
+rates. Artificial Intelligence and Machine Learning for Multi-Domain Operations Applications. 2019; p
+1100612.
+[53] Chen, T.; Guestrin, C. XGBoost: A scalable tree boosting system. Proceedings of the 22nd ACM
+SIGKDD International Conference on Knowledge Discovery and Data Mining. 2016; pp 785–794.
+[54] Xiong, Z.; Wang, D.; Liu, X.; Zhong, F.; Wan, X.; Li, X.; Li, Z.; Luo, X.; Chen, K.; Jiang, H.; Zheng, M.
+Pushing the boundaries of molecular representation for drug discovery with the graph attention mech-
+anism. Journal of Medicinal Chemistry 2020, 63, 8749–8760.
+[55] Li, A.; Cen, J.; Li, S.; Li, M.; Yu, Y.; Huang, W. Geometric Mixture Models for Electrolyte Conductivity
+Prediction. Advances in Neural Information Processing Systems. 2025.
+18
+
+
+PREDICTING MULTICOMPONENT MIXTURE PROPERTIES WITH
+HIERARCHICAL REPRESENTATION LEARNING
+SUPPLEMENTARY INFORMATION
+Luca Mondonico, Jacob Florian, Ryan Lam
+Yi Cui, Zhenan Bao∗
+Stanford University
+∗Corresponding author: zbao@stanford.edu
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Contents
+S1 Model Architecture and Theory
+3
+S1.1 Tokenization coverage
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+3
+S1.2 Moiety SMARTS dictionary
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+4
+S1.3 Permutation invariance . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+5
+S1.4 Model complexity and parameter justiﬁcation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+6
+S2 Public Datasets and Benchmark Scope
+7
+S2.1 Dataset sources, preprocessing and coverage . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+7
+S2.2 Input compatibility and common subsets . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+8
+S2.3 Baseline input adaptations
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+8
+S3 Prediction Results and Ablations
+9
+S3.1 Five-fold evaluation on CALiSol . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+9
+S3.1.1 LIC model results . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+9
+S3.1.2 IC model results
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+11
+S3.2 Full benchmarks and common-subset comparisons
+. . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+S3.3 Composition overlap and generalization to unseen compositions
+. . . . . . . . . . . . . . . . . . . .
+20
+S3.4 Within-temperature-bin performance . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+S3.5 Detailed component ablation results . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+S3.6 Mechanism ablations . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+S4 Experimental Validation and Interpretability
+24
+S4.1 Unseen-formulation validation . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+S4.2 Model interpretability: attention visualization . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+24
+S5 Model Conﬁguration and Computational Performance
+26
+S5.1 Conﬁguration record
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+26
+S5.2 Computational requirements and runtime
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+27
+Supplementary References
+28
+2
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S1
+Model Architecture and Theory
+S1.1
+Tokenization coverage
+Because PerForm encodes every component through its moieties, the tokenizer must represent each molecule that
+occurs in the benchmarks. The procedure described in main Section 4.2 (Moiety representation and graph construc-
+tion) and Supplementary Algorithm S1 covers all 831 unique components retained across the public benchmarks,
+with molecules outside its supported representation removed during the preprocessing described in Supplementary
+Section S2.1.
+Supplementary Algorithm S1
+Moiety-Based Molecular Tokenization.
+1: Input: Molecule M, moiety dictionary D
+2: Output: Non-overlapping moieties S
+3: F ←∅
+# Functional group matches
+4: R ←∅
+# Ring system matches
+5: for each (name, smarts) ∈D do
+6:
+Find all substructures matching smarts in M
+# Detect functional groups
+7:
+Add matches to F (excluding backbone carbons)
+8: end for
+9: R ←DetectRingSystems(M)
+# Detect ring systems
+10: Sort F ∪R by priority: functional groups > rings, larger > smaller
+# Resolve overlaps
+11: S ←greedily select non-overlapping moieties in priority order
+12: return S
+3
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S1.2
+Moiety SMARTS dictionary
+Supplementary Table S1 lists the 49 moiety names and SMARTS1 expressions in a dictionary that builds on the
+36 deﬁnitions developed for HELENA,2 adding 13 patterns for ionic species and functional groups encountered in
+the public benchmarks. The ring-size tokens described in main Section 4.2 are generated separately from this ﬁxed
+dictionary.
+Supplementary Table S1: Moiety dictionary and corresponding SMARTS patterns. Expressions are transcribed directly from
+the tokenizer dictionary.
+Moiety name
+SMARTS pattern
+methyl
+[CX4H3]
+secondary_carbon
+[#6X4H2]
+tertiary_carbon
+[#6X4H1]
+quaternary_carbon
+[#6X4H0]
+alkene
+[CX3]=[CX3]
+benzene
+c1ccccc1
+naphthalene
+c12ccccc1cccc2
+ether
+[OX2]
+carbonyl
+[C](=O)
+carboxylate
+[CX3](=O)[O-]
+carbonate_ester
+[#6][OX2]C(=O)[OX2][#6]
+trivalent_nitrogen
+[NX3]
+amide
+[NX3][CX3](=[OX1])[#6]
+nitrile
+[NX1]#[CX2]
+disulfide
+[SX2;!$([S-])][SX2;!$([S-])]
+trisulfide
+[SX2;!$([S-])][SX2;!$([S-])][SX2;!$([S-])]
+sulfinyl
+[SX3](=O)
+sulfonyl
+[SX4](=O)(=O)
+phosphoryl
+[P](=O)
+cyclotriphosphazene
+[N]1=P[N]=P[N]=P1
+trigonal_borate
+[BX3](O)(O)O
+silyl
+[SiX4]
+fluoro
+[FX1]
+chloro
+[ClX1]
+perchlorate_chlorine
+[ClX4]
+bromo
+[BrX1]
+iodo
+[IX1]
+ammonium_ion
+[NX4+]
+arsenide_ion
+[As-]
+boride_ion
+[B-]
+lithium_cation
+[Li+]
+nitrogen_anion
+[N-]
+oxygen_anion
+[O-]
+phosphorus_anion
+[P-]
+sulfur_anion
+[S-]
+nitrate_ion
+[N+](=O)([O-])[O-]
+sodium_cation
+[Na+]
+potassium_cation
+[K+]
+zinc_cation
+[Zn+2]
+chloride_anion
+[Cl-]
+bromide_anion
+[Br-]
+iodide_anion
+[I-]
+phosphorus_cation
+[PX4+]
+nitro
+[N+](=[OX1])[O-]
+imine
+[CX3]=[NX2+0]
+charged_imine
+[CX3]=[NX3+]
+carbon_anion
+[C-]
+oxygen_on_aromatic_carbon
+[$([OX1]=[c])]
+neutral_divalent_sulfur
+[SX2+0;!$([S]=*)]
+4
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S1.3
+Permutation invariance
+PerForm is designed to be permutation invariant with respect to the ordering of molecules in a formulation, reﬂecting
+the physical requirement that a mixture property depend on chemical composition and component amounts rather than
+the arbitrary order in which components are listed.
+The formal statement of Theorem 1 in main Section 4.4 is restated here. Let fPerForm denote the full framework. For
+any formulation at temperature T with N molecule slots, where slot j contains a molecule with component amount rj,
+and for any permutation π of the molecule slots,
+fPerForm({(mol1, r1), . . . , (molN, rN)}, T) = fPerForm({(molπ(1), rπ(1)), . . . , (molπ(N), rπ(N))}, T).
+(S1)
+A function f : X N →R is permutation invariant if for any permutation π of {1, . . . , N}:
+f(x1, . . . , xN) = f(xπ(1), . . . , xπ(N))
+(S2)
+Permutation invariance can be achieved by composing permutation-equivariant transformations with a permutation-
+invariant aggregation.3 A function h : X N →YN is permutation-equivariant if:
+h(xπ(1), . . . , xπ(N)) =
+(
+(h(x1, . . . , xN))π(1), . . . , (h(x1, . . . , xN))π(N)
+)
+(S3)
+If h is equivariant and g is invariant (e.g., sum or mean), composing them removes the dependence on ordering, so
+g ◦h is invariant:
+g(h(xπ(1), . . . , xπ(N))) = g((h(x1, . . . , xN))π(1), . . . , (h(x1, . . . , xN))π(N)) = g(h(x1, . . . , xN))
+(S4)
+where the last equality holds because g is permutation-invariant: for any permutation π and any y = (y1, . . . , yN),
+we have g(yπ(1), . . . , yπ(N)) = g(y1, . . . , yN), a condition that summation and averaging satisfy because addition is
+commutative.
+PerForm follows this construction by making all operations before aggregation permutation-equivariant and then ap-
+plying permutation-invariant pooling. The shared molecular encoder, molar-ratio scaling and formulation attention
+preserve the correspondence between input molecules and output representations, as shown step by step in the remain-
+der of this section.
+All molecules pass through the same shared MOTIF block and transformation MLP, without molecule-speciﬁc param-
+eters or positional encodings, so each molecule j is processed according to
+H′
+j = LayerNorm(H(L)
+j
++ MLPs(H(L)
+j
+))
+(S5)
+where MLPs applies two linear layers separated by a GELU activation independently to each moiety, with parameters
+shared across molecules. The transformed moiety representations are pooled to obtain the molecular embedding,
+ej =
+Mj
+∑
+m=1
+h′
+j,m
+(S6)
+where Mj is the number of moieties in molecule j and h′
+j,m denotes the m-th row of H′
+j. Since the same encoder
+processes all molecules independently, the mapping to (e1, . . . , eN) is equivariant: permuting the input molecules
+permutes the output embeddings correspondingly.
+The resulting molecular embedding is then scaled independently by a gate computed from its own component amount
+through element-wise multiplication,
+e′
+j = ej ⊙gmr,j
+(S7)
+where the gating weights gmr,j = MLP(rj) depend only on that molecule’s component amount rj, not its position.
+Since each (rj, ej) pair is processed independently by a shared MLP, the operation is equivariant: permuting the
+molecules and their amounts together yields a correspondingly permuted output.
+In the implementation, the molar-ratio encoder is a single shared MLP ϕ : R →Rdmodel applied independently to
+each scalar component amount:
+gmr,j = ϕ(rj),
+j = 1, . . . , N.
+(S8)
+Stacking these row-wise yields the gating matrix Gmr ∈RN×dmodel with j-th row gmr,j, and the gated embeddings
+can be written as E′ = E ⊙Gmr. Because ϕ is shared and applied element-wise, any permutation of the pairs (ej, rj)
+induces the same permutation of the pairs (ej, gmr,j), preserving permutation equivariance.
+5
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Formulation-level multi-head attention subsequently operates on the molecules as an unordered set, using self-attention
+without positional encodings to preserve permutation equivariance.4 Let E′ = [e′
+1, . . . , e′
+N]T ∈RN×dmodel denote the
+matrix of gated molecule embeddings. For any permutation π, let E′
+π denote the matrix with rows permuted according
+to π. Then:
+Attn(E′
+π) = [Attn(E′)]π
+(S9)
+where [·]π denotes permuting the rows of the output matrix by π. The key padding mask, constructed solely from
+{rj > 0}, is content-based rather than position-based, preserving equivariance. Let Zattn ∈RN×dmodel denote the
+attention output. The residual connection Zform = LayerNorm(E′ + Dropout(Zattn)) maintains equivariance since
+both E′ and Zattn are equivariant and their element-wise sum is equivariant.
+These equivariant representations are aggregated by masked mean pooling, whose permutation invariance follows from
+the commutativity of addition,
+zpool =
+1
+|M|
+∑
+j∈M
+zform,j
+(S10)
+where M = {j : rj > 0} is the set of present molecules and zform,j ∈Rdmodel is the j-th row of Zform.
+The global temperature encoding is applied uniformly to the pooled representation zpool, which is already invariant,
+so the subsequent temperature gating and prediction MLP preserve invariance.
+The formal statement therefore follows: all operations before pooling are permutation-equivariant, so reordering the
+input molecules reorders the corresponding representations, and masked mean pooling over M = {j : rj > 0} maps
+these representations to the same vector regardless of their order.
+S1.4
+Model complexity and parameter justiﬁcation
+PerForm contains approximately 6.37 million trainable parameters, with the CALiSol conﬁguration summarized in
+Supplementary Table S2 and small differences across datasets arising from the token vocabulary and its embedding
+table. Molecular-encoder and shared-transformation weights are reused across all components, so the model size does
+not grow with the number of molecules in a formulation. Supervision is provided at the formulation-property level,
+with shared molecular representations learned across training formulations containing each component.
+Supplementary Table S2: PerForm parameter breakdown for CALiSol. Trainable parameters are grouped by model compo-
+nent, with percentages rounded independently.
+Component
+Parameters
+Percentage
+MOTIF
+4,575,372
+71.9%
+Formulation attention
+1,068,120
+16.8%
+Prediction head
+133,645
+2.1%
+Molar-ratio encoder
+37,828
+0.6%
+Temperature encoder
+18,148
+0.3%
+Shared molecule transform
+534,576
+8.4%
+Total
+6,367,689
+100.0%
+Of these parameters, approximately 5.11 million belong to the molecular encoder and shared molecule transformation,
+while the remaining weights implement formulation attention, amount and temperature encoding, and property regres-
+sion. Component and mechanism ablations evaluate the contribution of these choices in Supplementary Sections S3.5
+and S3.6.
+6
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S2
+Public Datasets and Benchmark Scope
+For the ﬁve full prediction benchmarks and two common subsets, we distinguish individual property observations
+from chemical compositions and systems: a row records a property at a speciﬁed composition and temperature, a
+composition identiﬁes the components together with their amounts, and a system identiﬁes the component set without
+amounts. Salt counts refer to ionic compounds, including disconnected cation–anion SMILES represented as one
+component.
+S2.1
+Dataset sources, preprocessing and coverage
+We prepared CALiSol-235 by excluding 523 rows with missing conductivity, 32 with zero conductivity, three with
+conductivity at or below 1.8 × 10−15 mS/cm, and one with negative salt concentration. LiTFSI SMILES containing
+a covalent Li–N bond were corrected in 153 retained rows, and missing lithium was restored in 13 LiPDI rows. Of
+the 13,248 eligible rows, 2,968 belonging to four salt–solvent systems that contain formulations measured in-house
+(main Section 2.5) were held out before splitting: LiBF4 in PC–DEC (2,341), LiBF4 in PC (304), LiPF6 in PC (297),
+and LiTFSI in DME (26). All CALiSol benchmark, ablation and target-comparison runs use the remaining 10,280
+rows. Solvent ratios retain their published weight (7,760 rows), volume (1,365) or mole (1,155) convention; salt
+concentration is reported in mol/kg (7,544) or mol/L (2,736).
+Viscosity measurements from NIST ILThermo,6,7 assembled for mixture-property prediction in CheMixHub,8 form
+the ILThermo benchmark. We removed 277 rows without a viscosity unit, 1,397 containing a molecule outside dictio-
+nary coverage, and 4,305 exact duplicate records, leaving 69,983 rows comprising 2,573 salt-free observations, 54,705
+with one salt, 12,488 with two salts and 217 with three salts. Pure-component observations are retained alongside bi-
+nary and ternary mixtures, with the target deﬁned as the natural logarithm of viscosity in Pa s.
+For DES viscosity, we use a curated version of the experimental dataset of Makarov and Kolker,9 which reports
+measurements for binary deep eutectic solvents. We excluded 56 rows containing unsupported molecules, 34 with
+a net-charged component lacking an unambiguous correction, and 25 two-salt rows outside the adopted DES scope,
+while guanidinium hydrochloride SMILES were corrected in nine retained rows. The resulting 3,325 records of binary
+formulations comprise 2,720 with one salt and 605 with two neutral components, with the target deﬁned as log10
+viscosity in mPa s.
+The CheW density and enthalpy-of-mixing benchmarks use the mixture dataset published by Chew et al.,10 whose
+targets are molecular-dynamics simulation results evaluated at 300 K. Removing 509 benzothiazole-containing rows
+outside dictionary coverage leaves 29,633 salt-free compositions containing one to ﬁve components, shared by the
+density task in g/cm3 and the enthalpy-of-mixing task in kJ/mol. Because each composition occurs once, the random
+row split also separates compositions.
+Across datasets, targets retain the source values apart from the logarithmic transformations stated in main Section 4.1.
+The retained domain contains 831 distinct components, with chemical coverage summarized in Supplementary Ta-
+ble S3 and fold sizes and temperature ranges in Supplementary Table S4.
+Supplementary Table S3: Dataset coverage and target scales after preprocessing. Salts and Components give the per-row
+ranges, with component counts including all present neutral and salt components, and the CheW density and enthalpy tasks share
+the same set of compositions.
+Dataset
+Target unit
+Rows
+Compositions
+Systems
+Molecules
+Salts
+Components
+CALiSol
+log10(mS/cm)
+10,280
+4,110
+137
+50
+1
+2–5
+ILThermo
+ln(Pa s)
+69,983
+14,073
+1,648
+664
+0–3
+1–3
+DES
+log10(mPa s)
+3,325
+477
+241
+154
+0–1
+2
+CheW density
+g/cm3
+29,633
+29,633
+18,914
+80
+0
+1–5
+CheW enthalpy
+kJ/mol
+29,633
+29,633
+18,914
+80
+0
+1–5
+ILThermo-common
+ln(Pa s)
+44,966
+9,731
+947
+485
+1
+2–3
+DES-common
+log10(mPa s)
+2,358
+330
+148
+109
+1
+2
+7
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Table S4: Fold sizes and temperature coverage. Training and validation counts give the range over ﬁve folds,
+while each dataset has one test set shared by every fold and trained model. Common-subset folds inherit the assignments of retained
+rows from their parent dataset.
+Dataset
+Train rows
+Validation rows
+Test rows
+Temperature (◦C)
+CALiSol
+7,401–7,402
+1,850–1,851
+1,028
+−79.0 to 204.3
+ILThermo
+50,387–50,388
+12,596–12,597
+6,999
+−74.9 to 288.6
+DES
+2,393–2,394
+598–599
+333
+5.0 to 105.0
+CheW (both tasks)
+21,335–21,336
+5,333–5,334
+2,964
+26.85 (300 K)
+ILThermo-common
+32,278–32,376
+8,012–8,110
+4,578
+−1.0 to 160.0
+DES-common
+1,689–1,713
+415–439
+230
+5.0 to 105.0
+S2.2
+Input compatibility and common subsets
+The evaluated SMI-TED-IC, F-GCN, MolSets-SAGE and GeoMix-TFN implementations have a single salt input, with
+MolSets-SAGE and GeoMix-TFN also requiring exactly one salt and at least one neutral component. GeoMix-TFN
+supports H, Li, B, C, N, O, F, Si, P, S, Cl and As and requires a three-dimensional structure for every component, while
+F-GCN accepts at most six components, a limit exceeded by none of the retained rows. The molecular-string imple-
+mentations, MM-MoLFormer and SMI-TED-IC, also accept at most 202 tokens per input; every retained formulation
+ﬁts within this limit with all of its components included. These input restrictions determine which model–dataset pairs
+can be evaluated without changing the input structure of the baseline models.
+The common subsets are restricted to formulations with exactly one salt, at least one neutral component, GeoMix-
+supported elements and constructible three-dimensional structures for all components. Hexacoordinate centers other
+than the supported PF−
+6 and AsF−
+6 cases prevent structure construction, which excludes 65 ILThermo rows contain-
+ing the tris(pentaﬂuoroethyl)triﬂuorophosphate anion ([FAP]−). ILThermo-common retains 44,966 rows and DES-
+common 2,358 rows, approximately 64% and 71% of their parent datasets, respectively, while all CALiSol benchmark
+rows already meet the common-input requirements. Supplementary Table S5 summarizes the full-dataset exclusions,
+whose counts can overlap when a row fails more than one compatibility requirement.
+Supplementary Table S5: Full-dataset compatibility exclusions. Counts are the number of distinct rows not representable by
+the indicated implementation. These model–dataset pairs are marked with a dash in main Table 2, and all-model comparisons
+use the common subsets. The input requirements and supported elements of each implementation are given in Supplementary
+Section S2.2.
+Dataset
+Model
+Unsupported
+rows
+Reason
+ILThermo
+F-GCN / SMI-TED-IC
+12,705
+More than one salt (single-salt input)
+ILThermo
+MolSets-SAGE
+18,423
+No salt, more than one salt, or no neutral
+component
+ILThermo
+GeoMix-TFN
+25,017
+As for MolSets-SAGE, plus unsupported elements
+or a hexacoordinate anion without a 3D template
+([FAP]−, 65 rows)
+DES
+MolSets-SAGE
+605
+No salt
+DES
+GeoMix-TFN
+967
+No salt, or unsupported elements
+CheW (each task)
+MolSets-SAGE / GeoMix-TFN
+29,633
+No salt in any row
+S2.3
+Baseline input adaptations
+Running every baseline on the same splits and formulations required small, model-speciﬁc changes to how inputs
+are supplied, without changes to the training procedure of each model. The adapters described in main Section 4.7
+normalize amounts within a formulation where required by the molecular-string and graph models. SMI-TED-IC
+writes amounts and temperature to four signiﬁcant digits to remain within its tokenizer limit, and F-GCN uses CPU-
+backed TensorFlow input datasets to manage memory.
+GeoMix-TFN conformers are generated using RDKit ETKDG11 with seed 42 and MMFF12 or UFF13 optimization,
+placing disconnected ions 4 Å apart and using the implementation’s ﬁxed octahedral coordinates for PF−
+6 and AsF−
+6 .
+8
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+GeoMix-TFN and MolSets-SAGE map their standardized predictions back to the target scale before scoring; their
+salt input normally represents molality, with CALiSol retaining the published concentration and DES-common using
+molality up to 333 mol/kg. In ILThermo-common, however, the ionic liquid is frequently the majority component and
+molality reaches approximately 9.3 × 105 mol/kg, so both models receive salt mole fraction consistently across the
+ﬁve folds.
+The XGBoost descriptors are speciﬁed in main Section 4.7, although only two vary in CheW because its compositions
+contain no salts or ﬂuorine and share a single temperature.
+S3
+Prediction Results and Ablations
+The study comprises 305 ﬁts in total: 150 on the ﬁve full benchmarks, 80 on the two common subsets, 30 component
+ablations, 35 mechanism ablations, ﬁve direct-IC ﬁts and ﬁve composition-disjoint ﬁts.
+S3.1
+Five-fold evaluation on CALiSol
+The per-fold diagnostics in Supplementary Sections S3.1.1 and S3.1.2 follow the CALiSol split assignments in
+Supplementary Table S4 and the validation protocol in main Section 4.6, with Supplementary Figure S1 comparing
+the prediction distributions for log-transformed and direct conductivity targets. The displayed points are from fold 1,
+while the annotations summarize the ﬁve ﬁtted models.
+Supplementary Figure S1: CALiSol predictions with log-transformed and direct conductivity targets. Panel (a) uses LIC
+on the log10(mS/cm) scale and panel (b) uses IC in mS/cm, showing training, validation and test points from fold 1 alongside
+annotations that summarize the ﬁve test evaluations.
+S3.1.1
+LIC model results
+Supplementary Table S6 gives the training, validation and test metrics for each LIC ﬁt, whose aggregate test per-
+formance is reported in main Table 1, and Supplementary Figure S2 shows the corresponding predictions and loss
+histories.
+9
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S2: Parity plots and loss histories for the ﬁve CALiSol LIC ﬁts. The top two rows show training,
+validation and shared-test predictions for folds 1–5 on the log10(mS/cm) scale, each with that fold’s test metrics. The bottom two
+rows show the corresponding training and validation loss versus epoch, with different history lengths arising from early stopping.
+10
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Table S6: CALiSol LIC results by fold. Training and validation metrics correspond to the selected checkpoint in
+each fold, with every fold evaluated on the same held-out test observations. RMSE uses the LIC scale deﬁned in Supplementary
+Table S3, whereas R2 is dimensionless.
+Fold
+Train RMSE
+Train R2
+Val. RMSE
+Val. R2
+Test RMSE
+Test R2
+1
+0.092
+0.986
+0.094
+0.985
+0.096
+0.981
+2
+0.086
+0.988
+0.083
+0.989
+0.089
+0.984
+3
+0.076
+0.990
+0.095
+0.985
+0.085
+0.985
+4
+0.080
+0.989
+0.090
+0.985
+0.084
+0.986
+5
+0.086
+0.987
+0.096
+0.985
+0.089
+0.984
+S3.1.2
+IC model results
+Supplementary Table S7 and Supplementary Figure S3 provide the per-fold metrics, predictions and loss histories
+for the direct-IC ﬁts, whose aggregate test RMSE of 0.609 ± 0.092 mS/cm and R2 of 0.980 ± 0.006 are compared
+with the LIC model in main Table 1.
+Supplementary Table S7: CALiSol direct-IC results by fold. RMSE is reported in mS/cm, and R2 is dimensionless. The ﬁve
+ﬁts use the same split assignments as the LIC study and are evaluated on the same held-out observations.
+Fold
+Train RMSE
+Train R2
+Val. RMSE
+Val. R2
+Test RMSE
+Test R2
+1
+0.656
+0.977
+0.728
+0.973
+0.627
+0.980
+2
+0.508
+0.987
+0.478
+0.988
+0.488
+0.988
+3
+0.697
+0.975
+0.798
+0.964
+0.725
+0.973
+4
+0.635
+0.979
+0.700
+0.975
+0.655
+0.978
+5
+0.531
+0.985
+0.567
+0.983
+0.548
+0.984
+11
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S3: Parity plots and loss histories for the ﬁve CALiSol direct-IC ﬁts. The top two rows show training,
+validation and shared-test predictions for folds 1–5 in mS/cm together with fold-speciﬁc test metrics, while the bottom two rows
+show the corresponding training and validation loss versus epoch. Colors and panel layout match Supplementary Figure S2.
+12
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S3.2
+Full benchmarks and common-subset comparisons
+Supplementary Figures S4–S10 compare the prediction distributions of all trained models on each dataset, showing
+points from fold 1 alongside annotations that summarize the ﬁve test evaluations. These plots show how residuals
+vary across the target range and between training, validation and test observations; main Table 2 gives the aggregate
+metrics.
+Supplementary Figure S4: Baseline comparison on CALiSol. Training (orange), validation (blue) and test (green) points show
+fold-1 predictions, while annotations report test mean ± sample standard deviation across the ﬁve ﬁtted models. Axes and RMSE
+use log10(mS/cm), R2 is dimensionless, and the dashed line shows where predictions match the dataset values. All eight models
+use the same supported formulations.
+13
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S5: Baseline comparison on ILThermo. Training (orange), validation (blue) and test (green) points show
+fold-1 predictions, while annotations report test mean ± sample standard deviation across the ﬁve ﬁtted models. Axes and RMSE
+use ln(Pa s), R2 is dimensionless, and the dashed line shows where predictions match the dataset values. The comparison includes
+every implementation supporting all rows of the full dataset.
+14
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S6: Baseline comparison on DES. Training (orange), validation (blue) and test (green) points show fold-
+1 predictions, while annotations report test mean ± sample standard deviation across the ﬁve ﬁtted models. Axes and RMSE use
+log10(mPa s), R2 is dimensionless, and the dashed line shows where predictions match the dataset values. The comparison includes
+every implementation supporting all rows of the full dataset.
+15
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S7: Baseline comparison on CheW density. Training (orange), validation (blue) and test (green) points
+show fold-1 predictions, while annotations report test mean ± sample standard deviation across the ﬁve ﬁtted models. Axes and
+RMSE use g/cm3, R2 is dimensionless, and the dashed line shows where predictions match the dataset values. The comparison
+includes every implementation supporting all rows of the full dataset.
+16
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S8: Baseline comparison on CheW enthalpy. Training (orange), validation (blue) and test (green) points
+show fold-1 predictions, while annotations report test mean ± sample standard deviation across the ﬁve ﬁtted models. Axes and
+RMSE use kJ/mol, R2 is dimensionless, and the dashed line shows where predictions match the dataset values. The comparison
+includes every implementation supporting all rows of the full dataset.
+17
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S9: Baseline comparison on ILThermo-common. Training (orange), validation (blue) and test (green)
+points show fold-1 predictions, while annotations report test mean ± sample standard deviation across the ﬁve ﬁtted models. Axes
+and RMSE use ln(Pa s), R2 is dimensionless, and the dashed line shows where predictions match the dataset values. All eight
+models use the same supported formulations.
+18
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S10: Baseline comparison on DES-common. Training (orange), validation (blue) and test (green) points
+show fold-1 predictions, while annotations report test mean ± sample standard deviation across the ﬁve ﬁtted models. Axes and
+RMSE use log10(mPa s), R2 is dimensionless, and the dashed line shows where predictions match the dataset values. All eight
+models use the same supported formulations.
+19
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S3.3
+Composition overlap and generalization to unseen compositions
+Since a random row split can test temperature interpolation for a previously represented composition, Supplementary
+Table S8 reports results separately for the unseen-composition subset deﬁned in main Section 4.6, with counts varying
+across folds because the training rows differ even though the full test set is ﬁxed. The two CheW tasks have one row
+per composition and hence no train–test composition overlap, so their full-test results in main Table 2 already evaluate
+unseen compositions.
+Supplementary Table S8: Performance on test compositions absent from the corresponding training fold. Counts give the
+range of unseen test observations across ﬁve folds, with RMSE and R2 reported as mean ± sample standard deviation. RMSE uses
+the target scale in Supplementary Table S3 and R2 is dimensionless; the models are evaluated on subsets of the original row-level
+test sets without retraining on composition-disjoint splits.
+Dataset
+Unseen test rows
+RMSE
+R2
+CALiSol
+344–354
+0.094±0.004
+0.963±0.003
+ILThermo
+482–492
+0.128±0.009
+0.995±0.001
+DES
+9–11
+0.234±0.060
+0.901±0.051
+ILThermo-common
+334–344
+0.166±0.015
+0.991±0.002
+DES-common
+6–8
+0.379±0.077
+0.740±0.100
+In the strict CALiSol leave-mixture-out experiment of main Section 2.3, PerForm reaches RMSE 0.130 ± 0.029 on
+the LIC scale and R2 = 0.970 ± 0.015 on its 1,059 test observations. Approximately 92–94% of test rows share their
+component set with a training composition at different amounts, so this experiment evaluates new compositions within
+largely represented systems.
+Separately from the composition analyses, Supplementary Table S9 evaluates multi-salt prediction through the salt-
+count partition of the full ILThermo test set. These results come from ﬁts to full ILThermo, including the multi-salt
+rows excluded from the common subset, with 21 test observations in the three-salt group.
+Supplementary Table S9: PerForm test performance by salt count on full ILThermo. Values are mean ± sample standard
+deviation over ﬁve ﬁtted models evaluated on the same test observations within each salt-count group, with RMSE on the ILThermo
+scale deﬁned in Supplementary Table S3 and dimensionless R2.
+Salts per row
+Test rows
+RMSE
+R2
+0
+251
+0.099±0.009
+0.990±0.002
+1
+5,531
+0.126±0.017
+0.995±0.001
+2
+1,196
+0.085±0.012
+0.998±0.000
+3
+21
+0.069±0.044
+0.993±0.007
+20
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S3.4
+Within-temperature-bin performance
+Supplementary Table S10 reports CALiSol LIC test performance within ﬁxed temperature intervals, scoring the
+same test observations in every fold. These results evaluate prediction across the observed compositions within each
+temperature interval; main Figure 3 shows the temperature dependence and main Table 3 the temperature ablation.
+Supplementary Table S10: CALiSol LIC performance within temperature bins. Values are mean ± sample standard deviation
+over ﬁve test evaluations, with RMSE on the LIC scale deﬁned in Supplementary Table S3 and dimensionless R2. The ﬁnal bin
+contains only one observation, so its R2 is undeﬁned.
+Temperature interval (◦C)
+Test rows
+RMSE
+R2
+(−∞, −50]
+36
+0.105±0.028
+0.991±0.005
+(−50, −10]
+310
+0.093±0.004
+0.972±0.002
+(−10, 10]
+198
+0.061±0.011
+0.976±0.009
+(10, 25]
+106
+0.103±0.006
+0.955±0.005
+(25, 30]
+75
+0.041±0.007
+0.955±0.016
+(30, 50]
+183
+0.063±0.004
+0.945±0.007
+(50, 80]
+103
+0.057±0.004
+0.966±0.005
+(80, 200]
+16
+0.341±0.048
+0.893±0.030
+(200, ∞)
+1
+0.121±0.044
+–
+S3.5
+Detailed component ablation results
+The component ablations in main Table 3 remove modules or input pathways from the full model. “No MOTIF” re-
+places the molecular encoder with a token embedding, while “No formulation attention” removes the inter-component
+attention block, and “No molar ratio” and “No temperature” remove their respective input pathways. The minimal
+model retains the MOTIF encoder, pooling and prediction head but omits the amount, temperature and formulation-
+attention pathways; “Softmax (no ReLU)” instead removes ReLU from the global MOTIF attention branch. Supple-
+mentary Figures S11 and S12 show the corresponding prediction distributions and loss histories.
+21
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S11: CALiSol predictions for the displayed component ablations. The six panels show full PerForm, no
+moiety encoder (No MOTIF), no molar ratio, no formulation attention, no temperature and the minimal model. Training, validation
+and test predictions are shown for fold 1 on the log10(mS/cm) scale. Aggregate RMSE and R2 are given in main Table 3.
+22
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S12: CALiSol training and validation loss histories for the displayed component ablations. Panels
+correspond to the same fold and conﬁgurations as Supplementary Figure S11. Axes show loss against epoch; scales and stopping
+epochs differ between panels. Removing temperature or retaining only the minimal model leaves substantially larger losses than
+full PerForm.
+23
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S3.6
+Mechanism ablations
+The mechanism ablations retain the available inputs while changing one design choice, distinguishing the beneﬁt of a
+particular operation from that of the information it receives. Within MOTIF, vanilla attention removes the adjacency
+and distance priors, Hadamard adjacency replaces the hard adjacency mask, and additive distance bias replaces mul-
+tiplicative distance weighting. At the formulation level, a role-assigned encoder adds solvent/salt role embeddings,
+temperature and molar-ratio concatenation replace the corresponding learned gates, and the Deep Sets alternative3
+replaces formulation attention with a permutation-invariant aggregator. RMSE and R2 for all variants are reported in
+main Table 3.
+S4
+Experimental Validation and Interpretability
+S4.1
+Unseen-formulation validation
+To test PerForm on formulations outside its training data, the ﬁve CALiSol models were applied to twelve published
+electrolytes that we prepared and measured in-house, as described in main Sections 2.5 and 4.9. Main Table 4
+compares the mean prediction with our measurements, and Supplementary Table S11 gives the prediction of each
+individual model, showing how closely the ﬁve ﬁtted models agree on each formulation.
+Supplementary Table S11: Predictions of the ﬁve CALiSol models for the twelve electrolytes measured in-house. Each fold
+column reports, at 25 °C, the prediction of the model ﬁtted on that cross-validation fold, and the mean ± sample standard deviation
+across the ﬁve models is the value reported in main Table 4. All conductivities are in mS/cm.
+PerForm Prediction by Fold
+Electrolyte Formulation
+1
+2
+3
+4
+5
+Mean ± SD
+Measured
+Carbonate-Based Electrolytes
+7.836 PC : 1.693 DEC : 1.495 LiBF4
+14
+2.65
+2.53
+2.27
+3.19
+3.05
+2.74 ± 0.38
+2.40
+9.795 PC : 1.504 LiBF4
+14
+1.99
+2.47
+2.33
+2.38
+2.40
+2.32 ± 0.19
+1.90
+1.0 M LiBF4 in PC 15
+2.92
+3.13
+3.30
+3.48
+3.58
+3.28 ± 0.27
+3.10
+1 M LiPF6 in PC 16
+6.76
+6.03
+6.47
+5.94
+6.65
+6.37 ± 0.37
+5.61
+1 M LiFSI in EMC:DMC:DEC:TTE:BTFE 17
+2.44
+0.54
+0.52
+0.36
+1.11
+1.00 ± 0.86
+1.58
+Ether-Based Electrolytes
+0.9 M LiFSI in THF 18
+13.65
+14.18
+11.49
+14.50
+8.30
+12.42 ± 2.58
+12.50
+1 M LiFSI in MPE 19
+2.62
+4.49
+3.88
+5.56
+3.46
+4.00 ± 1.11
+6.72
+3 M LiFSI in DEE 20
+1.70
+2.51
+2.39
+2.35
+2.09
+2.21 ± 0.32
+8.23
+1.2 M LiFSI in F6DEE 21
+2.30
+0.33
+0.77
+1.02
+0.82
+1.05 ± 0.74
+4.72
+0.9 M LiFSI in DMM 20
+3.98
+6.33
+4.38
+2.62
+2.96
+4.05 ± 1.46
+3.01
+1 M LiFSI in FDMB 22
+5.10
+5.90
+2.17
+5.44
+6.00
+4.92 ± 1.58
+3.61
+1 M LiTFSI in DME 22
+6.99
+4.11
+6.18
+3.41
+5.05
+5.15 ± 1.46
+16.10
+S4.2
+Model interpretability: attention visualization
+Attention maps indicate which moiety pairs the trained MOTIF encoder weights most strongly when it builds a molec-
+ular representation. Supplementary Figure S13 shows the moiety-level attention for tetraethyl orthosilicate (TEOS),
+2-[2-(2,2-diﬂuoroethoxy)ethoxy]-1,1,1-triﬂuoroethane (F5DEE) and lithium bis(triﬂuoromethanesulfonyl)imide
+(LiTFSI) discussed in main Section 2.6, extracted as described in main Section 4.8 (Attention analysis).
+24
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary Figure S13: Moiety-level attention for three selected electrolyte components. Molecular structures appear
+above the heatmaps for (a) TEOS, (b) F5DEE and (c) LiTFSI, with local attention on the left and global attention on the right.
+Weights from the ﬁnal MOTIF layer are averaged over six heads and shown on separate color scales for the two attention types.
+25
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S5
+Model Conﬁguration and Computational Performance
+S5.1
+Conﬁguration record
+The architecture, optimization, data-augmentation and cross-validation settings of PerForm, summarized in main
+Section 4.5 (Training and computational implementation), are recorded in Supplementary Table S12.
+Supplementary Table S12: PerForm hyperparameters for architecture and training. Architecture, optimization, data augmen-
+tation and cross-validation settings are shown.
+Hyperparameter
+Value
+Model Architecture
+Model dimension (dmodel)
+516
+MOTIF layers
+4
+MOTIF attention heads
+6
+Formulation attention heads
+6
+MOTIF dropout
+0.1
+Formulation attention dropout
+0.1
+Prediction head dropout
+0.1
+Training Conﬁguration
+Batch size
+64
+Maximum training epochs
+600
+Early-stopping patience
+40 epochs
+Optimizer
+AdamW
+Weight decay
+0.01
+Max learning rate
+7×10−5
+LR scheduler
+OneCycleLR
+Warmup percentage
+20%
+Base momentum
+0.85
+Max momentum
+0.95
+LR division factor
+25.0
+Final LR division factor
+100.0
+Data Augmentation
+Molar ratio noise range
+±0.03 (±3%)
+Cross-Validation
+Random seed
+42
+Fitted folds
+5
+Shared test set size
+10%
+26
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+S5.2
+Computational requirements and runtime
+Supplementary Table S13 reports PerForm’s training time, completed epochs and peak GPU memory for the ﬁve
+full benchmarks, with training time covering model ﬁtting and peak memory denoting the maximum allocated during
+training. The timings exclude feature processing and evaluation and reﬂect runs completed with early stopping rather
+than a ﬁxed 600-epoch training budget.
+Supplementary Table S13: PerForm training cost on the full benchmarks. Training time is mean ± sample standard deviation
+over ﬁve ﬁts, while completed epochs and peak allocated memory give the fold range, with GiB denoting 230 bytes. Parameter
+counts differ slightly with the token vocabulary.
+Dataset
+Training time (h)
+Epochs
+Peak GPU (GiB)
+Parameters
+CALiSol
+2.54±0.52
+305–469
+0.75–0.75
+6,367,689
+ILThermo
+9.70±2.32
+258–462
+1.43–1.44
+6,371,817
+DES
+0.74±0.20
+267–463
+0.61–0.61
+6,369,753
+CheW density
+4.69±2.10
+156–400
+0.61–0.63
+6,366,657
+CheW enthalpy
+2.49±0.20
+189–229
+0.61–0.63
+6,366,657
+27
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+Supplementary References
+[1] Daylight Chemical Information Systems, Inc., SMARTS – A Language for Describing Molecular Patterns. Day-
+light Theory Manual, version 4.9, 2011.
+[2] Su, H.; Mondonico, L.; Florian, J.; Choi, I. R.; Lyu, H.; Bao, Z.; Cui, Y. Hierarchical Moiety Insights Drive Ratio-
+nal Design of High-Efﬁciency Lithium-Metal Electrolyte Formulations. Nature Energy 2026, In press. Preprint:
+ChemRxiv 2025, DOI: 10.26434/chemrxiv-2025-c0ttj-v3.
+[3] Zaheer, M.; Kottur, S.; Ravanbakhsh, S.; Póczos, B.; Salakhutdinov, R.; Smola, A. J. Deep sets. Advances in
+Neural Information Processing Systems. 2017; pp 3391–3401.
+[4] Lee, J.; Lee, Y.; Kim, J.; Kosiorek, A.; Choi, S.; Teh, Y. W. Set transformer: A framework for attention-based
+permutation-invariant neural networks. Proceedings of the 36th International Conference on Machine Learning.
+2019; pp 3744–3753.
+[5] de Blasio, P.; Elsborg, J.; Vegge, T.; Flores, E.; Bhowmik, A. CALiSol-23: Experimental electrolyte conductivity
+data for various Li-salts and solvent combinations. Scientiﬁc Data 2024, 11, 750.
+[6] Dong, Q.; Muzny, C. D.; Kazakov, A.; Diky, V.; Magee, J. W.; Widegren, J. A.; Chirico, R. D.; Marsh, K. N.;
+Frenkel, M. ILThermo: A Free-Access Web Database for Thermodynamic Properties of Ionic Liquids. Journal
+of Chemical & Engineering Data 2007, 52, 1151–1159.
+[7] Kazakov, A.; Magee, J.; Chirico, R.; Diky, V.; Kroenlein, K.; Muzny, C.; Frenkel, M. Ionic Liquids Database –
+ILThermo (v2.0). 2013; National Institute of Standards and Technology, Gaithersburg, MD.
+[8] Rajaonson, E. M.; Rajabi Kochi, M.; Mejía Mendoza, L. M.; Moosavi, S. M.; Sanchez-Lengeling, B. CheMix-
+Hub: Datasets and Benchmarks for Chemical Mixture Property Prediction. Advances in Neural Information
+Processing Systems. 2025.
+[9] Makarov, D. M.; Kolker, A. M. Viscosity of deep eutectic solvents: Predictive modeling with experimental
+validation. Fluid Phase Equilibria 2025, 587, 114217.
+[10] Chew, A. K.; Afzal, M. A. F.; Kaplan, Z.; Collins, E. M.; Gattani, S.; Misra, M.; Chandrasekaran, A.;
+Leswing, K.; Halls, M. D. Leveraging high-throughput molecular simulations and machine learning for the
+design of chemical mixtures. npj Computational Materials 2025, 11, 72.
+[11] Riniker, S.; Landrum, G. A. Better Informed Distance Geometry: Using What We Know To Improve Conforma-
+tion Generation. Journal of Chemical Information and Modeling 2015, 55, 2562–2574.
+[12] Halgren, T. A. Merck molecular force ﬁeld. I. Basis, form, scope, parameterization, and performance of MMFF94.
+Journal of Computational Chemistry 1996, 17, 490–519.
+[13] Rappé, A. K.; Casewit, C. J.; Colwell, K. S.; Goddard, W. A., III; Skiff, W. M. UFF, a full periodic table force
+ﬁeld for molecular mechanics and molecular dynamics simulations. Journal of the American Chemical Society
+1992, 114, 10024–10035.
+[14] Ding, M. S. Electrolytic conductivity and glass transition temperatures as functions of salt content, solvent com-
+position, or temperature for LiBF4 in propylene carbonate + diethyl carbonate. Journal of Chemical & Engineer-
+ing Data 2004, 49, 1102–1109.
+[15] Qiao, L.; Cui, Z.; Chen, B.; Xu, G.; Zhang, Z.; Ma, J.; Du, H.; Liu, X.; Huang, S.; Tang, K.; Dong, S.; Zhou, X.;
+Cui, G. A promising bulky anion based lithium borate salt for lithium metal batteries. Chemical Science 2018, 9,
+3451–3458.
+[16] Fan, X.; Chen, L.; Borodin, O.; Ji, X.; Chen, J.; Hou, S.; Deng, T.; Zheng, J.; Yang, C.; Liou, S.-C.; Amine, K.;
+Xu, K.; Wang, C. Non-ﬂammable electrolyte enables Li-metal batteries with aggressive cathode chemistries.
+Nature Nanotechnology 2018, 13, 715–722.
+[17] Kim, S. C. et al. High-entropy electrolytes for practical lithium metal batteries. Nature Energy 2023, 8, 814–826.
+[18] Zhang, S. et al. Oscillatory solvation chemistry for a 500 Wh kg−1 Li-metal pouch cell. Nature Energy 2024, 9,
+1285–1296.
+[19] Choi, I. R. et al. Asymmetric ether solvents for high-rate lithium metal batteries. Nature Energy 2025, 10, 365–
+379.
+[20] Chen, Y.; Liao, S.-L.; Gong, H.; Zhang, Z.; Huang, Z.; Kim, S. C.; Zhang, E.; Lyu, H.; Yu, W.; Lin, Y.;
+Sayavong, P.; Cui, Y.; Qin, J.; Bao, Z. Hyperconjugation-controlled molecular conformation weakens lithium-ion
+solvation and stabilizes lithium metal anodes. Chemical Science 2024, 15, 19805–19819.
+[21] Yu, Z. et al. Rational solvent molecule tuning for high-performance lithium metal battery electrolytes. Nature
+Energy 2022, 7, 94–106.
+28
+
+
+PerForm
+SUPPLEMENTARY INFORMATION
+[22] Yu, Z. et al. Molecular design for electrolyte solvents enabling energy-dense and long-cycling lithium metal
+batteries. Nature Energy 2020, 5, 526–533.
+29
