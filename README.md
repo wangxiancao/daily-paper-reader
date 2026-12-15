@@ -35,6 +35,7 @@
 
 ## 📰 News
 
+- **2026-12-15** 🧪 **ChemRxiv 预印本源接入 Crossref 实时更新与个人 Supabase 配置向导**：替换已停更的第三方 ChemRxiv dashboard 镜像，改为通过 Crossref 官方注册接口（前缀 `10.26434`）按 DOI 注册时间增量抓取最新预印本（支持游标分页、JATS 摘要清洗、`/v2` 版本识别与 PDF 链接）；新增 `scripts/setup_chemrxiv_supabase.sh` 交互式向导与 `sql/setup_chemrxiv_papers.sql` 一键建表脚本（含 HNSW 向量索引、BM25/向量 RPC 与 RLS 最小只读权限），`maintain-chemrxiv.yml` 解除上游仓库白名单，默认复用 OpenAlex 个人 Supabase 项目（独立 `chemrxiv_papers` 表，保留 365 天并缓存增量状态），前端工作流面板同步新增「同步 ChemRxiv 预印本库」入口。
 - **2026-12-14** 🧪 新增 **ChemRxiv 订阅源与 OpenAlex 期刊追踪**（`9dd9fb9`）：日常订阅论文源开放 ChemRxiv 与 OpenAlex（`all` 覆盖 arXiv / bioRxiv / ChemRxiv / OpenAlex）；OpenAlex 默认按 ISSN 追踪 Nature、Science、JACS、JCTC、JCIM、Nature Chemistry、Nature Communications、Nature Machine Intelligence、PCCP、JPCL、Chemical Science 共 11 本期刊的标题、摘要与 DOI（可在 `config.yaml` 的 `openalex.journals` 中通过 ISSN 自由增删期刊，支持免费 `OPENALEX_API_KEY`、字段裁剪与限流退避），数据写入用户个人 Supabase（含 HNSW 向量索引、BM25 RPC 与最小权限 RLS），配套 `scripts/setup_openalex_supabase.sh` 交互式配置向导与 `maintain-openalex.yml` 每日定时同步工作流。
 - **2026-12-01** 🛡️ 强化 Step 6 精读交付可靠性并拦截假绿发布（`971e8f1`）：`SUMMARY_*` 配置鉴权/模型/额度失效时自动告警并回退至 Step 4 可用的 `DEEPSEEK_*` 配置，对 402/单端点 404 快速止损；未产出精读正文或 PDF 不可达的论文真实降级至速读区，并在 `daily_report.json` 区分计划精读数与实际生成数，全批精读生成为 0 时直接报错阻断静默发布。
 - **2026-11-30** 💬 修复论文页 AI 对话思考折叠与底部遮挡（`0ec0210`）：支持实时流式与历史记录中的 `<think>`/`reasoning` 思考块真正折叠，正文输出时自动收起；动态同步底部输入栏高度（`--dpr-chat-dock-height`），彻底解决流式回复被输入框遮挡并优化自动跟随滚动与暗色样式。

@@ -4,6 +4,13 @@
     <a class="dpr-home-notice-tutorial" href="#/tutorial/README">使用教程 <span aria-hidden="true">›</span></a>
   </div>
   <div class="dpr-home-notice-entry">
+    <time class="dpr-home-notice-date" datetime="2026-12-15">12.15</time>
+    <div>
+      <strong class="dpr-home-notice-entry-title">ChemRxiv 预印本源接入 Crossref 实时更新与个人 Supabase 配置向导</strong>
+      <span class="dpr-home-notice-entry-summary">修复原 ChemRxiv 第三方镜像停更导致无新论文的问题：现改为通过 Crossref 官方注册数据实时抓取最新预印本（含摘要、版本号与 PDF 链接），并新增 scripts/setup_chemrxiv_supabase.sh 交互式配置向导，可在你的个人 Supabase 中一键建立独立 chemrxiv_papers 表（默认复用 OpenAlex 个人库，保留 365 天）。</span>
+    </div>
+  </div>
+  <div class="dpr-home-notice-entry">
     <time class="dpr-home-notice-date" datetime="2026-12-14">12.14</time>
     <div>
       <strong class="dpr-home-notice-entry-title">论文源新增 ChemRxiv 与 OpenAlex 期刊追踪（默认 11 本化学/综合期刊）</strong>
@@ -15,13 +22,6 @@
     <div>
       <strong class="dpr-home-notice-entry-title">精读生成容错升级，拦截「假绿」空壳发布</strong>
       <span class="dpr-home-notice-entry-summary">修复 Summary 模型配置异常导致任务报绿但精读全文 0 篇生成的故障：新增向 Step 4 可用密钥/模型的自动回退，未产出精读正文的论文将真实降级至速读区，并在全批精读生成失败时报错拦截，不再静默发布空壳精读。</span>
-    </div>
-  </div>
-  <div class="dpr-home-notice-entry">
-    <time class="dpr-home-notice-date" datetime="2026-11-30">11.30</time>
-    <div>
-      <strong class="dpr-home-notice-entry-title">论文页 AI 对话优化：思考过程可折叠、回复不再被遮挡</strong>
-      <span class="dpr-home-notice-entry-summary">修复思考过程无法折叠的问题，点击按钮或标题栏即可展开/收起，正文开始输出时自动折叠思考块；动态适配底部输入框高度并修复自动跟随滚动，流式回答不再被底部对话框挡住。</span>
     </div>
   </div>
   <div class="dpr-home-site-stats" data-dpr-site-stats hidden aria-live="polite">
