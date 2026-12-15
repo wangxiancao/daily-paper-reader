@@ -1,0 +1,5371 @@
+Efficient Machine Learning Interatomic Potentials
+Yury Lysogorskiy, Anton Bochkarev, and Ralf Drautz∗
+ICAMS, Ruhr-Universit¨at Bochum, Bochum, Germany
+(Dated: November 18, 2026)
+Machine learning interatomic potentials (MLIPs) reach an accuracy close to quantum mechanical
+reference calculations at a small fraction of the cost. Efficiency is the purpose of MLIPs, yet strate-
+gies for efficient MLIPs have not been reviewed systematically. This review takes efficiency as its
+guideline. To compare MLIPs on a common footing, we represent them in a complete basis expan-
+sion, the Atomic Cluster Expansion (ACE) and its graph generalization (GRACE). The expansion is
+canonical, built from products of single-particle functions. Classical interatomic potentials, such as
+the embedded-atom method, and many modern MLIPs, including equivariant transformers, can be
+represented within this expansion. Much of the apparent diversity of MLIP architectures therefore
+reflects how non-linearity, layer coupling and optimization are handled rather than which interac-
+tions the models can represent. We show how the cost of an MLIP becomes linear in system size
+and, at fixed rank of the tensor decomposition, in model complexity, and we discuss the role of
+machine learning, which provides non-linear parameterizations and optimization. Because efficiency
+is meaningful only at a given accuracy, we also compare accuracy and cost.
+On the Matbench
+Discovery leaderboard, models with three to five layers approach the accuracy of deeper models,
+and one basis, truncated along the Pareto front of error and speed, spans more than two orders of
+magnitude in cost. Ultimately, training data determine the quality of any MLIP.
+I.
+INTRODUCTION
+Machine learning interatomic potentials (MLIPs) en-
+able simulations with accuracy close to quantum me-
+chanical reference calculations at a computational ex-
+pense that is several orders of magnitude smaller.
+In
+the past two decades many different approaches were
+demonstrated [1–35], making it hard to keep up with this
+very fast moving field. An increasing number of reviews
+of machine learning interatomic potentials are becoming
+available [36–43]. Efficiency is the purpose of surrogate
+models, yet strategies for efficient MLIPs have not been
+reviewed systematically.
+MLIPs differ fundamentally from machine learning in
+other domains.
+While typical machine learning estab-
+lishes models through the stochastic analysis of data for
+which the underlying laws are unknown or non-existent,
+MLIPs act as surrogate models for the fully known, yet
+computationally expensive, many-electron Schr¨odinger
+equation or its density functional theory (DFT) approx-
+imations.
+Because MLIPs are rooted in quantum mechanics,
+physical and chemical intuition can inform their design.
+Therefore, many MLIPs build on physical, chemical and
+mathematical considerations and employ machine learn-
+ing technology mainly for implementation and training.
+In contrast, data-driven MLIPs adopt architectures that
+were developed in other areas of machine learning. The
+two approaches are, however, less different than they ap-
+pear. In fact, some of the machine learning technology
+that has been introduced recently is closely related to
+established, physically derived models of atomic inter-
+actions. For example, the transformer attention mecha-
+∗ralf.drautz@rub.de
+nism [44] applied to atomic interactions is closely analo-
+gous to the realization that atomic interactions are non-
+linear functions of electron and atomic density, which
+started the systematic development and derivation of
+many-body interatomic potentials [45–49]. This may also
+help to explain why machine learning driven and physics
+and chemistry derived MLIPs often achieve comparable
+accuracy.
+This review is concerned with the efficiency of MLIPs.
+Efficiency has several aspects, among them computa-
+tional cost, accuracy, system-size scaling, data efficiency,
+robustness and physical interpretability. As these aspects
+cannot all be evaluated unambiguously and their weight
+often depends on the application, we focus on the math-
+ematical and architectural foundations essential for de-
+signing efficient MLIPs.
+As we will show, the requirements of efficiency leave
+only a narrow design space. Naive representations hit ex-
+ponential walls in the number of atoms, neighbors, basis
+functions, body order, layers and chemical species, and
+only few paths lead around them. Many developments,
+made independently by different groups, therefore follow
+from necessity rather than choice, and this is why most
+efficient MLIPs can be understood from a single model
+strategy.
+This strategy builds on a complete basis expansion,
+which can in principle represent any interaction within its
+range, Sec. III. Once atomic interactions are expressed
+in a complete basis, machine learning takes on two well-
+defined roles.
+It supplies efficient non-linear functions
+that let the basis expansion converge with fewer terms,
+and it provides optimizers capable of training the millions
+of parameters of foundation models.
+We structure our review of MLIP efficiency as follows:
+Navigation – We present a short overview of the rela-
+tionships between MLIPs (Sec. II), identifying the archi-
+arXiv:2611.22444v1  [cond-mat.mtrl-sci]  17 Nov 2026
+
+
+2
+tectural features shared by most of them, before turning
+to details.
+Completeness – A complete representation (Sec. III)
+can in principle be converged to arbitrary accuracy and
+can represent any MLIP with the same interaction range,
+exactly or as a limit. Achieved in a canonical way, it lets
+us understand most MLIPs from a few basic considera-
+tions and makes efficiency arguments transferable across
+architectures. Magnetism and charge transfer are treated
+on the same footing as the atomic positions, Sec. III E.
+Scaling – The cost of naive representations grows
+steeply with system size and model complexity. Sec. IV
+shows how to reduce it to linear or constant scaling. Lin-
+ear scaling with model complexity is essential for effi-
+ciency and a cornerstone of modern MLIP design.
+Symmetry – Atomic interactions are invariant under
+translation, rotation, and permutation of identical atoms
+(Sec. V). Although symmetry can be built into the ex-
+pansion exactly, some approaches instead learn it from
+data, and others favor Cartesian over spherical coordi-
+nates.
+Physical and chemical foundation – As MLIPs
+are surrogates for known quantum-mechanical laws, they
+can be understood from the physics and chemistry of
+bonding. We show how the graph cluster basis functions
+emerge from a quantum-mechanical description of inter-
+acting atoms (Sec. VI).
+Further
+numerical
+aspects
+–
+More
+technical,
+application-dependent aspects,
+force learning versus
+exact gradients, numerical precision, memory access
+and platform-specific implementation, are discussed in
+Sec. VII.
+Machine learning in MLIPs – Section VIII ad-
+dresses the role of machine learning, which we argue is
+of limited relevance for the representation of interactions
+but critical for their efficient non-linear parameterization
+and training.
+Examples – In Sec. IX we briefly discuss selected
+MLIPs in view of a complete basis expansion, together
+with the Matbench Discovery leaderboard and accuracy
+versus computational cost.
+Summary and outlook – We conclude in Sec. X.
+Readers who look for an overview of MLIPs rather
+than for the construction of the expansions may focus on
+Sec. II, the summary boxes at the beginning of the sec-
+tions and the discussion of individual models in Sec. IX.
+Sections III–V develop the basis expansion, its scaling
+and its symmetry in detail and address readers who want
+to understand MLIPs in depth or build their own.
+Several aspects that are essential to the practical suc-
+cess of MLIPs are not covered in this review. Much of the
+recent progress in the field has been driven by the growing
+availability of large community datasets [29, 35, 50–63],
+together with systematic strategies for generating train-
+ing data, such as SMAX [64] and ASSYST [65]. We do
+not attempt to review these developments. Nor do we
+address how to ensure completeness of configurational
+sampling and active learning, or how MLIPs are deployed
+across the many simulation tasks they enable. Models for
+charge transfer and magnetism are likewise not reviewed
+in detail.
+II.
+NAVIGATING MACHINE LEARNING
+INTERATOMIC POTENTIALS
+Summary: Most MLIPs can be viewed from a sin-
+gle complete basis expansion.
+Local MLIPs build
+on star graphs (ACE), semi-local message-passing
+MLIPs on tree graphs (GRACE). Models differ
+mainly in how they terminate the expansion with
+non-linear functions, how they couple layers and how
+they are optimized. The requirements of efficiency
+leave only a narrow design space, which is why a
+single strategy covers most models.
+Our starting point for the overview is the Atomic
+Cluster Expansion (ACE) [14, 26, 66]. Because its ba-
+sis is complete, ACE can represent classical potentials
+and many local MLIPs.
+Its generalization to graph
+cluster basis functions, the Graph Atomic Cluster Ex-
+pansion (GRACE) [33], can in addition represent semi-
+local message-passing graph neural networks. Here local
+means that an atom interacts directly only with atoms
+inside its cutoff sphere. Semi-local MLIPs relay interac-
+tions further through intermediate atoms, as in message
+passing, so that L layers extend the interaction range to
+the atoms connected to the central atom by chains of at
+most L bonds, each shorter than the cutoff rc, i.e. to at
+most L times the cutoff. The relay through intermediate
+atoms comes at the price of increased communication in
+large, parallel molecular dynamics simulations [67]. ACE
+and GRACE together give a unified view of most MLIPs.
+In this view we deliberately ignore model-specific details,
+in order to isolate the architectural ingredients that are
+necessary for MLIP efficiency.
+Throughout, when we state that a given MLIP can be
+obtained from, or is contained in, ACE or GRACE, we
+mean this in the sense of representability, i.e. its func-
+tional form lies within the complete basis, exactly for
+polynomial forms and as a limit for general non-linear
+ingredients, Sec. IX.
+The limit is convergence in the
+norm defined by the orthonormality of the single-bond
+and single-atom basis functions, Sec. III B, and holds
+for any number of neighbors within the cutoff. Rigor-
+ous convergence results under additional assumptions are
+given in Refs. [26, 68]. The statement concerns the space
+of models and says nothing about the historical devel-
+opment of a particular method, as many methods were
+proposed independently. The organization also does not
+depend on ACE and GRACE as particular methods. Be-
+cause complete bases are related by linear transforma-
+tions, any complete basis organizes the MLIPs in the
+same way, Sec. III B.
+
+
+3
+In practice only few other complete constructions exist,
+and all of them are limited to star graphs. The Moment
+Tensor Potential (MTP) [6], permutation-invariant poly-
+nomials [3] in their atomic body-ordered form [69] and
+the NICE hierarchy [70] are related to ACE by exactly
+such basis transformations [26, 71].
+Complete global
+representations, such as the inverse pairwise distances
+used in GDML [7, 39], do not decompose into atomic
+contributions and are limited to small systems.
+For
+point clouds, universality, i.e. the ability to approximate
+any invariant or equivariant function of the atomic posi-
+tions, was proven for equivariant and for scalar-based net-
+works [72, 73], and atom-centered and message-passing
+representations were related in Refs. [22, 34], but we are
+not aware of an alternative explicit complete basis be-
+yond star graphs. What distinguishes ACE and GRACE
+is an explicit basis, which GRACE extends to general
+graphs, and which can be truncated systematically in
+body order, angular resolution and number of layers.
+Fig. 1 summarizes this view, with the complete graph
+basis at the bottom, local models on the left and semi-
+local message-passing models on the right.
+Models in
+green generate the many-body order by explicit prod-
+ucts of basis functions or equivariant features and use
+non-linear functions only of distances, as fixed embed-
+dings, as scalar gates or in the readout. In models in
+blue, learned networks, kernels, updates by multilayer
+perceptrons (MLPs) or attention act on the features and
+generate the many-body order, Table II. In both cases
+non-linear functions are employed, and green and blue
+distinguish only how the many-body order is generated.
+As displayed on the left side of Fig. 1, ACE is ob-
+tained from GRACE by limiting the tree graphs to star
+graphs. In a star graph the central atom connects di-
+rectly to each neighbor, while a tree graph continues
+through further generations of edges, see Sec. III. ACE
+provides a complete basis in which many classical poten-
+tials and local MLIPs can be represented. For example,
+the Smooth Overlap of Atomic Positions (SOAP) [74] ex-
+pands the neighbor density in radial functions and spher-
+ical harmonics, the construction on which many of to-
+day’s MLIPs build, for example the polynomial invari-
+ants of Seko et al. [75]. SOAP and the closely related
+Spectral Neighbor Analysis Potential (SNAP) [5] can be
+represented by ACE, see [14, 26, 66]. MTP [6], an atom-
+centered complete, in fact overcomplete, basis in Carte-
+sian coordinates, can be represented by ACE [66]. Em-
+ploying Cartesian coordinates here means that spherical
+harmonics are not used explicitly, although the spheri-
+cal harmonics themselves are computed from Cartesian
+coordinates, Sec. V F. Classical potentials fit the same
+picture. The embedded-atom method, for example, cor-
+responds to a two-body ACE inserted into a non-linear
+embedding function, Sec. III C.
+Many further local MLIPs, shown in blue on the left
+of Fig. 1, take as input descriptors that are transformed
+to atomic energies with the help of machine learning
+methods such as neural networks or kernels. The high-
+FIG. 1. MLIPs viewed from the perspective of a complete ba-
+sis expansion. Restricted to star graphs, the complete graph
+basis (GRACE) gives the complete local basis (ACE). Lay-
+ered graphs, evaluated recursively, give ACE messages (multi-
+ACE). Green marks models that generate the many-body
+order by explicit products, blue models that generate it by
+learned updates of the features, Sec. II and Table II.
+The
+placement indicates representability and does not imply his-
+torical derivation. The models are discussed in Sec. IX.
+dimensional neural network potential (HDNNP) [2] with
+its Atom Centered Symmetry Functions (ACSF) [76] es-
+tablished this construction, and many MLIPs since then
+built on the same construction [4, 8, 10, 77, 78]. These
+descriptors can be re-expanded in ACE and in many cases
+are ACE basis functions. In contrast to empirically cho-
+sen descriptors, the ACE basis provides higher body or-
+der terms at low computational cost. With such higher
+body order terms, only linear or mildly non-linear func-
+tions were required for accurate and efficient local MLIPs
+for the systems studied in Refs. [79–82], so that neural
+networks are optional.
+As displayed on the right side of Fig. 1, for semi-
+local interactions, which are relayed through interme-
+diate atoms, GRACE provides a complete representa-
+tion based on graph cluster basis functions. Recursive
+evaluation of the GRACE basis functions, layer by layer
+from the outermost part of the graph inward, reproduces
+the structure of graph neural networks (GNNs) [83].
+The starting point of the right side is recursively eval-
+uated GRACE together with multi-ACE [34], which in-
+serts equivariant ACE messages into a GNN architec-
+ture.
+Equivariant quantities rotate with the structure
+and in this way carry angular information between lay-
+ers, see Sec. V. For example, multi-ACE, which predates
+GRACE, may today be understood as recursively eval-
+uated GRACE with additional freedom in coupling the
+layers of the GNN. Multi-ACE was obtained by merging
+ACE and NequIP [25] and contains NequIP, multilayer
+ACE (ml-ACE) [21] and related MLIPs [15] as special
+cases. CACE is a variant of multi-ACE formulated in
+
+
+4
+Cartesian coordinates [32].
+The backbone of a GNN can therefore be viewed as
+a numerically efficient evaluation of a semi-local basis
+expansion, onto which the network adds learned non-
+linear updates.
+By the same reasoning, transformer
+architectures [44, 84] applied to atomic interactions
+map onto a semi-local expansion, Sec. VIII A.
+Recur-
+sive evaluation further relates many current MLIPs to
+GRACE [24, 25, 27, 30–32, 35, 85–91]. While the repre-
+sentation of GNNs within GRACE rests on the complete-
+ness of the GRACE basis functions, most GNNs employ
+learned layer couplings and non-linear transformations,
+shown in blue on the right of Fig. 1, in analogy to the
+local MLIPs in blue on the left.
+The
+correspondence
+between
+GRACE
+and
+other
+MLIPs goes beyond the functional form. Recursive eval-
+uation reproduces message passing, and tensor decompo-
+sition, by which one large coefficient tensor is written as
+a product of small ones, reproduces the mixing of fea-
+ture channels between layers, so that also the architec-
+ture of many MLIPs maps onto GRACE. Representabil-
+ity does not, however, make models equivalent in prac-
+tice, as models differ in training data, truncation, non-
+linear terminations and implementation. Numerical effi-
+ciency, too, is defined only at a given accuracy. The same
+complete basis, truncated differently, yields models that
+range continuously from fast to accurate over more than
+two orders of magnitude in computational cost, Fig. 13.
+Table II in Sec. IX summarizes how selected MLIPs map
+onto this picture.
+Model architecture and coverage of the periodic table
+are independent choices. Universal or foundation MLIPs
+parameterize the interactions of a large part of the peri-
+odic table in a single model. The currently most accurate
+foundation MLIPs build on GNNs [92–95], but founda-
+tion models are not limited to GNNs, as shown by the
+local, single-layer models NEP89 [96], GRACE-1L [94]
+and Allegro [97, 98].
+Fast models for specific applica-
+tions can also be obtained by distillation, i.e. by training
+a simpler architecture on the predictions of a foundation
+model [99].
+III.
+COMPLETENESS
+Summary: A complete graph connects an atom to
+all atoms that it interacts with. A complete basis
+on the graph can represent any functional form of
+the atomic interaction and with it, in principle, the
+functional form of any other MLIP with the same
+interaction range. Non-linear functions of the linear
+basis expansion converge faster.
+The atomic clus-
+ter expansion (ACE) and its generalization to gen-
+eral graphs (GRACE) provide canonical, complete
+expansions, and any other complete representation
+is related to them by a basis transformation. The
+error is observed to decrease as a power law with
+the number of basis functions, the number of train-
+ing data and the number of training steps. They are
+straightforward to extend to further degrees of free-
+dom, such as charge transfer or magnetism, and to
+represent vectorial or tensorial atomic properties.
+A.
+Complete graphs
+Completeness starts with geometrical considerations.
+We take atoms as the nodes of a graph and the vectors
+that connect atoms as its edges.
+We are interested in
+computing the energy of an atom, say of atom i, and we
+refer to atom i as the root node of the graph. A graph
+is complete if every atom that atom i interacts with can
+be reached from the root node by traversing edges of the
+graph. For example, a complete graph must contain as
+nodes all atoms within the cutoff distance of atom i. A
+direct way of ensuring a complete graph is to take all
+vectors rj −ri that reach from atom i to all other atoms
+j within cutoff distance. The resulting graph is a star, as
+illustrated in the right hand panel of Fig. 2. A complete
+graph can also be built in several steps, for example, by
+first connecting the root node to a selected number of
+neighboring nodes and continuing from these to further
+nodes. The left hand panel of Fig. 2 gives an example.
+FIG. 2. Complete tree graph (left) and complete star graph
+(right). The nodes are atoms, the root node is the central
+node and the arrows are directed edges.
+Not all graphs are admissible. If a node can be reached
+from the root node along different paths, the graph con-
+tains geometrically redundant information, and we ex-
+clude such graphs.
+Two simple rules are sufficient to
+construct all complete and admissible graphs.
+1. A graph has one root node that only has outgoing
+edges. The root node corresponds to the atom for
+which the energy is computed.
+2. Every other node has exactly one incoming and any
+number of outgoing edges.
+It follows that all admissible graphs are acyclic, i.e. they
+are trees with N −1 edges for N nodes. The exclusion of
+cycles is taken up again in two places. The density trick
+
+
+5
+of Sec. IV B includes self-interactions, in which the same
+atom appears more than once in a term of the expansion,
+and in the recursive evaluation of Sec. IV C also paths
+that return to an atom already visited. The moments
+of the electronic density of states in Sec. VI are closed
+walks that reduce to tree graphs. In addition, a cutoff
+distance for the interaction between pairs of atoms limits
+the length of every edge in a graph to the cutoff distance.
+Graphs are further characterized by layers. The layer
+of a node is the number of edges that are traversed from
+the root node to the node, and the number of layers of a
+graph is the maximum layer of any node. The graphs in
+Fig. 2 have two layers (left) and one layer (right). Layers
+also provide a simple notation for graphs.
+For exam-
+ple, (1233) denotes a graph with one node on the first
+layer, one node on the second layer and two nodes on
+the third layer, see Fig. 3. With the node layers listed
+branch by branch, the notation extends to more complex
+graphs [33]. For modeling atomic interactions one often
+restricts oneself to graphs with the same number of out-
+going edges on each layer, N0 from the root node, N1
+from every node on layer 1, N2 from every node on layer
+2 and so on, which we call dandelions [33].
+The graph rules only lay out the structure of a graph
+and give no guidance on how to choose the complete
+graph for an actual parameterization.
+In practice one
+chooses the complete graph as compact as possible and
+as large as necessary. The graph determines the region
+of atoms that may contribute to the energy of the root
+atom, and this region should reflect the physical inter-
+action range. Message-passing models with many layers
+reach far beyond the physical interaction range, as with
+L layers the effective range grows to L times the cutoff,
+Sec. II. Models on compact graphs approach the accu-
+racy of deeper models on current benchmarks, Sec. IX,
+which indicates that many layers are not a physical ne-
+cessity for these benchmarks, and effective interaction
+ranges far beyond the physical interaction range should
+be viewed with caution.
+FIG. 3.
+Graphs contributing to a complete expansion for
+five atoms. The complete graph (left) is a (1233) graph and
+the other graphs are its admissible subgraphs, obtained by
+picking florets from the complete graph. The root node is at
+the bottom and the arrows are directed edges.
+A complete expansion contains contributions from the
+complete graph and from all its admissible subgraphs.
+The subgraphs are obtained by picking florets, where a
+floret is a terminal node without outgoing edges together
+with its single incoming edge. Picking a floret removes
+one node and one edge from the graph, and every node of
+the remaining subgraph can still be reached from the root
+node, i.e. the subgraphs are trees, too. All subgraphs are
+generated from the complete graph by picking florets in
+all possible ways. Fig. 3 gives an example of a complete
+graph and its subgraphs.
+For atomistic simulation one has to label all atoms as
+1, 2, . . . , Nat. These labels are arbitrary and relabeling
+the atoms must not change the results of a simulation.
+Invariance with respect to labeling requires graph sym-
+metrization, i.e. all graphs that can be obtained by re-
+labeling the nodes must be taken into account. For ex-
+ample, a graph from root node 0 with an outgoing edge
+to node 1 and two outgoing edges from node 1 to nodes
+2 and 3, 0 →1 →(2, 3), needs to be symmetrized as
+0 →1 →(2, 3), 0 →2 →(1, 3), 0 →3 →(1, 2). Note
+that star graphs, for example 0 →(1, 2, 3), are automat-
+ically symmetric. Fig. 4 illustrates this symmetrization.
+Symmetrization over root nodes is achieved by comput-
+ing the energy as a sum over atomic energies. The recur-
+sive evaluation of tree graphs in Sec. IV F makes use of
+the symmetry of star graphs, as it combines the florets
+on each layer into star graphs.
+FIG. 4. Symmetrization of a (122) graph for invariance un-
+der relabeling of atoms. The three graphs are obtained by
+exchanging the labels of the nodes 1, 2 and 3, and all three
+contribute to the expansion.
+B.
+Complete basis expansion
+Once a complete graph has been chosen, a complete
+set of basis functions is constructed by attaching a basis
+function to each edge and to each node of the complete
+graph. To the edge from atom i to atom j we attach a
+single-bond basis function,
+ϕiv(j) = ϕiv(rj −ri) ,
+(1)
+which is often chosen as the product of a radial function
+and a spherical harmonic,
+ϕiv(j) = Rnl(|rj −ri|)Ylm(θ, ϕ) ,
+(2)
+with the combined index v = (n, l, m) and the polar an-
+gles θ, ϕ of the direction of rj −ri, see Sec. V.
+We ask these single-bond basis functions to be or-
+
+
+6
+thonormal and complete on each atom,
+Z
+ϕ∗
+iv(r −ri)ϕiv′(r −ri) dr = δvv′ ,
+(3)
+X
+v
+ϕ∗
+iv(r −ri)ϕiv(r′ −ri) = δ(r −r′) .
+(4)
+Basis functions on different atoms are in general not or-
+thogonal, cf. the overlap matrix elements in Sec. VI. We
+further ask that the first single-bond basis function is con-
+stant, ϕi0(r) = 1, where its normalization is absorbed in
+the expansion coefficients.
+Analogously, single-atom basis functions χκ(µi, qi,mi)
+are attached to each node i. These basis functions char-
+acterize the state of the atoms, as described by chemical
+species µi, charge qi, magnetic moment mi, or other vari-
+ables of interest. We request orthonormality and com-
+pleteness of the single-atom basis functions with respect
+to their variables. In analogy to the single-bond basis
+functions, the first single-atom basis function is constant,
+χ0 = 1.
+Next we build graph cluster basis functions as the
+product of the single-bond basis functions on all edges
+and the single-atom basis functions on all nodes of the
+graph,
+Φ(t)
+v (σ) = χκ0(µi)
+| {z }
+root
+node i
+ϕiv1(j)χκ1(µj)
+|
+{z
+}
+floret
+i→j
+ϕjv2(k)χκ2(µk)
+|
+{z
+}
+floret
+j→k
+. . . ,
+(5)
+where
+t
+labels
+the
+graph
+topology,
+v
+=
+(v1, v2, . . . , κ0, κ1, κ2, . . . ) the basis functions on the
+edges and on the nodes and σ = (µi, rj −ri, µj, rk −
+rj, . . . ) the node states, here limited to the chemical
+species, and the edge vectors.
+The graph topology is
+labeled by the layer notation of the previous subsection.
+As every node except the root node has exactly one
+incoming edge,
+edge and node basis functions are
+conveniently combined into floret basis functions, as
+illustrated in Eq.(5). On the edges of a graph only basis
+functions with v > 0 are taken, while the constant basis
+functions v = 0 and κ = 0 serve to relate subgraphs to
+the complete graph.
+A basis function v = 0 on the edge of a floret shows
+no variation with distance or direction of the edge and
+in this way removes the edge from the graph, producing
+a subgraph. This can be repeated, as v = 0 on a floret
+of the subgraph produces a subgraph of the subgraph,
+so that all subgraphs are obtained by decorating florets
+with v = 0. If the edge of a floret carries v = 0, then the
+node of the floret must carry κ = 0. Otherwise an atom
+would contribute to the energy while its position could be
+changed without changing the energy, which is unphysi-
+cal. A basis function v = 0 on an edge inside a graph is
+excluded for the same reason, as the corresponding bond
+could be elongated without changing the energy, and it
+would cut the graph into fragments.
+Orthogonality and completeness are formulated on the
+complete graph. To this end a subgraph is patched with
+florets that carry v = 0 and κ = 0 until its topology
+matches the complete graph. All graphs then take the
+same product form, and orthogonality follows from the
+orthonormality of the single-bond and single-atom basis
+functions. Completeness follows from the sum over all ba-
+sis function indices, where the sum over graphs includes
+the patched subgraphs.
+The orthogonality and completeness of the graph clus-
+ter basis functions then read
+Z 
+Φ(t)
+v (σ)
+∗
+Φ(t′)
+v′ (σ) dσ = δtt′δvv′ ,
+(6)
+X
+tv
+
+Φ(t)
+v (σ)
+∗
+Φ(t)
+v (σ′) = δ(σ −σ′) ,
+(7)
+with t and t′ the complete graph or subgraphs of the
+complete graph.
+We illustrate the orthogonality of the graph cluster ba-
+sis functions for a (112) graph. For simplicity all atoms
+are of the same chemical species and carry no other
+degrees of freedom, such that the node basis functions
+are χ = 1.
+We take the (112) graph as the complete
+graph and analyze the orthogonality of three subgraphs
+in Fig. 5. The basis functions that we attach to these
+three graphs are given as
+Φ(1)
+v1 = ϕ1v1(2)ϕ10(3)ϕ30(4) = ϕ1v1(2) ,
+Φ(11)
+v1v2 = ϕ1v1(2)ϕ1v2(3)ϕ30(4) = ϕ1v1(2)ϕ1v2(3) ,
+Φ(12)
+v2v3 = ϕ10(2)ϕ1v2(3)ϕ3v3(4) = ϕ1v2(3)ϕ3v3(4) ,
+i.e. the edges drawn in faint color carry the constant basis
+function ϕi0(r) = 1, which removes the corresponding
+florets from the graph.
+The (1) and the (11) graph are orthogonal as
+Z 
+Φ(1)
+v1
+∗
+Φ(11)
+v1v2 dr
+=
+Z
+ϕ∗
+1v1(2)ϕ1v1(2)
+Z
+ϕ∗
+10(3)ϕ1v2(3)
+×
+Z
+ϕ∗
+30(4)ϕ30(4) dr2dr3dr4 = 0 .
+(8)
+The same holds for the (11) and the (12) graph,
+Z 
+Φ(11)
+v1v2
+∗
+Φ(12)
+v2v3 dr
+=
+Z
+ϕ∗
+1v1(2)ϕ10(2)
+Z
+ϕ∗
+1v2(3)ϕ1v2(3)
+×
+Z
+ϕ∗
+30(4)ϕ3v3(4) dr2dr3dr4 = 0 .
+(9)
+In both cases the integral vanishes because on at least
+one edge a constant basis function meets a basis function
+with v > 0, and the two are orthogonal.
+The energy or any other quantity of atom i can now be
+expanded in terms of the graph cluster basis functions,
+Ei =
+X
+tv
+c(t)
+v Φ(t)
+iv = c · Φi ,
+(10)
+
+
+7
+FIG. 5. The (1), (11) and (12) subgraphs of a (112) graph,
+labeled by their topology t, with the indices v of the basis
+functions on the edges. Edges that carry the constant basis
+function ϕi0(j) = 1 are drawn in faint color.
+with expansion coefficients c(t)
+v .
+This expansion is the
+graph atomic cluster expansion (GRACE) [33], and its
+restriction to star graphs, the atomic cluster expansion
+(ACE) [14, 26], was introduced first.
+Atomic charges,
+magnetic moments and other node properties enter
+through the single-atom basis functions [66], Sec. III E.
+The expansion Eq.(10) is invariant under basis trans-
+formations.
+If a new set of basis functions is defined
+as linear combinations of the current basis functions,
+Φ′
+i = CΦi, with transformation matrix C, then the trans-
+formed expansion coefficients c′ = cC −1 leave the result
+of the expansion unchanged. Any complete basis is re-
+lated to the graph cluster basis by such a transforma-
+tion. Among the complete bases the graph cluster basis
+is canonical, as it is built directly from products of single-
+particle basis functions.
+Before the complete basis Eq.(10) was introduced,
+atomic environments were characterized by descriptors.
+Well-known descriptors are the ACSF [76], SOAP [74]
+and the closely related SNAP [5].
+These descriptors
+can all be represented by ACE, i.e. by the basis func-
+tions Eq.(5) [14, 26, 66]. The same holds for MTP [6],
+which provides an overcomplete basis in Cartesian co-
+ordinates, Sec. V F. Descriptors truncated at low body
+order are incomplete. For example, there exist distinct
+atomic environments with identical three-body descrip-
+tors, and no model built on these descriptors can distin-
+guish them [71, 100, 101].
+C.
+Non-linear expansions and optimal basis
+In practice only a finite number of graph cluster basis
+functions is evaluated, and for numerical efficiency one
+computes as few as possible. The expansion Eq.(10) is
+therefore truncated and the residual higher-order contri-
+butions are approximated by non-linear functions of the
+available basis functions,
+Ei = c · Φi + F(Φi) ,
+(11)
+with a non-linear function F(Φi) of the basis functions.
+The function F(Φi) can be chosen from physical and
+chemical considerations or by machine learning. Physi-
+cally and chemically motivated functions F(Φi) should be
+scale-invariant, universal and invariant under basis trans-
+formation [80]. Scale invariance means that F(Φi) has no
+intrinsic energy scale, so that the representation does not
+depend on the energy unit, and universality means that
+F(Φi) does not depend on a particular chemistry.
+To ensure invariance of non-linear expansions under
+the basis transformations of Sec. III B, we apply non-
+linear functions only to basis expansions that are them-
+selves invariant under basis transformation.
+We term
+these expansions atomic properties,
+φi = c · Φi = c′ · Φ′
+i .
+(12)
+By taking different sets of expansion coefficients c(n),
+with n = 1, . . . , nmax and corresponding atomic prop-
+erties φ(n)
+i
+= c(n) · Φi, we write the energy Eq.(11) as
+Ei = F(φi) ,
+(13)
+with φi = (φ(1)
+i , φ(2)
+i , . . . , φ(nmax)
+i
+). This representation
+is invariant under basis transformation and relates the
+expansion to classical interatomic potentials and to local
+MLIPs.
+Many classical interatomic potentials [45–49, 102–105]
+can be cast in the form
+Ei = φ(1)
+i
++ F(φ(2)
+i ) .
+(14)
+In the second-moment approximation [106] and the
+Finnis-Sinclair potential [48] the non-linear function is
+given by F(φi) = √φi and φ(2)
+i
+is interpreted as the
+second moment of the density of states or as a den-
+sity, respectively. For ACE we demonstrated numerically
+that the non-linear term improves convergence consider-
+ably [80], and taking several atomic properties as input
+improved the representation further [107].
+For MLIPs the physically and chemically motivated
+form is replaced by a neural network or other ma-
+chine learning algorithm for F in Eq.(13), for which the
+atomic properties φi serve as input. In fact, the Behler-
+Parrinello HDNNP [2] takes exactly this form, with the
+limitation that the ACSF [76] are empirical two- and
+three-body functions on a star graph rather than a com-
+plete basis expansion. This analysis extends to related
+approaches based on neural networks [8, 10] or other ma-
+chine learning methods, such as Gaussian process regres-
+sion [4] built on the SOAP descriptor [74], which can all
+be cast in the form Eq.(13). On the Cu and Si bench-
+mark of Ref. [108], star graph ACE in the mildly non-
+linear form of Eq.(14) reached lower errors at lower cost
+than local MLIPs with neural network or kernel non-
+linearities [79]. Recent GNN and transformer architec-
+tures can likewise be cast as non-linear functions of a
+linear basis expansion, subject to the constraint that ro-
+tational symmetry imposes on non-linear functions, as
+made explicit for transformer attention in Sec. VIII A.
+In addition to the non-linear termination, an optimal
+choice of basis functions reduces the number of basis func-
+tions required for a given accuracy. To this end the single-
+bond basis functions Eq.(1) are optimized during training
+[80]. Basis optimization is closely related to chemical em-
+bedding, Sec. IV E, where a weighted sum over chemical
+
+
+8
+species defines effective single-bond basis functions. Op-
+timized basis functions are well established in electronic
+structure theory, including screened bond integrals that
+depend on the local atomic environment [109, 110], and
+optimized radial functions are also used in MLIPs [111].
+D.
+Convergence
+For a large class of models, in particular linear ex-
+pansions of the form Eq.(10), the error is observed to
+converge as a power law,
+∆∝N −m .
+(15)
+Here ∆is a measure of the error of the model, for exam-
+ple, the loss function L (Sec. VIII B) or the error in en-
+ergy or forces. The power law holds for different choices
+of N, the number of model parameters or basis func-
+tions, the number of reference data for training, or the
+number of training steps, i.e. iterations or epochs of the
+optimizer. Power laws of this form are derived in learning
+theory as minimax rates for estimating functions of many
+variables [112] and as spectral rates for regression with
+kernels or linear bases [113, 114], and they are observed
+empirically as the scaling laws of deep learning [115, 116],
+including deep models for chemistry [117].
+The exponent m depends on model, training data and
+optimizer. For the root-mean-square error and conver-
+gence with the number of training data in the presence
+of noise, m = 1/2 is the parametric rate at which noise
+averages out [114]. A value of m = 1/2 is also expected
+for the convergence of the energy error with the num-
+ber of model parameters if the contributions of the basis
+functions are independent [80]. Exponents well below 1/2
+indicate that part of the interaction remains unresolved
+and that model, data or optimizer can be improved, while
+learning curves that flatten indicate that the error is lim-
+ited by the model itself or by noise in the reference data.
+As the exponent m is readily obtained during training,
+it provides an estimate of how many more parameters,
+reference data or optimizer iterations are required for a
+desired accuracy.
+E.
+Extensions: chemistry, charge, magnetism,
+vectors and tensors
+The basis expansion Eq.(10) incorporates further de-
+grees of freedom, such as charge or magnetic moments,
+by extending only the single-bond and single-atom ba-
+sis functions.
+For example, for atomic magnetic mo-
+ments mi the single-atom basis functions are extended
+to χκ(µj,mj) [66, 118] and the floret basis function be-
+comes
+ϕivκ(rj −ri,mj) = ϕiv(rj −ri)χκ(µj,mj) .
+(16)
+Orthonormality and completeness of the resulting graph
+cluster basis functions follow as in Sec. III B [33, 66].
+The expansion also represents vectorial or tensorial
+atomic properties, for which the basis expansion Eq.(10)
+is carried out for each entry of the vector or tensor.
+Equivariant vectorial or tensorial expansions, which ro-
+tate with the structure, follow from the irreducible rep-
+resentations of the rotation group [66, 119], Sec. V. Non-
+linear vectorial or tensorial functions are obtained from
+a series expansion of the non-linear function.
+Charge transfer is included in charge-constrained
+ACE [120],
+fourth-generation HDNNP [121],
+Phys-
+Net [16], SpookyNet [122] and AIMNet2 [123], and
+magnetism in magnetic ACE [118],
+spin-dependent
+HDNNP [124] and magnetic MTP [125].
+Long-range
+electrostatics can be added by latent Ewald summa-
+tion [126], which augments short-range MLIPs such as
+MACE, CACE or UMA with latent charges [127].
+Because of its generality, the linear atomic cluster ex-
+pansion Eq.(10) has also been applied outside MLIPs,
+to jet tagging in particle physics, to Hamiltonian matri-
+ces and electronic wave functions and to coarse-grained
+molecular dynamics [128–132].
+IV.
+SCALING
+Summary: Naive implementations incur a compu-
+tational cost that grows as a power law with system
+size and up to exponentially with model complexity.
+However, the cost can be reduced to linear with sys-
+tem size and to linear or even constant with model
+complexity, which enables large and accurate simu-
+lations. We demonstrate linear computational cost
+with the number of atoms, the number of neighbors,
+the number of basis functions, the number of graph
+layers and the body order, the latter three at fixed
+rank of the tensor decomposition, and constant cost
+with the number of chemical species, as summarized
+in Table I. For each of the reductions in this section
+we know of essentially one solution, and an efficient
+model has to adopt all of them, leaving only a narrow
+design space for efficient models.
+Here we use the term scaling as in physics, i.e.
+for
+the change of cost or accuracy with system size or model
+complexity. In machine learning, scaling also refers to
+the rescaling of features, which we call normalization and
+discuss in Sec. VIII.
+Table I summarizes the scaling discussed in the follow-
+ing subsections. In the table, N is the count of the prop-
+erty in the first column and M the exponent of the naive
+evaluation, except in the rows for body order and graph
+layers, where the naive cost is exponential in the row vari-
+able and N is the number of neighbors. For atoms the
+naive quadratic cost arises from interactions between all
+pairs. For neighbors and basis functions the naive cost is
+a power law with the number of edges M of a graph as
+
+
+9
+exponent, i.e. the body order minus one, Secs. IV B and
+IV D, while for body order and graph layers the efficient
+cost is linear in the row variable. With tensor decompo-
+sition across body orders the cost becomes linear in the
+maximum body order, Sec. IV D. The number of chemi-
+cal species enters formally linearly but at negligible cost,
+Sec. IV E, hence constant cost in practice.
+Property
+Naive Efficient
+Atoms
+N 2
+N
+Neighbors
+N M
+N
+Basis functions
+N M
+N
+Body order
+N M
+N
+Graph layers
+N M
+N
+Chemical species
+N M
+1
+TABLE I. Scaling of the computational cost of naive and effi-
+cient evaluation with the relevant count N and exponent M,
+see text for their definition in each row.
+A.
+Scaling with number of atoms
+Parameterizing the energy as a function of the 3N
+atomic coordinates, E(r1, r2, . . . , rN), is a hard task.
+Without further assumptions, one could attempt to dis-
+cretize the domain of atomic positions and to interpolate
+between mesh points. For N atoms and M mesh points in
+each dimension, the effort for representing the energy E
+grows as M 3N, in analogy to the representation of many-
+electron wavefunctions [133]. A direct discretization of
+atomic interactions is therefore impossible, as illustrated
+in Fig. 6.
+FIG. 6. Naive scaling with the number of atoms. If one di-
+mension requires M mesh points, then two dimensions require
+M 2 and N dimensions M N.
+Even for a parameterized interaction, evaluating direct
+interactions between all pairs of atoms incurs a cost that
+is quadratic in the number of atoms, cf. Table I. Instead,
+linear scaling with the number of atoms is achieved by
+introducing a cutoff distance beyond which there is no
+direct interaction between pairs of atoms, see Fig. 7. To
+this end the energy is decomposed into atomic contribu-
+tions,
+E =
+N
+X
+i=1
+Ei .
+(17)
+As the energy of every atom i only depends on the atoms
+within the cutoff distance, the effort for computing E is
+linear with the number of atoms N. The decomposition
+FIG. 7. An atom interacts directly only with atoms within the
+cutoff distance. The length of an edge in a graph is therefore
+bounded by the cutoff distance.
+of the energy into atomic contributions has been used
+for interatomic potentials for more than forty years [47–
+49, 105, 134]. Early MLIPs did not decompose the energy
+into atomic contributions, which limited them to low-
+dimensional potential energy surfaces of small molecules
+or of molecules at frozen surfaces [1, 3, 135]. MLIPs be-
+came applicable to the simulation of solids and liquids
+only when Behler and Parrinello adopted the decompo-
+sition of the energy into atomic contributions [2].
+B.
+Scaling with number of neighbors
+The energy of an atom can be decomposed further into
+a body-ordered many-atom expansion as [14, 136, 137]
+Ei =V0 + V1(ri) +
+X
+j
+V2(ri, rj) +
+X
+j1j2
+V3(ri, rj1, rj2)
++
+X
+j1j2j3
+V4(ri, rj1, rj2, rj3) + ... .
+(18)
+This expansion is of limited use in practice because of its
+poor scaling. In a material where each atom has N neigh-
+bors, the evaluation of the terms VM+1, which connect
+atom i by M edges to M neighbors, requires N M sum-
+mations, so that high body orders cannot be evaluated
+efficiently.
+The basis expansion Eq.(10) overcomes the poor scal-
+ing. We illustrate this for a four-body star graph expan-
+sion and then generalize to arbitrary body order and, in
+Sec. IV C, to graphs with several layers. The four-body
+contribution to the energy is expanded as
+E(4)
+i
+=
+X
+j1j2j3
+V4(ri, rj1, rj2, rj3)
+=
+X
+j1j2j3
+X
+v1v2v3
+cv1v2v3ϕiv1(j1)ϕiv2(j2)ϕiv3(j3)
+=
+X
+v1v2v3
+cv1v2v3Aiv1Aiv2Aiv3 ,
+(19)
+
+
+10
+where we introduced the atomic base [14]
+Aiv =
+X
+j
+ϕiv(j) .
+(20)
+The cost for evaluating the atomic base is linear with
+the number of neighbors N and therefore the cost for
+evaluating E(4)
+i
+is also linear with N. The rearrangement
+in Eq.(19) is sometimes referred to as the density trick
+and extends to arbitrary body order,
+X
+j1...jM
+cv1...vM
+M
+Y
+k=1
+ϕivk(jk)
+|
+{z
+}
+NM
+= cv1...vM
+M
+Y
+k=1
+Aivk
+|
+{z
+}
+N
+,
+(21)
+which means that the energy can be evaluated with an
+effort that is linear in the number of neighbors, irrespec-
+tive of the maximum body order of the expansion. Fig. 8
+illustrates the rearranged summation.
+Several descrip-
+tors and MLIPs employ the density trick [6, 14, 74, 138].
+In contrast, the ACSF in the Behler-Parrinello neural
+FIG. 8. Top: N M scaling of the M-fold summation over N
+neighbors. Bottom: linear scaling with N for products of the
+atomic base.
+network potentials and related methods [8, 76] are com-
+puted without the density trick, and these methods are
+therefore limited to descriptors of low body order.
+The density trick includes self-interactions, in which
+the same atom appears several times in a many-body
+term, for example V4(ri, rj, rj, rk). This is not a prob-
+lem, as the self-interactions are terms of lower body
+order that are included implicitly [14].
+The term
+V4(ri, rj, rj, rk), for example, is a three-body contribu-
+tion as it involves only the three atoms i, j and k. The
+self-interactions can be removed if the many-atom expan-
+sion is to be reconstructed [139].
+C.
+Scaling with number of graph layers
+The linear scaling with the number of neighbors trans-
+fers to graphs with several layers. We illustrate this for
+the t = (1233) graph in Fig. 3, which is evaluated as
+A(1233)
+ivv2v3v4 =
+X
+j1j2j3j4
+ϕiv(j1)ϕj1v2(j2)ϕj2v3(j3)ϕj2v4(j4) .
+(22)
+The evaluation of the graph involves four nested sums
+over neighbors and for N neighbors incurs a cost propor-
+tional to N 4, and N M for a graph with M edges.
+To avoid the power-law scaling, we evaluate the graph
+recursively, starting with the summations over the florets.
+The sums over the two florets on atom j2 give the atomic
+base, Eq.(20), which is evaluated for all required indices
+in a single summation over the N neighbors of j2 and
+leads to
+A(1233)
+ivv2v3v4 =
+X
+j1j2
+ϕiv(j1)ϕj1v2(j2)Aj2v3Aj2v4 .
+(23)
+The reach of the graph is reduced by one layer, and
+the floret ϕj1v2(j2) is dressed with the atomic base,
+ϕj1v2(j2)Aj2v3Aj2v4. Next we sum over the dressed floret,
+A(122)
+j1v2v3v4 =
+X
+j
+ϕj1v2(j)Ajv3Ajv4 ,
+(24)
+which requires another N operations. A further N oper-
+ations complete the evaluation
+A(1233)
+ivv2v3v4 =
+X
+j1
+ϕiv(j1)A(122)
+j1v2v3v4 ,
+(25)
+such that the graph with three layers is evaluated with
+3N operations. This example generalizes to more com-
+plex graphs.
+A graph with M edges requires at most
+M × N summations, an upper bound that is reduced by
+avoiding duplicate computations, as for the two florets
+above. Therefore the evaluation of graph basis functions
+is linear with the number of neighbors and linear with the
+number of layers of the graph. The same scaling holds
+for the gradients [33].
+As the density trick is applied on every layer, the re-
+cursive evaluation also includes self-interactions and re-
+dundant paths that return to an atom already visited,
+for example from atom j1 to atom j2 and back to atom
+j1.
+These terms are the graph analogue of the self-
+interactions of star graphs, Sec. IV B.
+In the limit of
+a complete basis they can be removed and play no for-
+mal role. For a finite basis, however, they may affect the
+representation, as was shown for the self-interactions of
+ACE [139].
+D.
+Scaling with body/graph order
+So far we considered the numbers of atoms and neigh-
+bors. The number of single-bond basis functions attached
+to each edge adds a further cost. For the four-atom in-
+teraction in Eq.(19), for example, the effort scales as N 3
+for N single-bond basis functions at each edge,
+E(4)
+i
+=
+X
+v1v2v3
+cv1v2v3Aiv1Aiv2Aiv3 .
+(26)
+This extends to arbitrary body order and graphs, with
+N M operations for a graph with M edges.
+The poor
+scaling would limit expansions to few basis functions and
+therefore to low body order and small graphs.
+There
+
+
+11
+are three strategies for reducing the cost. First, atomic
+interactions are hierarchical, i.e.
+the contributions are
+expected to decay with increasing body order. At com-
+parable accuracy, small contributions require fewer ba-
+sis functions than large contributions, so that N can be
+reduced with increasing body order. Second, optimizing
+the single-bond basis functions Eq.(1) lowers the required
+number of basis functions N, Sec. III C. Both strategies
+make it possible to converge a basis expansion systemat-
+ically up to body order five or six. However, at a given
+body order the cost of both strategies still scales as N M,
+with a reduced N.
+The third strategy represents the expansion coefficients
+cv1v2v3 by sums of products of smaller tensors, for exam-
+ple as
+cv1v2v3 =
+X
+k
+λkc(k)
+v1 c(k)
+v2 c(k)
+v3 ,
+(27)
+with k = 1, . . . , K channels for the tensor decomposition.
+The result is a representation
+E(4)
+i
+=
+X
+k
+λk ˜A3
+ik ,
+(28)
+that requires a linear effort in the number of neighbors
+and in the number of basis functions v = 1, . . . , N, be-
+cause the atomic base is formed from effective single-bond
+basis functions in which v is contracted,
+˜Aik =
+X
+j
+˜ϕik(j) , and ˜ϕik(j) =
+X
+v
+c(k)
+v ϕiv(j) .
+(29)
+By extending the range of k, the tensor decompositions
+of the individual body orders are grouped into a single
+decomposition across body orders. Then Eq.(29) holds
+for all body orders and the energy of a star-graph ACE
+can be written as
+Ei =
+X
+n
+X
+k
+λ(n)
+k
+˜An
+ik .
+(30)
+This means that the energy can be computed in principle
+with an effort that is linear with the number of channels
+K required for tensor decomposition across body orders,
+linear with the number of neighbors, linear with the num-
+ber of basis functions and, through the powers of ˜Aik, lin-
+ear with the maximum body order. The dominant cost,
+the sum over neighbors in Eq.(29), is independent of the
+body order. In this form no expansion coefficients are re-
+quired, and an optimal choice of the effective single-bond
+basis functions ˜ϕik(j) is sufficient for a general parame-
+terization of the energy. This is seen by using unnormal-
+ized functions ˜ϕik(j), such that the weights can be taken
+as |λ(n)
+k | = 1.
+An analogous expression is derived for tree graphs. We
+illustrate this for the (123) graph,
+E(4)
+i
+=
+X
+vi1v1i2v2i3
+cvv1v2ϕiv(i1)ϕi1v1(i2)ϕi2v2(i3)
+=
+X
+k
+λk
+X
+i1
+˜ϕik(i1)
+X
+i2
+˜ϕi1k(i2)
+X
+i3
+˜ϕi2k(i3) , (31)
+which is evaluated recursively from right to left. This
+extends to arbitrary graphs, and with the notation of
+the recursive evaluation in Sec. IV C the expansion reads
+Ei =
+X
+t
+X
+k
+λ(t)
+k
+˜A(t)
+ik ,
+(32)
+where ˜A(t)
+ik denotes the recursive evaluation of graph t in
+terms of the effective basis functions ˜ϕik(j), cf. Eq.(31).
+There are two caveats.
+First, the decomposition in
+Eq.(27) ignores that MLIPs need to be invariant under
+rotation and inversion. We will return to this point in
+Sec. V. Second, the efficiency of the tensor decomposi-
+tion Eq.(27) depends on the rank of the decomposition,
+i.e. the number of terms in the sum over k that is re-
+quired to represent the tensors.
+In practice moderate
+ranks were sufficient for the models of Refs. [140, 141].
+GRACE-3L, for example, uses 64 to 128 channels per
+product, Sec. IX.
+The linear scaling with body order
+and graph layers holds at fixed rank. Sec. VI relates the
+basis functions to quantum mechanical matrix elements
+with only few relevant orbitals, which makes a small rank
+plausible.
+E.
+Scaling with number of chemical species
+The indices v of the single-bond basis functions are
+compound indices that contain all the information nec-
+essary to describe the basis functions. In a typical sim-
+ulation without charge transfer or magnetism they are
+given by v = (µnlm), where µ labels the dependence of
+the basis function on chemical species, n indexes radial
+functions and l and m specify the angular character. For
+the following short analysis we keep v = (nlm) in a com-
+bined index but separate out the chemical index µ, such
+that the single-bond basis function index reads vµ and
+the four-body energy is written as
+E(4)
+i
+=
+X
+v1µ1v2µ2v3µ3
+cv1µ1v2µ2v3µ3Aiv1µ1Aiv2µ2Aiv3µ3 .
+(33)
+To isolate the cost of chemistry, we apply the tensor de-
+composition to the chemical index only and write
+cv1µ1v2µ2v3µ3 =
+X
+k
+λkv1v2v3w(k)
+v1µ1w(k)
+v2µ2w(k)
+v3µ3 ,
+(34)
+from which we obtain
+E(4)
+i
+=
+X
+v1v2v3
+X
+k
+λkv1v2v3 ˜Aikv1 ˜Aikv2 ˜Aikv3 ,
+(35)
+with
+˜Aikv =
+X
+j
+˜ϕikv(j) , and ˜ϕikv(j) =
+X
+µ
+w(k)
+vµ ϕivµ(j) .
+(36)
+
+
+12
+Therefore the energy can be written as
+Ei =
+X
+nvk
+λ(n)
+kv
+vn
+Y
+v=v1
+˜Aikv ,
+(37)
+with v = (v1, v2, . . . ). This equation has no explicit de-
+pendence on chemical species, as chemistry is embedded
+in the atomic base in Eq.(36). Formally, the number of
+chemical species enters only linearly, through the embed-
+ding sum over µ in Eq.(36).
+Related low-dimensional
+chemical embeddings were introduced and applied in
+Refs. [140, 142, 143]. The embedding is inexpensive com-
+pared to the tensor products in Eq.(37), and the number
+of chemical species is in any case bounded by the num-
+ber of elements in the periodic table.
+In practice the
+cost of treating chemistry is therefore constant, Table I.
+Foundation models that cover most of the periodic table
+remain fast [94, 96]. As in Sec. IV D, the embedding ex-
+tends to tree graphs by tensor decomposition across the
+layers.
+F.
+Combined scaling with body order, graph layers
+and chemistry in recursive evaluation
+So far the cost was analyzed for a given graph. How-
+ever, the expansion Eq.(10) sums over the contributions
+of all admissible subgraphs of a complete graph. In this
+section we show how the evaluation of the subgraphs is
+combined.
+According to Eq.(32), ACE and GRACE are evaluated
+from effective basis functions ˜ϕik(j). These effective ba-
+sis functions differ between graphs and, within a graph,
+from edge to edge. This means that in principle every
+graph needs to be evaluated individually. However, as
+the graphs are subgraphs of a complete graph, they over-
+lap, Fig. 9, and an efficient evaluation combines the iden-
+tical parts as far as possible. We illustrate the combined
+FIG. 9. Three graphs that differ only in their florets.
+recursive evaluation for the (1), (12), (123) and (1233)
+graphs in Fig. 3. The contributions of the four graphs to
+the expansion are
+E(1)
+i
+=
+X
+vi1
+c(1)
+v ϕiv(i1) ,
+E(12)
+i
+=
+X
+vi1v1i2
+c(12)
+vv1 ϕiv(i1)ϕi1v1(i2) ,
+E(123)
+i
+=
+X
+vi1v1i2v2i3
+c(123)
+vv1v2ϕiv(i1)ϕi1v1(i2)ϕi2v2(i3)
+E(1233)
+i
+=
+X
+vi1v1i2v2i3v3i4
+c(1233)
+vv1v2v3ϕiv(i1)ϕi1v1(i2)ϕi2v2(i3)ϕi2v3(i4) .
+Subgraphs of the complete graph are obtained by as-
+signing the constant basis function ϕi0(j) = 1 to edges,
+Sec. III B. With the (1233) graph as the complete graph,
+the four contributions read
+E(1)
+i
+=
+X
+vi1i2i3i4
+c(1233)
+v000 ϕiv(i1)ϕi10(i2)ϕi20(i3)ϕi20(i4) ,
+E(12)
+i
+=
+X
+vi1v1i2i3i4
+c(1233)
+vv100 ϕiv(i1)ϕi1v1(i2)ϕi20(i3)ϕi20(i4) ,
+E(123)
+i
+=
+X
+vi1v1i2v2i3i4
+c(1233)
+vv1v20ϕiv(i1)ϕi1v1(i2)ϕi2v2(i3)ϕi20(i4)
+E(1233)
+i
+=
+X
+vi1v1i2v2i3v3i4
+c(1233)
+vv1v2v3ϕiv(i1)ϕi1v1(i2)ϕi2v2(i3)ϕi2v3(i4) ,
+with
+re-normalized
+expansion
+coefficients
+c(1)
+v
+=
+c(1233)
+v000 N 3, c(12)
+vv1
+= c(1233)
+vv100 N 2 and c(123)
+vv1v2 = 2c(1233)
+vv1v20N,
+where N is the number of neighbors, taken as constant
+here. The factor 2 accounts for the two equivalent ways
+of obtaining the (123) graph by picking one of the two
+outermost florets, with expansion coefficients symmetric
+in the last two indices, c(1233)
+vv1v2v3 = c(1233)
+vv1v3v2. The combined
+contribution of the four graphs is now written as
+Ei = E(1)
+i
++ E(12)
+i
++ E(123)
+i
++ E(1233)
+i
+=
+X
+vi1i2i3i4
+X
+v1v2v3=0
+c(1233)
+vv1v2v3ϕiv(i1)ϕi1v1(i2)ϕi2v2(i3)ϕi2v3(i4) ,
+(38)
+where the sum over v1, v2 and v3 includes 0. Terms with
+internal zeros, such as v1 = 0 together with v2̸ = 0 or
+v3̸ = 0, correspond to fragmented graphs that are not ad-
+missible and are excluded from the summation, Sec. III B.
+A tensor decomposition of the form
+c(1233)
+vv1v2v3 =
+X
+k
+λkc(0)
+kv c(1)
+kv1c(2)
+kv2v3 ,
+(39)
+
+
+13
+with c(2)
+kv2v3 = c(2)
+kv3v2, leads to
+Ei =
+X
+k
+λk
+X
+vi1
+c(0)
+kv ϕiv(i1)
+×
+
+N 3c(1)
+k0 c(2)
+k00 +
+X
+v1i2
+c(1)
+kv1ϕi1v1(i2)
+×
+h
+N 2c(2)
+k00 + 2N
+X
+v2i3
+c(2)
+kv20ϕi2v2(i3)
++
+X
+v2v3i3i4
+c(2)
+kv2v3ϕi2v2(i3)ϕi2v3(i4)
+i
+,
+(40)
+where the remaining sums over v1, v2 and v3 run over
+non-zero indices. We now rearrange the evaluation layer
+by layer. The florets of the outermost, third layer, en-
+closed by square brackets, are grouped as
+φ(2)
+i2k = N 2c(2)
+k00 + 2N
+X
+v2i3
+c(2)
+kv20ϕi2v2(i3)
++
+X
+v2v3i3i4
+c(2)
+kv2v3ϕi2v2(i3)ϕi2v3(i4)
+= N 2c(2)
+k00 + 2N
+X
+v2
+c(2)
+kv20Ai2v2 +
+X
+v2v3
+c(2)
+kv2v3Ai2v2Ai2v3 .
+(41)
+This is a star graph ACE up to body order three, cf.
+Sec. IV B. We next define
+φ(1)
+i1k = N 3c(1)
+k0 c(2)
+k00 +
+X
+v1i2
+c(1)
+kv1ϕi1v1(i2)φ(2)
+i2k
+= N 3c(1)
+k0 c(2)
+k00 +
+X
+v1
+c(1)
+kv1A(2)
+i1kv1 ,
+(42)
+with the layer-dependent atomic base
+A(2)
+i1kv1 =
+X
+i2
+ϕi1v1(i2)φ(2)
+i2k .
+(43)
+The third layer of the (1233) graph carries two florets,
+and φ(2)
+i2k is therefore a three-body ACE. The remaining
+(12) graph carries one floret, and φ(1)
+i1k is therefore a two-
+body ACE. The last floret is the one of the (1) graph,
+φ(0)
+ik =
+X
+v
+c(0)
+kv A(1)
+ikv ,
+(44)
+where A(1)
+ikv is defined in analogy to A(2)
+i1kv1. Finally, we
+obtain
+Ei =
+X
+k
+λkφ(0)
+ik .
+(45)
+This analysis extends to general tree graphs. An efficient
+evaluation combines the layer-wise tensor decomposition
+of the expansion coefficients with the layer-wise evalu-
+ation, Secs. IV C and IV D.
+All subgraphs that differ
+only in the florets on the outermost layer are collected,
+Fig. 9, and the florets are summed together with the cor-
+responding factors of the tensor-decomposed expansion
+coefficients. This leads to a two-step recursion. The re-
+cursion is initialized by computing the atomic base on
+the outermost layer tmax according to Eqs.(20) and (36),
+A(tmax)
+jkv
+= Ajkv. First, the florets are combined into an
+ACE on each layer,
+φ(t)
+jk = c(t,0)
+k
++
+X
+v
+c(t,1)
+kv A(t+1)
+jkv
++
+X
+v1v2
+c(t,2)
+kv1v2A(t+1)
+jkv1 A(t+1)
+jkv2 + . . . ,
+(46)
+where t is the layer index.
+A further tensor decom-
+position could be applied to the expansion coefficients
+c(t,n)
+kv1v2...vn, but as chemistry is embedded in the single-
+bond basis functions and the star graphs on a layer typi-
+cally have only three or four edges, in practice it is often
+not required.
+Second, the resulting ACE dresses the next inner layer
+of the graph, which reduces the number of layers by one.
+To this end a modified atomic base is computed as
+A(t)
+ikv =
+X
+j
+ϕ(t)
+iv (j)φ(t)
+jk .
+(47)
+Here the information assembled in φ(t)
+jk is passed from
+atom j to atom i through the single-bond basis functions
+ϕ(t)
+iv (j). Note that φ(t)
+jk carries only the tensor decompo-
+sition index k, which is maintained across the layers, and
+there is no equivariant coupling. Equivariant coupling is
+needed only for rotational symmetry, Sec. V.
+The recursion ends with the computation of the energy
+Ei =
+X
+k
+λkφ(0)
+ik .
+(48)
+Fig. 10 illustrates the two-step recursion. With informa-
+tion passed along the edges in Eq.(47) and combined on
+the nodes in Eq.(46), the recursive evaluation of GRACE
+has the structure of a message-passing graph neural net-
+work. In practice the recursion is slightly more complex
+because of rotational invariance, Sec. V D.
+V.
+SYMMETRY
+Summary: The energy does not change when a
+structure is translated, rotated or inverted, or when
+two atoms of the same chemical species are ex-
+changed.
+These symmetries can be built into an
+MLIP exactly.
+A quantity that does not change
+under rotation is called invariant, and a quantity
+that rotates with the structure is called equivari-
+ant. Equivariant intermediates carry angular infor-
+mation through a model before it is combined into
+the invariant energy. The canonical tools are spheri-
+cal harmonics and angular momentum coupling. An
+
+
+14
+FIG. 10. Recursive evaluation of graphs with several layers.
+a) The subgraphs in the outermost layer are separated. b)
+An ACE is evaluated for the separated subgraphs. In equiv-
+ariant models the ACE carries scalar, vectorial and tensorial
+contributions, Sec. V D. c) The ACE replaces the subgraphs
+of the outermost layer. d) A final ACE is evaluated for the
+reduced graph. In a graph with more layers, ACE is carried
+out on each layer.
+equivalent algebra can be formulated in Cartesian co-
+ordinates, and some models instead learn rotational
+symmetry approximately from training data. Build-
+ing in symmetry is also a matter of efficiency, as a
+symmetric expansion requires fewer expansion coeffi-
+cients and no augmented training data, and the exact
+angular coupling can be contracted efficiently.
+A.
+Translation and permutation
+MLIPs generally incorporate translational invariance
+by using difference vectors or distances between atoms.
+The great majority of MLIPs are also constructed to be
+invariant under the exchange of two atoms of the same
+chemical species.
+This is usually achieved by first de-
+composing the energy into atomic contributions and then
+formulating the atomic energy to be invariant under the
+exchange of two atoms of the same species. The GRACE
+expansion Eq.(10) is invariant under permutation for the
+same reason, as the summation over neighbors in the
+evaluation of the basis functions, Eq.(20), together with
+the graph symmetrization of Sec. III, symmetrizes the
+expansion with respect to the exchange of atoms of the
+same chemical species.
+In contrast, classical force fields such as CHARMM
+and AMBER are not permutation invariant [144, 145].
+These force fields assign fixed types to atoms according to
+their bonding environment, so that two atoms of the same
+chemical species are in general not equivalent and the
+potential is not invariant under their exchange. Assigning
+atom types simplified the parameterization of complex
+molecules at a time when flexible functional forms for
+distinguishing bonding environments were not available.
+B.
+Rotation and inversion
+Invariance under rotation and inversion needs two in-
+gredients. The first are functions with a known behavior
+under rotation, the spherical harmonics, and the second
+is a rule for multiplying them such that products again
+have a known behavior, the angular momentum coupling.
+Spherical harmonics are basis functions of the irreducible
+representations of the group of rotations and inversions in
+three dimensions O(3). The angular momentum l indexes
+the irreducible representation and the magnetic quantum
+number m the basis function within the representation.
+Under inversion of the argument, ˆr →−ˆr, spherical har-
+monics are multiplied by their parity p = (−1)l. Spher-
+ical harmonics are rotated with matrices that only mix
+basis functions within a representation,
+ˆRYlm =
+l
+X
+m′=−l
+D(l)
+mm′Ylm′ ,
+(49)
+where ˆR is a rotation operator and D(l) a Wigner D-
+matrix, with the index order of Dmm′ transposed rela-
+tive to Refs. 146 and 147. The product of two spherical
+harmonics rotates as
+ˆR Yl1m1Yl2m2 =
+l1
+X
+m′
+1=−l1
+l2
+X
+m′
+2=−l2
+D(l1)
+m1m′
+1D(l2)
+m2m′
+2Yl1m′
+1Yl2m′
+2 .
+(50)
+The product representation is reducible, and angular mo-
+mentum coupling brings it to block-diagonal form,
+D(l1) ⊗D(l2) ∼=
+l1+l2
+M
+l=|l1−l2|
+D(l) ,
+(51)
+where ∼= denotes equivalence of the representations, i.e.
+equality up to a unitary transformation, which is built
+from Clebsch-Gordan coefficients. The tensor product on
+the left hand side has (2l1 + 1)2(2l2 + 1)2 elements, while
+the direct sum on the right hand side is block-diagonal
+with Pl1+l2
+l=|l1−l2|(2l + 1)2 non-zero matrix elements. For
+example, for l1 = l2 = 1 we have 3232 = 81 matrix el-
+ements on the left and only 12 + 32 + 52 = 35 matrix
+elements that are non-zero on the right. The Clebsch-
+Gordan coefficients couple products of spherical harmon-
+ics to a definite angular character,
+Y (lm)
+l1l2
+=
+l1
+X
+m1=−l1
+l2
+X
+m2=−l2
+Clm
+l1m1l2m2Yl1m1Yl2m2 ,
+(52)
+such that Y (lm)
+l1l2
+transforms under simultaneous rotation
+of both arguments in the same way as a single spheri-
+cal harmonic Ylm and carries the parity of the product,
+p = p1p2 = (−1)l1+l2, in general different from the parity
+(−1)l of Ylm. The indices l1l2 are kept, as different cou-
+plings to the same l and p result in general in different,
+linearly independent functions.
+
+
+15
+Note that reducing a product of two spherical harmon-
+ics to a single spherical harmonic is valid only if both have
+the same argument. In our case the spherical harmonics
+Yl1m1 and Yl2m2 depend on different interatomic direction
+vectors. Therefore we keep the product and use the cou-
+pling only to characterize its transformation properties
+under simultaneous rotation and inversion.
+The
+Clebsch-Gordan
+coefficients
+are
+unitary
+and
+sparse. They are different from zero only if |l1 −l2| ≤
+l ≤l1 + l2 and m = m1 + m2.
+The coupling is ex-
+tended to products of more than two spherical harmon-
+ics by applying it recursively, which generates general-
+ized Clebsch-Gordan coefficients that couple a product
+of an arbitrary number of spherical harmonics to a def-
+inite angular character. For example, for a product of
+three spherical harmonics
+Y (lm)
+l1l2l3 =
+l1
+X
+m1=−l1
+l2
+X
+m2=−l2
+l3
+X
+m3=−l3
+Clm
+l1m1l2m2l3m3
+× Yl1m1Yl2m2Yl3m3 ,
+(53)
+with parity p = (−1)l1+l2+l3, and analogously for higher
+order products. Generalized Clebsch-Gordan coefficients
+are obtained from products of Clebsch-Gordan coeffi-
+cients, for example as,
+Cτlm
+l1m1l2m2l3m3 =
+X
+m′m′′
+Clm
+l1m1l′m′Cl′m′
+l2m2l′′m′′Cl′′m′′
+l3m300 ,
+(54)
+where the intermediate angular momenta l′, l′′, . . . form
+the multiplicity index τ. Sequential coupling generates
+more basis functions than are required for a complete
+representation, as it is not adapted to the permutation
+symmetry of the products it acts on [26, 33, 66, 148–150].
+These extra basis functions are, however, tolerated, as
+the product form facilitates the tensor decomposition of
+the graph expansion coefficients [33], Eq.(60).
+In general, the generalized Clebsch-Gordan coefficients
+for coupling K spherical harmonics l1, l2, . . . , lK are writ-
+ten as
+Cτlm
+l1m1l2m2...lKmK ,
+(55)
+where the multiplicity index τ again labels the different
+ways to achieve the same coupling l.
+C.
+Representation of expansion coefficients
+The energy is invariant under rotation and inversion.
+For the representation of the energy therefore only basis
+functions that couple to angular momentum l = 0 and
+even parity, i.e. P
+i li even, are relevant. Coupling to
+l = 0 alone is not sufficient. For example, three li = 1
+contributions can couple to a pseudoscalar, v1 · (v2 ×
+v3), the determinant of three vectors in three dimensions,
+which is invariant under rotation but changes sign under
+inversion. For a vectorial quantity one requires instead
+l = 1 with odd parity, and for a symmetric traceless
+second-rank tensor l = 2 with even parity.
+We next apply the coupling to the linear combina-
+tion of atomic orbitals (LCAO)-type single-bond basis
+functions Eq.(2). We multiply the basis expansion with
+generalized Clebsch-Gordan coefficients, which is a linear
+transformation of the product basis and characterizes the
+product basis functions by their resulting angular mo-
+mentum.
+For a four-body star with three edges as in
+Eq.(19) the product of basis functions is then written as,
+B(τlm)
+in1l1n2l2n3l3 =
+X
+m1m2m3
+Cτlm
+l1m1l2m2l3m3
+× Ain1l1m1Ain2l2m2Ain3l3m3 .
+(56)
+The invariant form of the four-body energy Eq.(19) is
+obtained by keeping only the basis functions that couple
+to l = 0 with even parity, while all other products do not
+contribute [14, 26],
+E(4)
+i
+=
+X
+τn1l1n2l2n3l3
+cτn1l1n2l2n3l3B(τ00)
+in1l1n2l2n3l3 ,
+(57)
+with expansion coefficients cτn1l1n2l2n3l3. By comparing
+to the representation Eq.(19) that does not make any
+assumptions on rotational symmetry, one sees that a ro-
+tationally invariant representation of E(4)
+i
+is achieved by
+employing expansion coefficients of the form
+cn1l1m1n2l2m2n3l3m3 =
+X
+τ
+cτn1l1n2l2n3l3Cτ00
+l1m1l2m2l3m3 .
+(58)
+This analysis extends to arbitrary body and graph or-
+der.
+This means that in rotationally invariant models
+expansion coefficients cn1l1m1n2l2m2n3... take the form
+cn1l1m1n2l2m2... =
+X
+τ
+cτn1l1n2l2...Cτ00
+l1m1l2m2... ,
+(59)
+where the expansion coefficients cτn1l1n2l2... are indepen-
+dent training parameters and the coupling is restricted
+to even parity, P
+i li even.
+To facilitate the recursive evaluation of the basis
+functions, we write the generalized Clebsch-Gordan co-
+efficients as a product of Clebsch-Gordan coefficients,
+Eq.(54), which admits more basis functions than a min-
+imal complete set, Sec. V B.
+If the expansion coeffi-
+cients cτn1l1n2l2... are in addition tensor decomposed as
+in Eq.(27), the resulting expansion coefficients can be
+distributed over layers,
+c(t1t2t3)
+n1l1m1n2l2m2n3l3m3 =
+X
+k
+λkc(k,t1)
+n1l1
+X
+l′m′
+C00
+l1m1l′m′
+×c(k,t2)
+n2l2
+X
+l′′m′′
+Cl′m′
+l2m2l′′m′′c(k,t3)
+n3l3 Cl′′m′′
+l3m300 ,
+(60)
+where t1, t2, t3 are layer indices that describe the graph
+topology.
+For the three edges shown, the intermedi-
+ate sums collapse to a single invariant and no multi-
+plicity is lost.
+For higher orders the intermediate an-
+gular momenta are retained in the channel index, k →
+
+
+16
+(k, l′, l′′, . . . ), which absorbs τ into k. In addition, slots
+with equal angular momentum require different factors
+c(k,t), as couplings that are antisymmetric under their
+exchange vanish for identical factors [140].
+The prod-
+ucts and sums are further reordered to prepare for the
+recursive evaluation.
+D.
+Equivariant recursive evaluation
+The recursive evaluation of GRACE in Sec. IV F can
+now be formulated in equivariant form. To this end we
+expose the angular indices lm, which determine the be-
+havior under rotation. Then Eq.(46) becomes
+φ(t)
+jknlm = c(t,0)
+knlm +
+X
+n1l1m1
+c(t,1)
+knlmn1l1m1A(t+1)
+jkn1l1m1
++
+X
+n1l1m1n2l2m2
+c(t,2)
+knlmn1l1m1n2l2m2A(t+1)
+jkn1l1m1A(t+1)
+jkn2l2m2 + . . . .
+(61)
+The radial and chemical indices n, n1, n2, . . . could be ab-
+sorbed into the basis functions as discussed in Secs. IV D
+and IV E, and are kept here for clarity. The expansion
+coefficients channel the input angular momenta l1l2 . . .
+to the target output lm, in analogy to Eq.(59) with the
+coupling to 00 replaced by the coupling to lm. Equiv-
+ariance further requires that the constant term is limited
+to the invariant channel, c(t,0)
+knlm ∝δl0δm0, and that the
+linear term reduces to c(t,1)
+knlm n1l1m1 ∝δll1δmm1.
+The recursion is initialized by computing the atomic
+base on the outermost layer tmax, A(tmax)
+jknlm = Ajknlm. As
+before, the resulting ACE is used to dress the next inner
+layer in the graph, which reduces the number of layers
+in the graph by one. This is achieved by computing a
+modified atomic base as,
+A(t)
+iknlm =
+X
+n1l1m1n2l2m2
+X
+j
+C(t)
+knlmn1l1m1n2l2m2
+× ϕ(t)
+in1l1m1(j)φ(t)
+jkn2l2m2 .
+(62)
+Different from Eq.(47), the angular characters l1 and l2
+are contracted into a single index l, so that the atomic
+base keeps a definite angular character across the layers.
+The tensor C(t) can be taken as a Clebsch-Gordan coef-
+ficient, in which case the contraction is a unitary trans-
+formation if all admissible output channels l are kept.
+However, the coupling may also be used to combine ra-
+dial contributions, if these are not embedded in the radial
+basis functions, as the radial indices of C(t) in Eq.(62) in-
+dicate.
+The recursion ends with the computation of the energy
+Ei =
+X
+kn
+λknφ(0)
+ikn00 ,
+(63)
+where only the invariant contributions to φ(0), with
+l = m = 0 and even parity, are kept. For vectorial and
+tensorial quantities, the contributions with l = 1 and odd
+parity or with l = 2 and even parity are kept instead.
+E.
+Scaling of angular coupling
+The direct evaluation of the Clebsch-Gordan coupling,
+Eq.(52), requires of the order of l5
+max operations, counting
+the non-zero coupling coefficients. This cost has been re-
+garded as a computational bottleneck and has motivated
+giving up exact rotational symmetry [86] or employing
+Cartesian coordinates [151].
+However, the Clebsch-Gordan coupling of Eq.(52) can
+be evaluated exactly at a much lower cost [152, 153], and
+restricted couplings allow further speed-ups [154, 155].
+We illustrate this for the parity-even elements of the
+Clebsch-Gordan tensor, which can be represented by the
+Gaunt integral over three spherical harmonics,
+Z
+Yl1m1(Ω)Yl2m2(Ω)Y ∗
+lm(Ω) dΩ
+=
+s
+(2l1 + 1)(2l2 + 1)
+4π(2l + 1)
+Cl0
+l10l20Clm
+l1m1l2m2 .
+(64)
+The parity-odd contribution is represented analogously
+using vector spherical harmonics [153] or Poisson brack-
+ets on the unit sphere [152, 156]. The integral over the
+sphere is replaced by a discrete sum, for example over
+a tensor-product grid, which exploits the separation of
+variables in the spherical harmonics
+Z
+Yl1m1Yl2m2Y ∗
+lm dΩ
+=
+U
+X
+u=1
+wupul1m1pul2m2pulm
+"
+2π
+V
+V
+X
+v=1
+qvm1qvm2q∗
+vm
+#
+,
+(65)
+with
+pulm = ˜P m
+l (cos θu) and qvm = eimϕv ,
+(66)
+where ˜P m
+l
+are the normalized associated Legendre poly-
+nomials, Ylm = ˜P m
+l (cos θ) eimϕ, and the grid consists of U
+Gauss-Legendre quadrature points in cos θu with weights
+wu and V uniformly spaced points for the azimuthal an-
+gle ϕv = 2πv/V . For an exact integration, one requires
+U ≥(3lmax + 1)/2 and V ≥3lmax + 1. The total number
+of grid points is U × V = O(l2
+max).
+The grid sum replaces the sparse Clebsch-Gordan con-
+traction. Combined with the tensor decomposition of the
+expansion coefficients, the exact equivariant coupling is
+then evaluated at a cost of l3
+max at fixed decomposition
+rank, compared to l5
+max for the direct contraction [152].
+Cubic cost was also reached with Gaunt products and
+SO(2) convolutions [154, 155]. In benchmarks the wall-
+clock time grows only as l2
+max up to the values of lmax
+
+
+17
+used in practice, because for message passing the evalua-
+tion is limited by memory access to the O(l2
+max) grid ten-
+sors rather than by arithmetic, while the on-site contrac-
+tion approaches the l3
+max scaling only at large lmax [152].
+The cost of the exact equivariant coupling is therefore
+comparable to the cost of the other dense operations in
+an MLIP, and there is no evidence that the cost of the
+Clebsch-Gordan coupling requires giving up exact rota-
+tional symmetry or spherical harmonics. This argument
+does not affect other reasons for not enforcing symmetry,
+such as unconstrained non-linearities and ease of train-
+ing, Secs. V G and VIII.
+F.
+Cartesian basis
+Rotational symmetry can also be built in without
+spherical harmonics.
+The moment tensor potential [6]
+introduced a complete, in fact overcomplete, set of basis
+functions in Cartesian coordinates in the form
+f1(r)ˆr, f2(r)ˆr ⊗ˆr, f3(r)ˆr ⊗ˆr ⊗ˆr, . . . .
+(67)
+This representation is linked directly to the LCAO-type
+basis functions Eq.(2), as a unit vector can be expressed
+as
+ˆrn =
+X
+m
+anmY1m ,
+(68)
+with a 3×3 matrix a [66]. The Cartesian tensors Eq.(67)
+therefore form a reducible basis of the rotation group.
+The unit vector ˆr transforms as D(1), and the general
+tensor products reduce as D(1)⊗D(1) ∼= D(0)⊕D(1)⊕D(2)
+and D(1) ⊗D(1) ⊗D(1) ∼= D(0) ⊕3D(1) ⊕2D(2) ⊕D(3).
+The moment tensors are symmetric, so that ˆr ⊗ˆr carries
+only D(0) ⊕D(2) and ˆr ⊗ˆr ⊗ˆr only D(1) ⊕D(3), and
+as ˆr · ˆr = 1 the lower components reduce to lower-rank
+moments.
+The Cartesian basis may appear an attrac-
+tive alternative to spherical harmonics.
+However, the
+spherical harmonics are themselves polynomials in the
+Cartesian components of ˆr with efficient recursive rela-
+tions [157], and a symmetric rank-l Cartesian tensor has
+(l + 1)(l + 2)/2 independent components, and a general
+one 3l, compared to 2l + 1 for the spherical harmon-
+ics. Spherical expansions are therefore more compact at
+higher ranks, unless the Cartesian tensors are reduced to
+their irreducible, traceless parts.
+The Cartesian formulations of ACE in CACE and
+TACE were published recently [32, 158] and reach high ef-
+ficiency. The cost of the Clebsch-Gordan coupling, a mo-
+tivation for Cartesian formulations, can be reduced to the
+cost of dense operations, Sec. V E. Spherical and Carte-
+sian coordinates both enable efficient implementations,
+and implementation details are more important than the
+seemingly fundamental difference between the two.
+G.
+Learning rotational symmetry from data
+Instead of building rotational invariance and invari-
+ance under inversion into the model, one can also start
+from the non-symmetrized representation of Sec. IV F
+and symmetrize the data.
+To this end the training
+dataset is augmented.
+Copies of the reference struc-
+tures are rotated and inverted at random and added to
+the training data with identical energies and correspond-
+ingly rotated forces. Exact symmetrization by augmen-
+tation is achieved with a quadrature rule with a degree
+at least equal to the polynomial degree of the model,
+and the number of quadrature points grows at least with
+the cube of this degree, while random augmentation con-
+verges only as the inverse square root of the number of
+copies [159]. This multiplies the training data and with
+it the cost of training.
+Not enforcing symmetry explicitly removes constraints
+from the numerical optimization, which may ease train-
+ing.
+On the other hand, a linear expansion without
+symmetry requires more coefficients, as the model must
+learn contributions that symmetry would otherwise fix.
+The symmetric form Eq.(59) requires only the coefficients
+cτn1l1n2l2... in place of all components cn1l1m1n2l2m2....
+For example, four single-bond basis functions with l1 =
+l2 = l3 = l4 = 2 have 54 = 625 components, but only five
+rotationally invariant couplings. For non-linear architec-
+tures the count is less direct. Orb-v3, for example, has
+fewer parameters than several equivariant models on the
+Matbench Discovery leaderboard [86, 98].
+Completeness of the graph cluster basis does not rest
+on symmetrization, as the non-symmetrized representa-
+tion of Sec. IV F is complete. Models without built-in ro-
+tational invariance therefore remain representable within
+GRACE.
+VI.
+PHYSICAL AND CHEMICAL
+FOUNDATION
+Summary:
+The basis functions of ACE and
+GRACE are closely related to matrix elements that
+appear in quantum mechanical calculations with
+atom-centered orbitals.
+Overlap and Hamiltonian
+matrix elements take the form of single-bond basis
+functions, and the moments of the electronic den-
+sity of states unfold into closed walks that reduce to
+tree graphs.
+Through the moments, the bond en-
+ergy becomes an explicit function of graph cluster
+basis functions. The basis is adapted to the physics
+of bond formation, and the small number of inde-
+pendent two-center integrals indicates why moderate
+numbers of basis functions suffice.
+To relate the graph cluster basis to quantum mechan-
+ical matrix elements, we start from the expansion of
+
+
+18
+single-electron wave functions in a linear combination of
+atomic orbitals,
+Ψ(r) =
+X
+inlm
+cinlmψinlm(r) ,
+(69)
+with
+ψinlm(r) = Rnl(|r −ri|)Ylm(θ, ϕ) .
+(70)
+This expansion is commonly used for single-electron wave
+functions in density functional theory and also for the
+construction of many-electron wave functions.
+A.
+Overlap
+The overlap matrix elements give the most direct con-
+nection to the single-bond basis functions of ACE, as
+they depend on one interatomic vector only. The overlap
+matrix
+⟨in1l1m1|jn2l2m2⟩=
+Z
+dr ψ∗
+in1l1m1(r)ψjn2l2m2(r)
+(71)
+transforms under rotation of the structure, rj −ri →
+ˆR(rj −ri), as
+ˆR : ⟨in1l1m1|jn2l2m2⟩
+=
+X
+m′
+1m′
+2
+D(l1)∗
+m1m′
+1D(l2)
+m2m′
+2⟨in1l1m′
+1|jn2l2m′
+2⟩,
+(72)
+where the complex conjugation originates from the bra
+state.
+The product representation is reduced using
+Eq.(51), and the overlap matrix element becomes a linear
+combination of functions of the form of atomic orbitals,
+which in the terminology of ACE are the single-bond ba-
+sis functions ϕinlm(j) of Eq.(2),
+⟨in1l1m1|jn2l2m2⟩=
+X
+nlm
+Cnlm
+n1n2l1l2m1m2ϕinlm(j) ,
+(73)
+where the coefficients Cnlm
+n1n2l1l2m1m2 combine Clebsch-
+Gordan coefficients with radial expansion coefficients.
+The angular sum is finite, restricted by the selection rules
+|l1 −l2| ≤l ≤l1 + l2, m = m2 −m1 and even l + l1 + l2,
+while the sum over n is an expansion in the complete
+radial basis.
+In this sense the single-bond basis func-
+tions of ACE are the basis in which overlap matrix el-
+ements are expanded. Related derivations are given in
+Refs. [33, 160], and equivariant representations of multi-
+center matrix elements were developed in Refs. [129, 161].
+The selection rules leave only a few couplings.
+For
+l1 = l2 = 1, for example, only l = 0, 2 contribute, i.e. two
+independent radial functions. The number of allowed l,
+min(l1, l2) + 1, equals the number of independent two-
+center integrals in the Slater-Koster construction [162].
+For a single chemical species this gives no more than ten
+independent integrals up to d orbitals, and for two differ-
+ent species integrals such as sp and ps count separately.
+A two-center matrix element therefore involves few inde-
+pendent radial functions, which indicates why moderate
+numbers of basis functions suffice.
+B.
+Further matrix elements
+The expansion extends to other operators that are in-
+variant under simultaneous translation, rotation and in-
+version of all particle coordinates.
+The kinetic energy
+matrix elements, in Hartree atomic units, depend on
+rj −ri only and are expanded in the same single-bond
+basis functions
+⟨in1l1m1| −1
+2∇2|jn2l2m2⟩=
+X
+nlm
+T nlm
+n1n2l1l2m1m2ϕinlm(j) .
+(74)
+The Coulomb interaction with an ionic core of charge Zk
+at position rk adds a third center and leads to matrix
+elements on a (11) star graph,
+⟨in1l1m1|
+−Zk
+|r −rk||jn2l2m2⟩=
+X
+n3l3m3n4l4m4
+U n3l3m3n4l4m4
+n1n2l1l2m1m2 ϕin3l3m3(j)ϕin4l4m4(k) . (75)
+Two-particle four-center integrals are expanded on tree
+graphs, for example,
+⟨in1l1m1, i′n′
+1l′
+1m′
+1|
+1
+|r −r′||jn2l2m2, j′n′
+2l′
+2m′
+2⟩=
+X
+n3l3m3n4l4m4n5l5m5
+V n3l3m3n4l4m4n5l5m5
+n1n′
+1n2n′
+2l1l′
+1l2l′
+2m1m′
+1m2m′
+2
+× ϕin3l3m3(i′)ϕin4l4m4(j)ϕjn5l5m5(j′) ,
+(76)
+where r and r′ are the coordinates of the two electrons.
+Symmetrization over equivalent centers proceeds as dis-
+cussed in Sec. III. Fig. 11 a)-c) shows the graphs for the
+three types of matrix elements.
+The efficient evaluation of these three- and four-center
+integrals is a classical topic of quantum chemistry. Gaus-
+sian basis functions were introduced for exactly this pur-
+pose [163] and recursion relations enable their fast evalu-
+ation [164, 165]. Quantum chemistry further established
+that the four-center integral tensor is of low numerical
+rank, which is exploited in density fitting [166, 167],
+Cholesky decomposition [168] and tensor hypercontrac-
+tion [169].
+The integral tensors of quantum chemistry
+therefore compress well, which makes efficient tensor de-
+compositions of the expansion coefficients plausible, cf.
+Sec. IV D.
+C.
+Moments
+The moments theorem of Cyrot-Lackmann [170] re-
+lates the local density of states, and through it the energy,
+to the Hamiltonian matrix elements and is the starting
+
+
+19
+point of the bond-order potentials [134, 171–173]. In an
+orthonormal basis, the moments of the local density of
+states are sums over closed walks, i.e.
+hopping paths
+that return to the starting orbital.
+With the Hamil-
+tonian matrix elements abbreviated as Hinlm jn′l′m′ =
+⟨inlm| ˆH|jn′l′m′⟩, the moments read
+µ(N)
+inlm = ⟨inlm| ˆHN|inlm⟩
+=
+X
+Hinlm i1n1l1m1Hi1n1l1m1 i2n2l2m2
+· · · × HiN−1nN−1lN−1mN−1 inlm ,
+(77)
+where the sum extends over all intermediate states
+i1n1l1m1, . . . , iN−1nN−1lN−1mN−1.
+The moments are polynomials in the Hamiltonian ma-
+trix elements.
+These have the same symmetry as the
+overlap integrals and in two-center approximation are
+represented in the form of Eq.(73).
+The three- and
+four-center contributions are graph basis functions them-
+selves, so that the representation does not rest on the
+two-center approximation.
+The atomic orbitals of the
+LCAO expansion are not orthogonal, but L¨owdin or-
+thogonalization [174] restores orthonormality and pre-
+serves the transformation properties of the matrix ele-
+ments. Orthogonalization is not a two-center operation
+and introduces environment dependence in the matrix el-
+ements. This dependence is a function of the interatomic
+vectors and is again representable in the graph basis, in
+analogy to screened, environment-dependent matrix ele-
+ments [109, 110, 175].
+The closed walks return to atom i, while the graph ba-
+sis functions of Sec. III are trees. A closed walk that visits
+Nat atoms involves, however, only Nat −1 independent
+difference vectors, as many as a tree with Nat nodes has
+edges. A matrix element between atoms j and k away
+from the root depends on rk −rj = (rk −ri) −(rj −ri)
+and can be expanded in products of single-bond basis
+functions on the edges to the root, while revisited atoms
+appear as the self-interactions of Sec. IV B. In this way
+closed walks are represented by tree basis functions, as
+illustrated in Fig. 11 d) for the fourth moment, where the
+four-atom ring reduces to a (111) star. The restriction to
+acyclic graphs in Sec. III is therefore no formal limitation
+for the moments.
+The reduction also makes the required cutoff explicit.
+The single-bond basis on the edges to the root must reach
+every atom visited by the walk, and a closed walk of
+length N extends up to N/2 hops from the root. The
+moments of order N therefore require a cutoff of N/2
+times the range of the matrix elements. This quantifies
+the guideline of Sec. III, as large as necessary, since higher
+moments resolve finer features of the density of states and
+in turn require a larger cutoff.
+We illustrate the reduction for s orbitals with one or-
+bital per atom, where we suppress the indices l = m = 0
+and the radial index, Hij, and set the on-site levels to
+zero, Hii = 0. The matrix element depends only on the
+distance, Hij = H(rij) with rij = |rj −ri|, and is the
+single two-center integral for l1 = l2 = 0. The fourth
+moment collects the closed walks of length four,
+µ(4)
+i
+=
+X
+j1j2j3
+Hij1Hj1j2Hj2j3Hj3i
+=
+X
+j1
+H4
+ij1 +
+X
+j1̸=j2
+H2
+ij1H2
+ij2 +
+X
+j1, j2̸=i
+H2
+ij1H2
+j1j2
++
+X
+j1j2j3
+′
+Hij1Hj1j2Hj2j3Hj3i ,
+(78)
+the two-atom walk, the (11) star, the (12) path and
+the four-atom ring of Fig. 11 d), where the primed sum
+runs over pairwise distinct atoms i, j1, j2, j3. As Hij de-
+pends only on distance, every term can be expanded in
+the graph cluster basis.
+The first two terms combine
+into
+  P
+j1 H2
+ij1
+2, a power of the atomic base, Eq.(20),
+with the two-atom walk as the self-interaction j1 = j2 of
+Sec. IV B. The (12) path is a tree basis function that is
+evaluated recursively as in Sec. IV C.
+The hops j1 →j2 and j2 →j3 of the four-atom ring
+connect atoms away from the root and are expanded in
+single-bond functions of the edges to the root. The s-
+orbital matrix element carries no angular character of its
+own, and as |rj2 −rj1| depends only on the lengths of the
+two edges and the angle between them, the expansion is
+a simple Legendre series,
+H(|rj2 −rj1|) =
+X
+l
+Hl(rij1, rij2)Pl(ˆrij1 · ˆrij2) ,
+(79)
+with Legendre polynomials Pl, unit vectors ˆrij1 along
+rj1 −ri and coefficient functions
+Hl(u, v) = 2l + 1
+2
+Z 1
+−1
+H
+p
+u2 + v2 −2uvx
+
+Pl(x) dx .
+(80)
+Expanding the coefficient functions in the radial basis,
+Hl(u, v) = P
+nn′ H(l)
+nn′Rnl(u)Rn′l(v), and using the ad-
+dition theorem, Pl(ˆr · ˆr′) =
+4π
+2l+1
+P
+m Y ∗
+lm(ˆr)Ylm(ˆr′), the
+fourth moment factorizes into neighbor sums over the
+three edges,
+µ(4)
+i
+−
+ µ(2)
+i
+2 =
+X
+l1l2m1m2
+n1n′
+1n2n′
+2
+(4π)2 H(l1)
+n1n′
+1H(l2)
+n2n′
+2
+(2l1 + 1)(2l2 + 1)
+×
+X
+j1
+H(rij1)Rn1l1(rij1)Y ∗
+l1m1(ˆrij1)
+×
+X
+j2
+Rn′
+1l1(rij2)Rn2l2(rij2)Yl1m1(ˆrij2)Y ∗
+l2m2(ˆrij2)
+×
+X
+j3
+Rn′
+2l2(rij3)H(rij3)Yl2m2(ˆrij3) . (81)
+The right hand side is an expansion on the (111) star
+alone.
+The subtracted term
+ µ(2)
+i
+2 collects the walks
+through the root, j2 = i, i.e.
+the two-atom walk and
+
+
+20
+the (11) star, and as the square of an atomic-base entry
+it lies in the graph basis itself. With unrestricted sums
+the star expansion contains the (12) path as the coinci-
+dence j1 = j3, a self-interaction in the sense of Sec. IV B
+that in the graph basis without self-interactions belongs
+to the (12) tree, while terms with j1 = j2 or j2 = j3 van-
+ish with H(0) = 0. Products of radial functions and of
+spherical harmonics on the same edge are re-expanded in
+the single-bond basis, using Y ∗
+lm = (−1)mYl −m and the
+Gaunt coupling of Sec. V E, so that each neighbor sum
+becomes an entry of the atomic base, Eq.(20). All contri-
+butions to the fourth moment are thereby invariant con-
+tractions of atomic-base entries, P cv1v2v3Aiv1Aiv2Aiv3,
+i.e. explicit ACE basis functions of Eq.(19). A single ma-
+trix element thus generates two-, three- and four-body
+contributions to the moments and through them to the
+energy. For example, the second moment, µ(2)
+i
+= P
+j H2
+ij,
+is the density of the second-moment approximation of
+Sec. III C.
+The moments determine the local density of states,
+ninlm(E)
+=
+⟨inlm|δ(E −ˆH)|inlm⟩with µ(N)
+inlm
+=
+R
+ENninlm(E) dE and ni(E) = P
+nlm ninlm(E), and
+through it the bond energy,
+Ebond,i =
+Z EF
+(E −ϵi) ni(E) dE ,
+(82)
+the attractive part of the atomic energy in the tight-
+binding bond model [176], with the on-site level ϵi and the
+Fermi energy EF . For an atom-resolved energy the Fermi
+energy is replaced by local charge neutrality [134, 173].
+The bond energy is thereby an explicit function of the
+moments, and through them of closed walks and of graph
+cluster basis functions.
+The remaining repulsive con-
+tributions are pair potentials or functions of a density
+and are likewise representable in the graph basis.
+In
+this way the graph expansion of the energy is obtained
+from electronic structure theory. The coefficient tensor
+of the (111) star in the worked example is the product
+H(l1)
+n1n′
+1H(l2)
+n2n′
+2 of one matrix per hop, which makes plausi-
+ble that trained expansion coefficients compress equally
+well and supports the tensor decompositions of Sec. IV D.
+VII.
+FURTHER NUMERICAL ASPECTS
+Summary: Next to architecture and truncation,
+the implementation determines the efficiency. Single
+precision arithmetic is faster on GPUs and sufficient
+if the computation is organized such that numbers
+of comparable magnitude are operated on. On cur-
+rent hardware the cost is often set by memory access
+rather than by arithmetic, which favors dense opera-
+tions and explains part of the adoption of attention.
+Platform-specific code evaluates the same GRACE
+FIG. 11. Graphs for a) two-center matrix elements, b) three-
+center one-particle matrix elements, c) two-particle four-
+center matrix elements. d) The closed walks contributing to
+the fourth moment and their representation by tree graphs,
+the two-atom walk, the (11) star, the (12) path and the four-
+atom ring on a (111) star, cf. the s-orbital example in the
+text. In d) orange arrows are the hops of the walks and blue
+arrows the edges of the tree graphs.
+model about five times faster than the TensorFlow
+implementation. Learning forces directly instead of
+differentiating the energy is two to three times faster,
+but the learned forces are not conservative, so that
+the choice depends on the application.
+A.
+Single versus double precision
+The numerical simulation of physical and chemical sys-
+tems has traditionally relied on double-precision (FP64)
+arithmetic, with about 16 significant decimal digits.
+While single-precision (FP32) arithmetic, with about
+7 significant decimal digits, is often considered insuffi-
+ciently accurate for these simulations, modern GPU ar-
+chitectures execute single and mixed precision arithmetic
+substantially faster than double precision [177, 178], and
+mixed and single precision schemes have been used suc-
+cessfully in molecular dynamics [179, 180]. Single preci-
+sion suffices when the computation combines numbers of
+similar magnitude and small intermediate values do not
+matter. The GPU times in Fig. 13, for example, were
+obtained in single precision. The full speed-up from dou-
+ble to single precision is obtained only if the evaluation
+is limited by arithmetic rather than by memory access,
+which on current hardware often sets the cost, Sec. VII B.
+B.
+Memory access
+GPUs reach their nominal throughput only for oper-
+ations with high arithmetic intensity [181], with many
+floating point operations per byte loaded from memory,
+as in dense matrix multiplications.
+Sparse operations,
+in contrast, load scattered data for few operations. The
+
+
+21
+direct evaluation of Clebsch-Gordan couplings is there-
+fore slow beyond the operation count of Sec. V E, as the
+sparse contractions [182] are hard to organize in GPU
+memory [183]. Efficient implementations recast the cou-
+pling into dense matrix multiplications [152], generate
+specialized sparse or fused kernels [183–185] or evaluate
+the coupling on structured grids, where the cost is set by
+memory bandwidth [152].
+Transformer models consist almost entirely of dense
+products and match current hardware particularly well.
+Memory-aware implementations such as FlashAttention
+organize the computation to minimize data movement in
+the GPU memory hierarchy [186].
+This match to the
+hardware explains part of the adoption of attention in
+MLIPs, as attention adds no interactions that the com-
+plete basis does not represent, Sec. VIII.
+The advan-
+tage is, however, not fundamental. Equivariant GRACE
+models nonetheless reached the Pareto front of accuracy
+versus computational cost at the time of Ref. 94, so that
+built-in symmetry is no obstacle to efficiency.
+C.
+Platform-specific implementation
+The same model can be evaluated at very different
+speed, depending on its implementation. MLIPs are usu-
+ally trained and evaluated in general machine learning
+frameworks such as TensorFlow [187], PyTorch [188] or
+JAX [189], with compilers that generate generic code
+for the computational graph.
+Dedicated implementa-
+tions exist for several models, for example GPUMD for
+the neuroevolution potential (NEP) [180], DeePMD-kit
+and Allegro, with which simulations of a hundred million
+atoms and more were demonstrated [190, 191].
+The grace-runtime engine [192] separates training from
+deployment. GRACE models with one to three layers and
+ACE models are exported in a versioned format that is
+independent of the training framework and are evaluated
+without a machine learning framework, by code written
+directly in C++ for CPUs and with Kokkos [193] for
+NVIDIA and AMD GPUs. The code is specific to the
+platform, with hardware-optimized code for each archi-
+tecture, such as NVIDIA H200 or A100 GPUs, AMD
+GPUs or different CPUs. Compared with the TensorFlow
+implementation compiled with XLA, GRACE models are
+evaluated about five times faster on GPUs and CPUs
+(our benchmarks, unpublished), and for GRACE-1L and
+GRACE-2L simulations of tens of millions of atoms fit
+on a single GPU. The model and its accuracy are un-
+changed, and the gain is due to the implementation alone.
+Hardware-specific code used to be too laborious to write
+and maintain for most MLIPs. AI-assisted programming,
+with which the grace-runtime code was written, makes it
+practical.
+D.
+Forces from energy gradients versus force
+learning
+Automatic differentiation computes the forces as gra-
+dients of the energy, and the parameter derivatives for
+training, efficiently [194]. Instead of differentiating the
+energy one can also learn the forces on the atoms di-
+rectly, as a vectorial quantity expanded on each atom,
+Sec. V D.
+As the gradient evaluation is about two to
+three times more expensive than the evaluation of learned
+forces [195], several recent models learn the forces di-
+rectly [86, 196]. Empirically, directly force-learned mod-
+els sometimes report lower errors on energy and force
+benchmarks than force-conservative models [85, 196]. A
+plausible explanation is the additional flexibility of fit-
+ting forces independently, as in a conservative model the
+forces are fixed exactly by F i = −∇iE, whereas a non-
+conservative model fits energies and forces separately.
+Whether a speed-up by a factor of two to three out-
+weighs conservative forces depends on the application
+and its consistency requirements for forces. For example,
+force learning may be sufficient for some relaxations, al-
+though convergence of geometry optimization is not guar-
+anteed [195]. On the other hand, learned forces are not
+conservative, so that the work done along a path depends
+on the path and the energy is not conserved in molecu-
+lar dynamics, which affects many properties of atomistic
+systems [195].
+VIII.
+MACHINE LEARNING IN MLIPS
+Summary: We base our analysis on a complete
+linear basis expansion, which in principle represents
+any atomic interaction within its range.
+Machine
+learning in MLIPs can then be understood from the
+basis expansion and plays two roles,
+1. Non-linear functions of atomic properties pro-
+vide representations of the energy that con-
+verge faster and therefore are more accurate
+at a given number of basis functions than a
+linear basis expansion. Machine learning pro-
+vides efficient non-linear functions, on which
+the accuracy of state-of-the-art MLIPs relies.
+2. MLIPs have a large number of trainable pa-
+rameters. Machine learning provides loss func-
+tions, optimizers and autodifferentiation for
+problems with many parameters and enables
+efficient training of MLIPs, up to foundation
+models with millions of parameters.
+The representation therefore follows from the com-
+plete basis, and machine learning provides the non-
+linear functions and the technology for training and
+implementation.
+
+
+22
+A.
+Non-linear representations
+GRACE provides a complete linear basis expansion
+of the local and semi-local atomic environment.
+How-
+ever, non-linear functions of the basis expansion converge
+faster, so that fewer terms are needed for a given accu-
+racy, Sec. III C. Rotational symmetry constrains these
+non-linear functions. General non-linear functions do not
+commute with rotations, so that in equivariant models
+they are applied only to invariant scalars or as scalar
+gates that multiply equivariant features [12, 197], while
+equivariant non-linearity remains available in the form of
+Clebsch-Gordan coupled products, Sec. V D.
+This constraint motivates architectural choices. Net-
+works with gated non-linearities apply scalar gates to
+equivariant features, as in eSEN [85]. Attention-based
+networks weight graph edges with non-linear scalar
+scores, as in EquiformerV2 [30].
+Alternatively, rota-
+tional equivariance is not enforced in the architecture.
+For example, the Point Edge Transformer (PET) [31]
+does not organize its features into irreducible represen-
+tations, needs no Clebsch-Gordan coupling of products
+and applies general non-linear functions to all features.
+The shift towards attention is also driven by hardware,
+Sec. VII B.
+Transformer models generate many-atom interactions
+from a basic layer coupling that is repeated non-linearly
+and iteratively. The coupling is the attention score, at
+lowest order a three-body term of the expansion. The
+softmax makes the coupling non-linear within a layer,
+and stacking repeats it across layers. To make this ex-
+plicit, consider attention between the edges of atom i and
+take queries and keys in the simplest case as the edge vec-
+tors themselves, qij1 = rj1 −ri and kij2 = rj2 −ri, where
+the bold k denotes the key vector and is not to be con-
+fused with the channel index k. The attention score is
+then the scalar product of edge vectors, with the custom-
+ary scaling of the score by the inverse square root of the
+key dimension absorbed in the expansion coefficients,
+(rj1 −ri) · (rj2 −ri) = 4π
+3 |rj1 −ri||rj2 −ri|
+×
+1
+X
+m=−1
+Y ∗
+1m(ˆrij1)Y1m(ˆrij2) , (83)
+with unit vectors ˆrij1 along rj1 −ri and where the right
+hand side follows from the spherical harmonics addition
+theorem. The score is the cosine of the bond angle multi-
+plied by the two bond lengths, written as an invariant, m-
+summed product of two single-bond basis functions with
+l = 1 and the bond length as radial function, and sum-
+mation over neighbors yields invariant three-body atomic
+properties built from the atomic base, Eq.(20). The at-
+tention output for the edge from atom i to neighbor j1
+collects the values vij2 with softmax weights,
+yij1 =
+X
+j2
+exp (qij1 · kij2)
+P
+j3 exp (qij1 · kij3) vij2 ,
+(84)
+where all sums run over the neighbors of atom i.
+The exponential of the score, expanded in a power
+series, raises the angular resolution of the three-body
+terms. Contributions of arbitrary body order arise from
+the softmax normalization, with the reciprocal expanding
+into products of neighbor sums, and from stacking layers.
+The attention weight carries a free edge index and is a
+non-linear function of edge-resolved basis expansions. In
+the recursive evaluation, Eq.(47), it enters the sum over
+neighbors in the position of the single-bond basis func-
+tion ϕ(t)
+iv (j), while the attention values take the position
+of the messages φ(t)
+jk . Summed over the edges of atom
+i, the attention output takes the form of a non-linear
+function of atomic properties, Eq.(13).
+Linearly
+transformed
+queries
+and
+keys,
+qij1
+=
+W q(rj1−ri) and kij2 = W k(rj2−ri), add products of l =
+1 single-bond basis functions that are no longer invariant,
+as the score remains invariant only for W T
+q W k propor-
+tional to the unit matrix. More complex queries, keys and
+values lead to further non-linear many-body terms. This
+is within the closure of the span of the complete basis,
+as any permutation-invariant, square-integrable function
+of the atomic positions within the cutoff is representable
+by completeness, Eq.(7), and the power series provide
+the explicit low-order terms.
+Stacked attention passes
+these quantities along graph edges and maps onto the re-
+cursive, semi-local evaluation of Sec. IV F. In this sense
+transformer models applied to atomic interactions can
+be represented within GRACE, and, as the basis is com-
+plete before symmetrization, Sec. V G, this holds equally
+for models such as PET that do not enforce rotational
+invariance.
+Completeness therefore determines which interactions
+can be represented, and the parameters of attention
+determine how fast the truncated expansion converges.
+Overparameterization can support smooth interpola-
+tion [198], and we suggest that this is the role of the
+many parameters of attention in transformer MLIPs.
+B.
+Training and implementation
+Beyond the representation, machine learning con-
+tributes the technology for training and for implemen-
+tation, from loss functions and optimizers to autodiffer-
+entiation. The loss function determines which errors the
+model is trained to avoid. Squared errors are the most
+common choice for training MLIPs [2, 80],
+L =
+X
+n
+wn
+
+yn −y(0)
+n
+2
+,
+(85)
+where n indexes all training data, yn are predictions and
+y(0)
+n
+reference values, such as energies, forces on atoms
+and stresses. The weights wn set the relative contribu-
+tion of the different data, for example of energies against
+forces. The quadratic dependence means that data points
+with large errors, i.e. outliers, dominate the loss and its
+
+
+23
+gradient.
+If a few outliers are acceptable, a loss that
+grows only linearly for large errors is more appropriate
+L =
+X
+n
+wnf(yn −y(0)
+n ) ,
+(86)
+with the Huber loss [199]
+f(x) =
+(
+1
+2x2
+for |x| ≤∆,
+(|x| −1
+2∆)∆
+for |x| > ∆.
+(87)
+Here ∆is an empirical parameter at which the loss
+switches from quadratic to linear. The Huber loss has a
+discontinuous second derivative at |x| = ∆, whereas the
+pseudo-Huber loss [200, 201] has continuous derivatives
+of all orders,
+f(x) = ∆2 p
+1 + (x/∆)2 −1
+
+.
+(88)
+The loss is minimized with respect to thousands or
+millions of parameters, which is a difficult non-linear
+optimization.
+The Adam optimizer [202] and its vari-
+ants [203] are the standard choice, up to the founda-
+tion models with millions of parameters [92, 94]. Adam
+adapts the step size for each parameter individually, but
+this does not remove the influence of feature scales on
+conditioning and initialization, so that feature scaling
+and normalization remain important [204–206].
+In an
+MLIP this concerns, for example, per-atom energy shifts
+and scales and the magnitudes of messages across layers.
+Autodifferentiation
+frameworks
+such
+as
+Tensor-
+Flow [187], PyTorch [188] or JAX [189] propagate param-
+eter derivatives efficiently. However, across many layers
+the gradients may become too small for the optimizer,
+known as the vanishing gradient problem [207, 208].
+Shortcut or residual connections [209] then help to main-
+tain the gradient across the layers. Related is a readout
+from every layer, Ei = Ptmax−1
+t=0
+P
+k λ(t)
+k φ(t)
+ik , instead of
+the last layer only as in Eq.(48) [27, 94]. In a graph ex-
+pansion with two layers the outer layer then contributes
+to the energy directly and its coefficients receive a gradi-
+ent that does not pass through the recursion, which gives
+them more significance in the optimization.
+For these reasons the implementation of an MLIP can
+appear much more complex than the linear expansion
+Eq.(10) from which we started. Much of the variety of
+MLIPs is due to different non-linear representations and
+optimization strategies.
+IX.
+EXAMPLES
+Summary: Viewed from the complete basis ex-
+pansion, classical potentials are low-order expan-
+sions inside physically motivated non-linear embed-
+ding functions, local MLIPs truncate the expansion
+at higher order and terminate it linearly or with
+machine learning functions in place of the embed-
+ding, and semi-local message-passing MLIPs evalu-
+ate multi-layer graph expansions recursively with ex-
+plicit products or learned updates between the lay-
+ers. Fig. 1 and Table II summarize the mapping. We
+then compare accuracy, number of layers and num-
+ber of parameters on the Matbench Discovery leader-
+board, and error and GPU time for models trained
+on the same data.
+We show how to view selected MLIPs from the per-
+spective of a complete basis expansion in GRACE. Ta-
+ble II summarizes how the models of this section map
+onto the complete basis, grouped into classical poten-
+tials, local MLIPs on single-layer star graphs and semi-
+local message-passing MLIPs on multi-layer tree graphs.
+The last column of Table II states the mapping in the
+sense of representability, i.e.
+the functional form of a
+model lies within the basis or its closure, independent
+of the historical development of the model. Potentials
+with additional degrees of freedom, such as charge trans-
+fer and magnetism, extend the single-particle functions
+of the expansion, Sec. III E, where representative models
+are cited.
+Table II further lists the symmetry and the domi-
+nant non-linear ingredient of each model. Invariant mod-
+els carry only rotation-invariant internal features, while
+equivariant models carry features with angular character.
+In both cases the predicted energy is invariant by con-
+struction. For the models marked learned in the symme-
+try column, in contrast, the invariance is approximate,
+Sec. V G. Among these models, Orb is regularized by
+energy gradients with respect to rotations, and PET is
+trained with rotational data augmentation. The many-
+body column of Table II states how the many-body order
+is generated.
+In the models marked expl. it is gener-
+ated by explicit products of basis functions or equivari-
+ant features, with non-linear functions only of distances,
+as fixed embeddings, as scalar gates or in the readout.
+In the models marked learned the features are updated
+by learned networks, kernels, MLP updates or attention.
+This distinction sets the colors in Fig. 1.
+The truncation of each model is given by ν, lmax and
+L in Table II. Throughout this section and in Table II
+we call the number of atomic-base factors in a product
+or message, the order n in Eq.(46), the correlation order
+ν. The body order is then ν + 1. For message-passing
+models ν refers to the linear part of one layer update, be-
+fore any non-linear function, i.e. to the number of bonds
+multiplied in one term. The numbers in Table II refer
+to the parameterization given in parentheses after the
+model name, or to the Matbench Discovery entry [98]
+where listed, and their sources are given in Supplemen-
+tary Table S1.
+The truncation determines which many-body terms a
+model contains and which structures the model can dis-
+
+
+24
+tinguish.
+For polynomial layer updates, a tree graph
+with ν bonds at each node and L layers contains at most
+ν + ν2 + · · · + νL bonds, so that two layers with ν = 3
+give at most 13-body terms before the non-linear readout.
+Message passing with distance-only messages, lmax = 0
+as in SchNet, cannot distinguish certain pairs of distinct
+structures for any cutoff [101, 210]. Accuracy and com-
+putational cost, however, depend on training data, trun-
+cation and implementation and do not follow from the
+mapping alone.
+They are compared on the Matbench
+Discovery leaderboard, Fig. 12, for models trained on the
+same data, Fig. 13, and in Ref. [94].
+A.
+Accuracy, depth and model size
+Fig. 12 summarizes the Matbench Discovery leader-
+board [95, 98] in terms of the combined performance score
+(CPS). The CPS is a weighted sum of the discovery met-
+ric F1, the thermal conductivity error κSRME and the
+relaxation error RMSD,
+CPS = 0.5 F1 + 0.4 max (0, 1 −κSRME/2)
++ 0.1 0.15 −RMSD
+0.15
+,
+(89)
+where the last term is clamped to the interval [0, 1].
+Fig. 12 shows the distance to the perfect score, 1 −CPS,
+for the 62 fully scored models on the leaderboard, ac-
+cessed 15 November 2026. In the upper panel 1 −CPS is
+plotted over the date a model was added to the leader-
+board. An exponential fit to the Pareto front has a half
+time of 1.45 y. The fit describes the past data and is
+not a forecast.
+In the lower panel 1 −CPS is plotted
+over the number of model parameters. The number of
+message-passing layers of each model, indicated by the
+markers, was taken from the leaderboard metadata, the
+model papers or the released parameterizations.
+The
+highest-scoring
+models,
+among
+them
+DPA-
+4.1 [211], the variants of TACE with radial rotary at-
+tention [158, 212] and EquiformerV3 [213], have seven
+or more layers, followed by a three-layer GRACE model,
+a five-layer PET model [214] and a three-layer DPA-4.1
+model, with a CPS 1.4 to 2.0 percent below that of the
+best model. GRACE-3L extends the GRACE foundation
+models of Ref. 94 that contain up to two layers, and is
+listed on the leaderboard [98].
+GRACE-3L has three layers with a cutoff of 6 ˚A each.
+In every layer, a small non-linear network maps ten radial
+basis functions together with a 64-dimensional chemical
+embedding onto 64 radial channels. The angular basis
+and the equivariant messages extend to lmax = 4, and
+products of the atomic base up to fourth order, ν = 4,
+are formed in tensor-decomposed form with 64 to 128
+channels.
+Invariant features of all three layers enter a
+small non-linear readout. With 42.1 million parameters
+for 89 elements, the model was trained on OMat24 and
+fine-tuned on sAlex [62] and MPtrj [29], as the two-layer
+models of Ref. 94.
+The interaction range of GRACE-3L is smaller than
+that of the models with seven to ten layers by roughly the
+ratio of layer counts at comparable cutoffs. The bench-
+mark therefore provides no evidence that the large atomic
+regions covered by models with many layers are required
+for a CPS within two percent of the best model, in line
+with the guideline of Sec. III that the graph should be as
+compact as possible and as large as necessary. The same
+holds for the number of parameters. The Pareto front
+in the lower panel of Fig. 12 reaches 1 −CPS ≈0.1 at
+5 × 106 parameters, with the three-layer DPA-4.1 model,
+and models with up to 7 × 108 parameters improve on
+it only marginally. Among the components of the CPS,
+κSRME, which probes anharmonic phonons, differs most
+between models, and the leading values of κSRME ≈0.06–
+0.13 are reached by models with three to ten layers.
+However, Matbench Discovery tests bulk inorganic
+crystals only.
+It does not probe molecules, interfaces,
+liquids or long-range interactions, for which the required
+size of the atomic region may differ, and broader bench-
+marks address some of these [215, 216].
+B.
+Accuracy versus computational cost and model
+complexity
+Computational efficiency is meaningful only at a given
+accuracy [108, 217].
+At comparable model size, fewer
+layers mean lower computational cost. With two layers
+the GRACE foundation models reach accuracy close to
+that of leaderboard models with many more layers, and
+in Ref. 94 they lie on the Pareto front of accuracy versus
+computational cost among the foundation MLIPs com-
+pared there.
+Because the complete basis can be truncated in the
+number of layers, the number of basis functions and the
+body order, Sec. IV, a single basis spans a continuous
+range from fast to accurate models. Typically, basis set-
+tings are chosen ad hoc before a model is trained. For the
+GRACE-WARP models (Y.L., A.B. and R.D., in prepa-
+ration), instead, all settings and parameters were opti-
+mized to reach a given error at the highest possible speed,
+so that the models lie along the Pareto front of error and
+speed, Fig. 13. The foundation model NEP89 [96], which
+feeds selected ACE basis functions into a neural network,
+Sec. IX D 1, and the equivariant DPA4C model [218] ap-
+proach the computational cost of empirical potentials. A
+comparison with these models on the same datasets is
+left to a separate paper in preparation.
+Fig. 13 compares GRACE-WARP models with one and
+two layers to standard GRACE models with two layers.
+All models were trained from scratch for 250 epochs on
+each of the same five DFT datasets, which cover carbon,
+Al–Li, water, ethanol and a high-entropy alloy, and the
+settings of the GRACE-WARP models were optimized
+on these datasets. The relative error combines the energy
+
+
+25
+Oct 22
+Apr 23
+Oct 23
+Apr 24
+Oct 24
+Apr 25
+Oct 25
+Apr 26
+Oct 26
+Date added
+0.1
+0.15
+0.2
+0.3
+0.5
+1
+CPS
+1L
+2L
+3L
+4-6L
+7L+
+GRACE in red
+Pareto front
+Fit (t1/2=1.45 yr)
+106
+107
+108
+109
+Number of parameters
+0.1
+0.15
+0.2
+0.3
+0.5
+1
+CPS
+FIG. 12.
+Distance to the perfect combined performance
+score, 1 −CPS, Eq.(89), for the 62 fully scored models on
+the Matbench Discovery leaderboard, accessed 15 November
+2026 [95, 98]. Top: 1 −CPS over the date a model was added
+to the leaderboard, with the Pareto front in blue and an expo-
+nential fit to the front. Bottom: 1 −CPS over the number of
+model parameters. Markers indicate the number of message-
+passing layers. GRACE models are shown in red.
+and force errors over the datasets,
+1
+5
+X
+s
+1
+2
+∆Es
+∆Eref
+s
++ 1
+2
+∆Fs
+∆F ref
+s
+
+,
+(90)
+where ∆Es and ∆Fs are the mean absolute energy and
+force errors on the held-out validation set of dataset s af-
+ter removal of outlier structures.
+The reference is the
+most accurate model, GRACE-2L (large).
+The GPU
+time is for LAMMPS with Kokkos in single precision on
+one NVIDIA L40S and bcc W with 128 000 atoms. It is
+given relative to the GPU time of the reference, 714 ms
+per molecular dynamics step or 5.6 µs per atom and step.
+With increasing model size the error decreases along
+a single front. The fastest single-layer model has about
+three times the error of the reference at 0.5% of the GPU
+time, or 0.03 µs per atom and step, and the largest two-
+layer GRACE-WARP model has an error within 10% of
+the error of the reference at about a quarter of the GPU
+time.
+For these datasets, the choice between fast and
+accurate models is therefore a choice of truncation within
+one basis.
+0.003
+0.01
+0.03
+0.1
+0.3
+1
+Relative GPU time
+1
+1.5
+2
+3
+Relative error
+nano
+small
+medium
+small
+medium
+large
+medium
+large
+GRACE-WARP 1L
+GRACE-WARP 2L
+GRACE 2L
+FIG. 13. Relative error, Eq.(90), versus relative GPU time
+for GRACE-WARP models with one (blue) and two (orange)
+layers and standard GRACE models with two layers (grey),
+trained on the same five datasets. Point labels give the model
+size. Error and GPU time are relative to GRACE-2L (large),
+see Sec. IX B.
+C.
+Classical potentials
+Second-moment,
+effective medium theory (EMT),
+embedded-atom method (EAM) and Finnis-Sinclair (FS)
+potentials [46–48, 106] can all be obtained by inserting
+a lowest-order, two-body ACE into non-linear embed-
+ding functions. Potentials with angular terms can also
+be cast in the form of ACE, as shown for the modi-
+fied embedded-atom method (MEAM) [105] in Ref. 14,
+and the bond order of the Tersoff potential [49] follows
+from the lowest-order bond-order potential [172].
+The
+non-linear embedding functions are derived from density
+functional theory or from the lowest-order tight-binding
+approximation.
+The second-moment approximation of
+tight-binding gives the square-root form of the embed-
+ding function [45, 48], and the embedding functions de-
+rived from density functional theory are likewise concave.
+
+
+26
+TABLE II. Selected MLIPs viewed through the complete ACE/GRACE basis, grouped into classical potentials, local MLIPs
+and semi-local message-passing MLIPs, see Sec. IX. In the symmetry column, O(3) and SO(3) denote equivariant features,
+with SO(3) for equivariance under rotations without parity, Cart. denotes Cartesian tensors, and learned denotes symmetry
+encouraged by data augmentation or gradient regularization. The non-linearity column lists the dominant non-linear ingredient.
+The many-body column states whether the many-body order is generated by explicit products (expl.) or by learned feature
+updates (learned). ν is the correlation order of one layer update, and for local models the maximum order of the basis or
+descriptor. lmax is the highest angular momentum of the angular basis, of equivariant features or of the angular functions
+inside invariant features, for Cartesian models the maximum tensor rank, for SNAP 2Jmax and for HDNNP the exponent ζ of
+the angular symmetry functions, which contain Legendre polynomials up to l = ζ. L × rc gives the number of layers, i.e. of
+sums over neighbors carried out in sequence, and the cutoff in ˚A, with a separate three-body, angular or interaction cutoff in
+parentheses, and L = 1 for local models. A dash indicates that no angular basis is built in. Low rank denotes restricted tensor-
+decomposition channels, gated denotes non-linear scalar weighting of edges or features, line graph denotes message passing
+between bonds, and MoLE a mixture of linear experts. OAM denotes training on OMat24, sAlex and MPtrj, and MP training
+on the Materials Project.
+Model
+Symmetry
+Non-linearity
+Many-body
+ν
+lmax
+L × rc
+Maps onto
+Classical potentials
+EAM (Cu) / FS / EMT
+invariant
+embedding F
+expl.
+1
+0
+1 × 5.5
+2-body ACE + embedding
+Tersoff (Si) / MEAM
+invariant
+bond order /
+embedding F
+expl.
+2
+∞/ 3 1 × 3.2 / screened
+3-body ACE + non-linear
+function
+Local descriptors and MLIPs
+ACE (PACE, Cu)
+invariant
+linear or FS-like F
+expl.
+6
+6
+1 × 7.4
+local basis, truncated
+HDNNP (Si) / ANI (1x)
+invariant
+neural network
+learned
+2
+ζ
+1 × 6 / 1 × 5.2 (3.5) 2-/3-body ACE →NN
+SOAP–GAP (Si)
+invariant
+kernel
+learned
+2
+12
+1 × 5
+3-body ACE →kernel
+SNAP / qSNAP (Ta)
+invariant
+linear / quadratic
+expl.
+3 / 6
+6 / 8
+1 × 4.7 / 1 × 5.6
+4-body ACE / its square
+MTP (level 16)
+invariant,
+Cart.
+linear
+expl.
+4
+6
+1 × 5.2
+ACE (Cartesian)
+NEP (NEP89)
+invariant
+neural network
+learned
+4
+4
+1 × 6 (5)
+selected ACE →NN
+DeepPot-SE (Cu)
+invariant
+fitting network
+learned
+2
+1
+1 × 6
+3-body ACE (l ≤1) →NN
+Allegro (OAM-L)
+SO(3)
+latent MLPs
+expl.
+5
+3
+1 × 7
+edge-resolved star ACE
+Semi-local, message passing
+GRACE (2L-OAM /
+3L-OAM-L)
+O(3)
+MLP embedding
+expl.
+4
+4
+2 × 6 / 3 × 6
+graph basis, truncated
+NequIP (OAM-L) /
+SevenNet (0)
+SO(3) /
+O(3)
+gate
+expl.
+1
+3 / 2
+6 × 6 / 5 × 5
+recursive GRACE
+PaiNN
+O(3)
+scalar MLPs,
+vector gating
+expl.
+1
+1
+3 × 5
+recursive GRACE (l ≤1)
+multi-ACE / MACE
+(MP-0)
+O(3)
+radial MLPs,
+readout
+expl.
+3
+3
+2 × 6
+recursive GRACE /
+multi-ACE
+SchNet (MP)
+invariant
+filter network
+learned
+1
+0
+6 × 5
+recursive GRACE
+(two-body)
+ml-ACE (revMD17)
+invariant
+tanh of scalar
+updates
+expl.
+3
+4
+4 × 4
+subset of multi-ACE
+M3GNet
+invariant
+gated MLP
+learned
+2
+2
+3 × 5 (4)
+low-rank multi-ACE
+MatterSim (v1-5M)
+invariant
+gated MLP
+learned
+2
+3
+4 × 5 (4)
+low-rank multi-ACE
+DimeNet / GemNet-Q
+invariant
+bilinear, MLP
+learned
+2 / 3
+6
+6 × 5 / 4 × 5 (10)
+recursive GRACE
+(three-/four-body)
+CHGNet (0.3.0)
+invariant
+gated MLP
+learned
+2
+15
+4 × 6 (3)
+low-rank multi-ACE +
+magmom target
+CACE (HEA25)
+O(3), Cart.
+products
+expl.
+3
+3
+2 × 4.5
+GRACE (Cartesian)
+TACE (OAM-L)
+SO(3),
+Cart.
+products
+expl.
+2
+5
+5 × 6
+ACE/GRACE (Cartesian)
+TensorNet (SPICE)
+O(3), Cart.
+matrix products
+expl.
+2
+2
+2 × 10
+GRACE (Cartesian, low
+rank)
+eSEN (30M-OAM)
+SO(3)
+gating
+expl.
+1
+3
+10 × 6
+gated recursive GRACE
+EquiformerV2 (M) / V3
+(OAM)
+SO(3)
+attention
+learned
+1
+6 / 4
+10 × 12 / 7 × 6
+attention-weighted GRACE
+SO3krates
+O(3)
+Euclidean
+attention
+learned
+1
+3
+3 × 5
+attention-weighted GRACE
+UMA (S / M)
+SO(3)
+gating, MoLE
+expl.
+1
+2 / 4
+4 × 6 / 10 × 6
+gated recursive GRACE
+DPA-3 (3.1-3M)
+invariant
+MLP updates
+learned
+2
+–
+16 × 6 (4)
+line-graph GRACE approx.
+Orb (v3)
+learned
+MLP updates
+learned
+1
+3
+5 × 6
+non-linear GRACE approx.
+PET (OAM-XL)
+learned
+attention
+learned
+1
+–
+5 × 10
+attention-weighted GRACE
+
+
+27
+D.
+Local descriptors and MLIPs
+1.
+HDNNP, ANI, DP and NEP
+The
+high-dimensional
+neural
+network
+potential
+(HDNNP) builds on atom-centered symmetry functions
+(ACSF) [2, 76], which are two- and three-body invari-
+ants and can be expanded in two-body and three-body
+ACE. The angular functions that contain the neighbor-
+neighbor distance require a series expansion of the
+exponential, analogous to the expansion of the attention
+score in Sec. VIII A. The neural network then acts as
+the non-linear function F that takes several invariant
+ACE properties φ(n)
+i
+(n = 1, 2, . . . ) as input. The ANI
+models [8] are HDNNP-type potentials for molecules and
+rest on the same construction with modified symmetry
+functions.
+The Deep Potential (DP) [10] refers the neighbor coor-
+dinates of each atom to a local frame and maps them to
+the atomic energy with a deep neural network. DeepPot-
+SE [219] replaces the frame by an embedding network
+of radial functions.
+The resulting invariant descriptor
+contains distances and angles, corresponding to two- and
+three-body ACE, and a fitting network acts as F. The
+DPA models extend this construction to message passing
+and are discussed with the semi-local models.
+The neuroevolution potential (NEP) [77] combines
+Chebyshev radial functions with three-body angular
+terms of ACE type, and later versions add four- and five-
+body ACE terms [180]. These descriptors serve as input
+to a neural network acting as F. The name NEP derives
+from training with a natural-evolution strategy in place
+of gradient descent.
+2.
+SOAP-GAP
+The smooth overlap of atomic positions (SOAP) de-
+scriptor [74] can be cast directly into ACE [14, 138], and
+the SOAP power spectrum corresponds to three-body
+invariants (correlation order two).
+The Gaussian pro-
+cess [4] or any other kernel may then be viewed as the
+non-linear function F for the prediction of atomic ener-
+gies.
+3.
+SNAP
+The Spectral Neighbor Analysis Potential (SNAP) [5]
+and its quadratic extension (qSNAP) [220] build on
+the bispectrum of the atomic density expanded in four-
+dimensional hyperspherical harmonics [4], corresponding
+to four-body invariants (correlation order three), and can
+be written directly in ACE [14, 26, 66].
+4.
+MTP
+The moment tensor potential (MTP) [6] builds on
+Cartesian moment tensors and can be transformed di-
+rectly into ACE [26, 66].
+5.
+Allegro
+Allegro [28] builds on iterated tensor products of equiv-
+ariant representations of the local environment.
+Al-
+though it stacks several tensor-product layers, these raise
+the body order of a single, strictly local expansion and do
+not pass information between atomic environments. In
+the message-passing sense Allegro is therefore a single-
+layer, local model. The energy is decomposed into edge
+contributions summed over neighbors, so that Allegro
+corresponds to an edge-resolved star-graph ACE. Ref. 28
+compares the structure of Allegro to star-graph ACE in
+detail and maps the tensor-product depth to the ACE
+body order.
+E.
+Semi-local, message-passing MLIPs
+Models with layer-wise operations polynomial in the
+atomic base are represented exactly by a finite GRACE
+expansion.
+Non-polynomial ingredients, such as soft-
+max attention or neural-network updates, are repre-
+sented in the closure of its span, i.e. as limits of con-
+vergent expansions in the sense of Sec. III B, as shown in
+Sec. VIII A. The non-linear updates can improve conver-
+gence, Secs. III C and VIII A.
+1.
+GRACE
+The complete basis of the graph atomic cluster expan-
+sion, Sec. III B, is the reference point of this subsection.
+Its recursive evaluation, Sec. IV F, is implemented in the
+gracemaker software [94].
+2.
+NequIP and SevenNet
+NequIP [25] builds on tensor field networks [12] and
+can be represented within GRACE as a model with two-
+body messages (correlation order one) in the linear part
+of each layer, so that higher body order arises from stack-
+ing layers and from the gate non-linearity. SevenNet [67]
+is an implementation of the NequIP architecture for par-
+allel, large-scale molecular dynamics.
+3.
+PaiNN
+PaiNN [20] passes invariant and vectorial features be-
+tween atoms. The vector features carry l = 1 angular
+
+
+28
+information. Within GRACE, PaiNN is a recursive eval-
+uation with messages restricted to scalars and vectors.
+4.
+Multi-ACE and MACE
+Multi-ACE
+[34] inserts multi-body ACE messages
+into an equivariant graph neural network.
+Multi-ACE
+was obtained by combining ACE with NequIP, and it
+can equally be represented as a recursive evaluation of
+GRACE with additional design choices for the layer cou-
+pling. MACE [27] is a realization of multi-ACE with two
+layers of high body-order messages.
+5.
+SchNet
+SchNet [9] is one of the earliest deep message-passing
+potentials. It employs continuous-filter convolutions with
+filters that depend only on interatomic distances, so that
+each message is a rotationally invariant, two-body quan-
+tity. Angular information is built up only through succes-
+sive message-passing layers, and higher body orders also
+through the non-linear updates within each layer. Within
+GRACE, SchNet can be represented as a recursive evalu-
+ation restricted to invariant, two-body messages, related
+to ml-ACE, discussed below, but without explicit angular
+terms on each layer.
+6.
+ml-ACE
+ml-ACE [21] is a multi-layer message-passing poten-
+tial with full ACE expansions on each layer and scalar,
+non-linear updates as per-layer terminations, and it rep-
+resents a subset of multi-ACE and therefore of GRACE.
+Its layers model semi-local interactions in analogy to the
+relaxation of the electronic structure.
+7.
+M3GNet
+M3GNet [23] is restricted to three-body interactions
+(correlation order two), with the angular dependence ex-
+panded in m = 0 spherical harmonics of the bond an-
+gle, and generates higher-order many-body correlations
+with deep MLPs and recursive message passing. Sym-
+metry is incorporated through invariant features, such
+as interatomic distances and angles, without equivariant
+features. Within GRACE, M3GNet is a low-rank, non-
+linear multi-ACE approximation.
+8.
+MatterSim
+MatterSim [221] is a family of foundation models
+trained across elements, temperatures and pressures,
+with an invariant M3GNet backbone or a transformer-
+based Graphormer backbone.
+Within GRACE, the
+M3GNet backbone is a low-rank multi-ACE approx-
+imation and the Graphormer backbone an attention-
+weighted recursive evaluation, Sec. VIII A.
+9.
+Directional message passing
+DimeNet [17] and GemNet [19] pass messages between
+bonds, i.e.
+on the line graph, and include bond an-
+gles. The angular messages are three-body terms, and
+GemNet-Q adds dihedral angles, i.e. four-body terms.
+Within GRACE, both are recursive evaluations with in-
+variant three- or four-body messages.
+10.
+CHGNet
+CHGNet [29] is an invariant message-passing model
+trained on energies, forces, stresses and magnetic mo-
+ments.
+The magnetic moments are read out from the
+node features by a linear projection, so that training on
+them constrains the node features to carry information
+on the local charge state. Within GRACE, CHGNet is
+a low-rank multi-ACE with node features supervised by
+scalar atomic quantities, a variant of the node variables
+of Sec. III E.
+11.
+CACE
+The Cartesian Atomic Cluster Expansion (CACE) im-
+plements ACE in Cartesian coordinates [32], analogous
+to MTP. It further includes message passing, typically
+with at most one message-passing step, and in this way
+can be represented within GRACE.
+12.
+TACE
+The Tensor Atomic Cluster Expansion (TACE) imple-
+ments ACE and GRACE with Cartesian tensors [158].
+The irreducible Cartesian components carry the parity
+of their tensor rank, so that TACE is in principle equiv-
+ariant under the full orthogonal group O(3), including
+inversion, while the published models are implemented
+with SO(3).
+13.
+TensorNet
+TensorNet
+[151]
+is
+an
+O(3)-equivariant
+message-
+passing model built on Cartesian tensors of rank zero,
+one and two. The rank-two tensors are decomposed into
+scalar, vector and symmetric traceless parts.
+Within
+GRACE, TensorNet is a Cartesian recursive evaluation
+with tensors of rank up to two.
+
+
+29
+14.
+eSEN, EquiformerV2 and EquiformerV3
+eSEN
+[85]
+applies
+scalar
+gates
+to
+equivariant
+features
+and
+provides
+conservative
+forces,
+while
+EquiformerV2 [30] weights graph edges with scalar
+attention scores and adds non-linear activations on the
+sphere.
+In both cases the non-linear scalar weight-
+ing adds many-atom interactions to those generated
+by stacking the equivariant products, in analogy to
+the
+non-linear
+embeddings
+of
+classical
+potentials.
+EquiformerV3
+[213]
+changes
+the
+normalization
+and
+the activations of EquiformerV2 and reduces its com-
+putational cost.
+Within GRACE, eSEN is a gated
+recursive evaluation, and EquiformerV2 and V3 are
+attention-weighted recursive evaluations.
+15.
+SO3krates
+SO3krates [222] combines sparse equivariant features
+with self-attention and separates invariant from equiv-
+ariant information to avoid tensor products.
+Within
+GRACE, SO3krates is a recursive evaluation with
+attention-weighted, low-rank equivariant messages.
+16.
+UMA
+UMA [93] is a family of foundation models trained on
+several large datasets, built on the eSEN backbone with
+a mixture of linear experts. The expert weights are com-
+bined once per structure from global information, so that
+a single recursive evaluation with structure-dependent
+coefficients is carried out. Within GRACE, UMA is a
+gated recursive evaluation.
+17.
+DPA-3
+DPA-3 [88] updates invariant node, edge and angle fea-
+tures along a line-graph series, so that each layer carries
+three-body terms (correlation order two), and higher-
+order interactions are generated by non-linear MLP up-
+dates and by stacking layers, sixteen in the reference
+model. Within GRACE, DPA-3 is an invariant line-graph
+approximation of the complete expansion.
+Attention-
+based descriptors were introduced with the predecessors
+DPA-1 [223] and DPA-2 [224].
+18.
+Orb
+Orb-v3 [86] is a non-equivariant message-passing net-
+work with MLP updates on a graph-network backbone,
+with edge features built from radial Bessel functions and
+spherical harmonics.
+Rotational symmetry is encour-
+aged by a gradient-based regularization that penalizes
+the change of the energy under an infinitesimal rotation,
+Sec. V G. Within GRACE, Orb-v3 is a non-linear ap-
+proximation of the complete expansion without built-
+in symmetrization.
+Orb-v3 prioritizes computational
+speed and is available in conservative variants as well as
+variants with directly predicted, non-conservative forces,
+Sec. VII D.
+19.
+PET
+The Point Edge Transformer (PET) [31] is a trans-
+former on edges that is not constructed to be rotationally
+equivariant. Symmetry is restored by exact symmetriza-
+tion or approximately by data augmentation, Sec. V G.
+Its attention acts on edge tokens built from linear maps of
+the displacement vectors, so that the lowest-order score
+generalizes the invariant three-body product with l = 1
+of Sec. VIII A. PET can therefore be represented within
+GRACE as an attention-weighted recursive evaluation.
+The attention scores act as non-linear weights of the mes-
+sages, and ν = 1 in Table II therefore refers to the val-
+ues. PET-MAD [35] and PET-OAM [214] are foundation
+models built on PET.
+X.
+SUMMARY AND OUTLOOK
+Efficiency decides how many atoms and time steps
+a simulation at near quantum mechanical accuracy can
+cover. This review therefore took efficiency as its guide-
+line and represented MLIPs in a complete basis expan-
+sion, ACE and its graph generalization GRACE, to com-
+pare them on a common footing. The expansion is canon-
+ical, built from products of single-particle functions on
+the edges and nodes of a graph. Because complete bases
+are related by linear transformations, the organization of
+MLIPs does not depend on ACE and GRACE as partic-
+ular methods.
+Within the expansion, local and semi-local MLIPs dif-
+fer in their graphs. Local MLIPs, in which an atom inter-
+acts directly with the atoms inside its cutoff sphere, are
+built on star graphs, and the expansion on star graphs is
+ACE. Semi-local MLIPs relay interactions through inter-
+mediate atoms and are built on tree graphs with several
+layers. For efficiency the tree graphs are evaluated recur-
+sively, which reproduces message passing and is closely
+related to multi-ACE [34]. Therefore, classical potentials
+such as the embedded-atom method and local MLIPs can
+be represented within ACE, and most message-passing
+MLIPs, such as NequIP and MACE, within recursive
+GRACE or multi-ACE. Seen from the complete basis,
+physically motivated and data-driven MLIPs are less dif-
+ferent than they appear.
+Both are represented in the
+same basis and differ in how they terminate the expan-
+sion with non-linear functions, how they couple layers
+and how they are optimized, which helps to explain why
+
+
+30
+they often reach comparable accuracy when trained on
+the same data.
+The cost of a naive evaluation of the expansion grows
+steeply with system size and model complexity. Several
+of the steps that reduce this cost are well established.
+The decomposition of the energy into atomic contribu-
+tions has been used for interatomic potentials for more
+than forty years, and the density trick makes the cost
+linear in the number of neighbors. Recursive evaluation
+with tensor decomposition at fixed rank makes the cost
+linear also in the number of basis functions, graph layers
+and body order, and the cost of chemistry is constant in
+practice. For each of these reductions we know of essen-
+tially one solution, and an efficient model has to adopt
+all of them. This is why the requirements of efficiency
+leave only a narrow design space and why the majority
+of efficient MLIPs follow a single strategy.
+The energy is invariant under translation, rotation, in-
+version and the exchange of atoms of the same chemical
+species, and we built these symmetries into the expansion
+exactly, which saves expansion coefficients and training
+data. The cost of the Clebsch-Gordan coupling has been
+identified as a bottleneck and has motivated giving up
+exact rotational symmetry. However, the coupling can
+be contracted from l5
+max to l3
+max operations [152], and
+efficiency therefore gives no reason to give up exact rota-
+tional symmetry or spherical harmonics.
+The single-bond and single-atom basis functions of the
+expansion are adapted to the physics of bond formation
+and build on decades of electronic structure theory. We
+showed that overlap and Hamiltonian matrix elements
+take the form of single-bond basis functions, and that,
+following the moments theorem of Cyrot-Lackmann, the
+moments of the electronic density of states unfold into
+closed walks that reduce to tree graphs.
+Through the
+moments, the bond energy becomes an explicit function
+of the graph cluster basis functions, and the small number
+of independent two-center integrals indicates why mod-
+erate numbers of basis functions suffice.
+Next to architecture and truncation, the implemen-
+tation determines the efficiency.
+On current hardware
+the cost is often set by memory access rather than by
+arithmetic, which is why the Clebsch-Gordan coupling
+is recast into dense matrix multiplications and which
+explains part of the adoption of attention in MLIPs.
+Platform-specific code, which AI-assisted programming
+makes practical, evaluates GRACE models about five
+times faster than the TensorFlow implementation at un-
+changed accuracy, Sec. VII C.
+In the complete basis expansion, machine learning
+plays two roles. Non-linear functions of the basis expan-
+sion, from the square root of the Finnis-Sinclair potential
+to neural networks, converge faster than the linear expan-
+sion, and machine learning provides efficient non-linear
+functions, which we related explicitly to the basis expan-
+sion. Transformer models applied to atomic interactions,
+for example, can be represented within GRACE, with or
+without built-in rotational symmetry. Machine learning
+further provides loss functions, optimizers and autodiffer-
+entiation for training models with millions of parameters.
+Early MLIPs such as the HDNNP used a neural network
+to generate many-atom interactions from two- and three-
+body descriptors. ACE and GRACE instead construct
+the many-body basis functions explicitly, and non-linear
+functions of the expansion improve its convergence. Both
+routes represent the energy in the same complete expan-
+sion, and they differ in how the many-body terms are
+generated and in how many parameters they need for a
+given accuracy.
+Because efficiency is meaningful only at a given accu-
+racy, we compared accuracy and cost. On the Matbench
+Discovery leaderboard [95, 98], the ten best models have
+three to ten layers and five million to more than seven
+hundred million parameters, Fig. 12. The model with the
+fewest parameters has three layers and scores about two
+percent below the best model, which has about twenty
+times as many. The benchmark therefore provides no ev-
+idence that large atomic regions or many parameters are
+required for a CPS within two percent of the best model.
+However, Matbench Discovery tests bulk inorganic crys-
+tals, and the required size of the atomic region may differ
+for molecules, interfaces, liquids or long-range interac-
+tions. For training on the same datasets, the GRACE
+models in Fig. 13 show that one basis spans more than
+two orders of magnitude in GPU time, so that for these
+datasets the choice between a fast and an accurate model
+is a choice of truncation.
+Independent of the architecture, the accuracy of an
+MLIP is bounded by the diversity and quality of its train-
+ing data. Generation strategies such as SMAX [64] and
+ASSYST [65], datasets such as MAD [35], and reference
+data beyond DFT, up to coupled cluster accuracy, raise
+this bound.
+Beyond the scope of this review, long-range electrostat-
+ics, charge transfer, magnetism and excited states are ac-
+tive fields of research. The expansion includes additional
+degrees of freedom by extending its single-particle func-
+tions, Sec. III E, and first models are available, such as
+charge-constrained ACE [120], magnetic ACE [118] and
+latent Ewald summation [126, 127].
+ACKNOWLEDGMENTS
+We
+acknowledge
+funding
+from
+the
+Deutsche
+Forschungsgemeinschaft
+(DFG,
+German
+Research
+Foundation)
+through
+SFB
+1394,
+project
+number
+409476157, subproject A06, and through SFB 1625,
+project number 506711657, subproject A03. The funders
+played no role in the design of the study, the analysis and
+interpretation of data, or the writing of this manuscript.
+
+
+31
+DATA AVAILABILITY
+No new training data were generated in this work. The
+Matbench Discovery data in Fig. 12 are publicly avail-
+able from the leaderboard [98]. The GRACE-3L model
+of Sec. IX is publicly available at https://huggingface.
+co/AMS-ICAMS-RUB/grace-foundation-models.
+The
+sources of the entries in Table II are listed in the Supple-
+mentary Information. The data underlying Figs. 12 and
+13, including the layer counts of the leaderboard models
+and their sources, are available from the corresponding
+author upon reasonable request.
+CODE AVAILABILITY
+The GRACE and ACE models discussed in this
+work are implemented in gracemaker, https://github.
+com/ICAMS/grace-tensorpotential, and pacemaker,
+https://github.com/ICAMS/python-ace.
+The grace-
+runtime engine of Sec. VII C is available at https://
+github.com/ICAMS/grace-runtime.
+COMPETING INTERESTS
+Y.L., A.B. and R.D. hold equity interests in ACEworks
+GmbH, a company that provides services related to ACE
+and GRACE interatomic potentials. The authors declare
+no other competing interests.
+AUTHOR CONTRIBUTIONS
+R.D. wrote the original draft.
+A.B. and Y.L. car-
+ried out the parameterization of the three-layer GRACE
+model, GRACE-3L. All authors contributed to reviewing
+and editing the manuscript.
+USE OF AI TOOLS
+The authors used the large language models Claude
+Opus 5.5 and Claude Fable 5.2 (Anthropic) to check the
+text for consistency, to check citations against the cited
+sources and to suggest formulations.
+The authors re-
+viewed and edited all suggestions and take full responsi-
+bility for the content of the manuscript.
+[1] S. Manzhos and T. Carrington, Using neural networks
+to represent potential surfaces as sums of products, The
+Journal of Chemical Physics 125, 194105 (2006).
+[2] J.
+Behler
+and
+M.
+Parrinello,
+Generalized
+Neural-
+Network Representation of High-Dimensional Potential-
+Energy Surfaces, Physical Review Letters 98, 146401
+(2007).
+[3] B. J. Braams and J. M. Bowman, Permutationally in-
+variant potential energy surfaces in high dimensionality,
+International Reviews in Physical Chemistry 28, 577
+(2009).
+[4] A. P. Bart´ok, M. C. Payne, R. Kondor, and G. Cs´anyi,
+Gaussian Approximation Potentials: The Accuracy of
+Quantum Mechanics, without the Electrons, Physical
+Review Letters 104, 136403 (2010).
+[5] A. Thompson, L. Swiler, C. Trott, S. Foiles, and
+G. Tucker, Spectral neighbor analysis method for auto-
+mated generation of quantum-accurate interatomic po-
+tentials, Journal of Computational Physics 285, 316
+(2015).
+[6] A. V. Shapeev, Moment Tensor Potentials: A Class of
+Systematically Improvable Interatomic Potentials, Mul-
+tiscale Modeling & Simulation 14, 1153 (2016).
+[7] S. Chmiela, A. Tkatchenko, H. E. Sauceda, I. Poltavsky,
+K. T. Sch¨utt, and K.-R. M¨uller, Machine learning of ac-
+curate energy-conserving molecular force fields, Science
+Advances 3, e1603015 (2017).
+[8] J. S. Smith, O. Isayev, and A. E. Roitberg, ANI-1: an
+extensible neural network potential with DFT accuracy
+at force field computational cost, Chemical Science 8,
+3192 (2017).
+[9] K. T. Sch¨utt,
+H. E. Sauceda,
+P.-J. Kindermans,
+A. Tkatchenko, and K.-R. M¨uller, SchNet – a deep
+learning architecture for molecules and materials, The
+Journal of Chemical Physics 148, 241722 (2018).
+[10] L. Zhang, J. Han, H. Wang, R. Car, and W. E, Deep
+Potential Molecular Dynamics: A Scalable Model with
+the Accuracy of Quantum Mechanics, Physical Review
+Letters 120, 143001 (2018).
+[11] F. A. Faber, A. S. Christensen, B. Huang, and O. A. von
+Lilienfeld, Alchemical and structural distribution based
+representation for universal quantum machine learning,
+The Journal of Chemical Physics 148, 241717 (2018).
+[12] N. Thomas, T. Smidt, S. Kearnes, L. Yang, L. Li,
+K. Kohlhoff, and P. Riley, Tensor field networks:
+Rotation- and translation-equivariant neural networks
+for 3D point clouds (2018), arXiv:1802.08219.
+[13] N. Lubbers, J. S. Smith, and K. Barros, Hierarchical
+modeling of molecular energies using a deep neural net-
+work, The Journal of Chemical Physics 148, 241715
+(2018).
+[14] R. Drautz, Atomic cluster expansion for accurate and
+transferable interatomic potentials, Phys. Rev. B 99,
+014104 (2019), publisher: American Physical Society.
+
+
+32
+[15] B. Anderson, T. S. Hy, and R. Kondor, Cormorant: Co-
+variant molecular neural networks, in Advances in neu-
+ral information processing systems, Vol. 32, edited by
+H. Wallach, H. Larochelle, A. Beygelzimer, F. d’Alch´e-
+Buc, E. Fox, and R. Garnett (Curran Associates, Inc.,
+2019).
+[16] O. T. Unke and M. Meuwly, PhysNet: A Neural Net-
+work for Predicting Energies, Forces, Dipole Moments,
+and Partial Charges, Journal of Chemical Theory and
+Computation 15, 3678 (2019).
+[17] J. Gasteiger,
+J. Groß, and S. G¨unnemann, Direc-
+tional message passing for molecular graphs, in Interna-
+tional Conference on Learning Representations (ICLR)
+(2020).
+[18] V. G. Satorras, E. Hoogeboom, and M. Welling, E(n)
+equivariant graph neural networks, in Proceedings of
+the 38th International Conference on Machine Learn-
+ing, Proceedings of Machine Learning Research, Vol. 139
+(2021) pp. 9323–9332.
+[19] J. Gasteiger, F. Becker, and S. G¨unnemann, Gem-
+Net:
+Universal Directional Graph Neural Networks
+for Molecules, in Advances in Neural Information
+Processing Systems, Vol. 34 (2021) pp. 6790–6802,
+arXiv:2106.08903.
+[20] K. T. Sch¨utt, O. T. Unke, and M. Gastegger, Equiv-
+ariant message passing for the prediction of tensorial
+properties and molecular spectra, in Proceedings of the
+38th International Conference on Machine Learning,
+Proceedings of Machine Learning Research, Vol. 139
+(PMLR, 2021) pp. 9377–9388, arXiv:2102.03150.
+[21] A. Bochkarev, Y. Lysogorskiy, C. Ortner, G. Cs´anyi,
+and R. Drautz, Multilayer atomic cluster expansion
+for semilocal interactions, Physical Review Research 4,
+L042019 (2022).
+[22] J. Nigam, S. Pozdnyakov, G. Fraux, and M. Ceriotti,
+Unified theory of atom-centered representations and
+message-passing machine-learning schemes, The Jour-
+nal of Chemical Physics 156, 204115 (2022).
+[23] C. Chen and S. P. Ong, A universal graph deep learn-
+ing interatomic potential for the periodic table, Nature
+Computational Science 2, 718 (2022).
+[24] M. Haghighatlari, J. Li, X. Guan, O. Zhang, A. Das,
+C. J. Stein, F. Heidar-Zadeh, M. Liu, M. Head-Gordon,
+L. Bertels, H. Hao, I. Leven, and T. Head-Gordon, New-
+tonNet: a Newtonian message passing network for deep
+learning of interatomic potentials and forces, Digital
+Discovery 1, 333 (2022).
+[25] S. Batzner, A. Musaelian, L. Sun, M. Geiger, J. P.
+Mailoa, M. Kornbluth, N. Molinari, T. E. Smidt, and
+B. Kozinsky, E(3)-equivariant graph neural networks for
+data-efficient and accurate interatomic potentials, Na-
+ture Communications 13, 2453 (2022).
+[26] G. Dusson, M. Bachmayr, G. Cs´anyi, R. Drautz, S. Et-
+ter, C. van der Oord, and C. Ortner, Atomic cluster
+expansion: Completeness, efficiency and stability, Jour-
+nal of Computational Physics 454, 110946 (2022).
+[27] I. Batatia, D. P. Kov´acs, G. Simm, C. Ortner, and
+G. Cs´anyi, MACE: Higher order equivariant message
+passing neural networks for fast and accurate force
+fields, in Advances in neural information processing
+systems, Vol. 35, edited by S. Koyejo, S. Mohamed,
+A. Agarwal, D. Belgrave, K. Cho, and A. Oh (Curran
+Associates, Inc., 2022) pp. 11423–11436.
+[28] A. Musaelian, S. Batzner, A. Johansson, L. Sun, C. J.
+Owen, M. Kornbluth, and B. Kozinsky, Learning local
+equivariant representations for large-scale atomistic dy-
+namics, Nature Communications 14, 579 (2023).
+[29] B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J.
+Bartel, and G. Ceder, CHGNet as a pretrained universal
+neural network potential for charge-informed atomistic
+modelling, Nature Machine Intelligence 5, 1031 (2023).
+[30] Y.-L. Liao, B. M. Wood, A. Das, and T. Smidt,
+EquiformerV2: Improved Equivariant Transformer for
+Scaling to Higher-Degree Representations, in Interna-
+tional Conference on Learning Representations (ICLR)
+(2024) arXiv:2306.12059.
+[31] S. N. Pozdnyakov and M. Ceriotti, Smooth, exact rota-
+tional symmetrization for deep learning on point clouds,
+in Advances in Neural Information Processing Systems,
+Vol. 36 (2023) pp. 79469–79501, arXiv:2305.19302.
+[32] B. Cheng, Cartesian atomic cluster expansion for ma-
+chine learning interatomic potentials, npj Computa-
+tional Materials 10, 157 (2024).
+[33] A. Bochkarev, Y. Lysogorskiy, and R. Drautz, Graph
+Atomic Cluster Expansion for Semilocal Interactions be-
+yond Equivariant Message Passing, Physical Review X
+14, 021036 (2024).
+[34] I. Batatia, S. Batzner, D. P. Kov´acs, A. Musaelian,
+G. N. C. Simm, R. Drautz, C. Ortner, B. Kozinsky, and
+G. Cs´anyi, The design space of E(3)-equivariant atom-
+centred interatomic potentials, Nature Machine Intelli-
+gence 7, 56 (2025).
+[35] A. Mazitov, F. Bigi, M. Kellner, P. Pegolo, D. Tisi,
+G. Fraux, S. Pozdnyakov, P. Loche, and M. Ceriotti,
+PET-MAD as a lightweight universal interatomic po-
+tential for advanced materials modeling, Nature Com-
+munications 16, 10653 (2025).
+[36] R. Jacobs, D. Morgan, S. Attarian, J. Meng, C. Shen,
+Z. Wu, C. Y. Xie, J. H. Yang, N. Artrith, B. Blaiszik,
+G. Ceder, K. Choudhary, G. Cs´anyi, E. D. Cubuk,
+B. Deng, R. Drautz, X. Fu, J. Godwin, V. Honavar,
+O. Isayev, A. Johansson, S. Martiniani, S. P. Ong,
+I. Poltavsky, K. Schmidt, S. Takamoto, A. P. Thomp-
+son, J. Westermayr, B. M. Wood, and B. Kozinsky, A
+practical guide to machine learning interatomic poten-
+tials – Status and future, Current Opinion in Solid State
+and Materials Science 35, 101214 (2025).
+[37] V. L. Deringer, M. A. Caro, and G. Cs´anyi, Machine
+Learning Interatomic Potentials as Emerging Tools for
+Materials Science, Advanced Materials 31, 1902765
+(2019).
+[38] V. Eyert, J. Wormald, W. A. Curtin, and E. Wimmer,
+Machine-learned interatomic potentials: Recent devel-
+opments and prospective applications, Journal of Mate-
+rials Research 38, 5079 (2023).
+[39] O. T. Unke, S. Chmiela, H. E. Sauceda, M. Gastegger,
+I. Poltavsky, K. T. Sch¨utt, A. Tkatchenko, and K.-R.
+M¨uller, Machine learning force fields, Chemical Reviews
+121, 10142 (2021).
+[40] J. Behler, Four generations of high-dimensional neu-
+ral network potentials, Chemical Reviews 121, 10037
+(2021).
+[41] F. Musil, A. Grisafi, A. P. Bart´ok, C. Ortner, G. Cs´anyi,
+and M. Ceriotti, Physics-inspired structural represen-
+tations for molecules and materials, Chemical Reviews
+121, 9759 (2021).
+
+
+33
+[42] E. Kocer, T. W. Ko, and J. Behler, Neural network po-
+tentials: A concise overview of methods, Annual Review
+of Physical Chemistry 73, 163 (2022).
+[43] F. L. Thiemann, N. O’Neill, V. Kapil, A. Michaelides,
+and C. Schran, Introduction to machine learning po-
+tentials for atomistic simulations, Journal of Physics:
+Condensed Matter 37, 073002 (2024).
+[44] A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit,
+L. Jones, A. N. Gomez, L. Kaiser, and I. Polosukhin,
+Attention is all you need, in Advances in Neural Infor-
+mation Processing Systems, Vol. 30 (2017) pp. 5998–
+6008.
+[45] R. P. Gupta, Lattice relaxation at a metal surface, Phys-
+ical Review B 23, 6265 (1981).
+[46] J. K. Nørskov and N. D. Lang, Effective-medium the-
+ory of chemical binding: Application to chemisorption,
+Physical Review B 21, 2131 (1980).
+[47] M. S. Daw and M. I. Baskes, Embedded-atom method:
+Derivation and application to impurities, surfaces, and
+other defects in metals, Physical Review B 29, 6443
+(1984).
+[48] M. W. Finnis and J. E. Sinclair, A simple empirical
+N -body potential for transition metals, Philosophical
+Magazine A 50, 45 (1984).
+[49] J. Tersoff, New empirical model for the structural prop-
+erties of silicon, Physical Review Letters 56, 632 (1986).
+[50] A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D.
+Richards, S. Dacek, S. Cholia, D. Gunter, D. Skinner,
+G. Ceder, and K. A. Persson, Commentary: The Ma-
+terials Project: A materials genome approach to accel-
+erating materials innovation, APL Materials 1, 011002
+(2013).
+[51] R. Ramakrishnan, P. O. Dral, M. Rupp, and O. A. von
+Lilienfeld, Quantum chemistry structures and proper-
+ties of 134 kilo molecules, Scientific Data 1, 140022
+(2014).
+[52] L. Chanussot, A. Das, S. Goyal, T. Lavril, M. Shuaibi,
+M. Riviere, K. Tran, J. Heras-Domingo, C. Ho, W. Hu,
+A. Palizhati, A. Sriram, B. Wood, J. Yoon, D. Parikh,
+C. L. Zitnick, and Z. Ulissi, Open Catalyst 2020 (OC20)
+Dataset and Community Challenges, ACS Catalysis 11,
+6059 (2021).
+[53] M. Schreiner, A. Bhowmik, T. Vegge, J. Busk, and
+O. Winther, Transition1x – a dataset for building gener-
+alizable reactive machine learning potentials, Scientific
+Data 9, 779 (2022).
+[54] R. Tran, J. Lan, M. Shuaibi, B. M. Wood, S. Goyal,
+A. Das,
+J. Heras-Domingo,
+A. Kolluru,
+A. Rizvi,
+N. Shoghi, A. Sriram, F. Therrien, J. Abed, O. Voznyy,
+E. H. Sargent, Z. Ulissi, and C. L. Zitnick, The Open
+Catalyst 2022 (OC22) dataset and challenges for oxide
+electrocatalysts, ACS Catalysis 13, 3066 (2023).
+[55] P. Eastman, P. K. Behara, D. L. Dotson, R. Galvelis,
+J. E. Herr, J. T. Horton, Y. Mao, J. D. Chodera, B. P.
+Pritchard, Y. Wang, G. De Fabritiis, and T. E. Mark-
+land, SPICE, A Dataset of Drug-like Molecules and Pep-
+tides for Training Machine Learning Potentials, Scien-
+tific Data 10, 11 (2023).
+[56] J. Schmidt, N. Hoffmann, H.-C. Wang, P. Borlido,
+P. J. M. A. Carri¸co, T. F. T. Cerqueira, S. Botti, and
+M. A. L. Marques, Machine-learning-assisted determi-
+nation of the global zero-temperature phase diagram of
+materials, Advanced Materials 35, 2210788 (2023).
+[57] A. Sriram, S. Choi, X. Yu, L. M. Brabson, A. Das,
+Z. Ulissi, M. Uyttendaele, A. J. Medford, and D. S.
+Sholl, The Open DAC 2023 dataset and challenges for
+sorbent discovery in direct air capture, ACS Central Sci-
+ence 10, 923 (2024).
+[58] S. Ganscha,
+O. T. Unke,
+D. Ahlin,
+H. Maennel,
+S. Kashubin, and K.-R. M¨uller, The QCML dataset,
+quantum chemistry reference data from 33.5M DFT and
+14.7B semi-empirical calculations, Scientific Data 12,
+406 (2025).
+[59] M. C. Kuner, A. D. Kaplan, K. A. Persson, M. Asta,
+and D. C. Chrzan, MP-ALOE: An r2SCAN dataset for
+universal machine learning interatomic potentials, npj
+Computational Materials 11, 352 (2025).
+[60] A. D. Kaplan, R. Liu, J. Qi, T. W. Ko, B. Deng,
+J. Riebesell, G. Ceder, K. A. Persson, and S. P. Ong, A
+foundational potential energy surface dataset for mate-
+rials (2025), arXiv:2503.04070.
+[61] D. S. Levine, M. Shuaibi, E. W. C. Spotte-Smith, M. G.
+Taylor, M. R. Hasyim, K. Michel, I. Batatia, G. Cs´anyi,
+et al., The Open Molecules 2025 (OMol25) dataset, eval-
+uations, and models (2025).
+[62] L. Barroso-Luque, M. Shuaibi, X. Fu, B. M. Wood,
+M. Dzamba, M. Gao, A. Rizvi, M. Uyttendaele, C. L.
+Zitnick, and Z. W. Ulissi, The open materials 2024
+(OMat24) inorganic materials dataset and models, Na-
+ture Computational Science 6, 642 (2026).
+[63] V.
+Gharakhanyan,
+L.
+Barroso-Luque,
+Y.
+Yang,
+M. Shuaibi, K. Michel, D. S. Levine, M. Dzamba, X. Fu,
+M. Gao, X. Liu, H. Ni, K. Noori, B. M. Wood, M. Uyt-
+tendaele, A. Boromand, C. L. Zitnick, N. Marom, Z. W.
+Ulissi, and A. Sriram, Open Molecular Crystals 2025
+(OMC25) dataset and models, Scientific Data 13, 354
+(2026).
+[64] A.
+Bochkarev,
+Y.
+Lysogorskiy,
+A.
+Subramanyam,
+R. Drautz, and D. Perez, Exploring the extremes:
+Atomic basis for multi-elemental materials science
+under
+complex
+thermodynamic
+conditions
+(2026),
+arXiv:2602.23489.
+[65] M. Poul, L. Huber, and J. Neugebauer, Automated gen-
+eration of structure datasets for machine learning poten-
+tials and alloys, npj Computational Materials 11, 174
+(2025).
+[66] R. Drautz, Atomic cluster expansion of scalar, vecto-
+rial, and tensorial properties including magnetism and
+charge transfer, Physical Review B 102, 024104 (2020).
+[67] Y. Park, J. Kim, S. Hwang, and S. Han, Scalable Par-
+allel Algorithm for Graph Neural Network Interatomic
+Potentials in Molecular Dynamics Simulations, Journal
+of Chemical Theory and Computation 20, 4857 (2024).
+[68] M. Bachmayr, G. Dusson, C. Ortner, and J. Thomas,
+Polynomial
+approximation
+of
+symmetric
+functions,
+Mathematics of Computation 93, 811 (2024).
+[69] C. van der Oord, G. Dusson, G. Cs´anyi, and C. Ortner,
+Regularised atomic body-ordered permutation-invariant
+polynomials for the construction of interatomic poten-
+tials, Machine Learning:
+Science and Technology 1,
+015004 (2020).
+[70] J. Nigam, S. Pozdnyakov, and M. Ceriotti, Recursive
+evaluation and iterative contraction of n-body equiv-
+ariant features, The Journal of Chemical Physics 153,
+121101 (2020).
+[71] J. Nigam, S. N. Pozdnyakov, K. K. Huguenin-Dumittan,
+and M. Ceriotti, Completeness of atomic structure rep-
+
+
+34
+resentations, APL Machine Learning 2, 016110 (2024).
+[72] N. Dym and H. Maron, On the universality of ro-
+tation equivariant point cloud networks, in Interna-
+tional Conference on Learning Representations (2021)
+arXiv:2010.02449.
+[73] S. Villar, D. W. Hogg, K. Storey-Fisher, W. Yao,
+and B. Blum-Smith, Scalars are universal:
+Equivari-
+ant machine learning, structured like classical physics,
+in Advances in Neural Information Processing Systems,
+Vol. 34 (2021) pp. 28848–28863.
+[74] A. P. Bart´ok, R. Kondor, and G. Cs´anyi, On repre-
+senting chemical environments, Physical Review B 87,
+184115 (2013).
+[75] A. Seko, A. Togo, and I. Tanaka, Group-theoretical
+high-order rotational invariants for structural repre-
+sentations: Application to linearized machine learning
+interatomic potential, Physical Review B 99, 214108
+(2019).
+[76] J. Behler, Atom-centered symmetry functions for con-
+structing high-dimensional neural network potentials,
+The Journal of Chemical Physics 134, 074106 (2011).
+[77] Z. Fan, Z. Zeng, C. Zhang, Y. Wang, K. Song, H. Dong,
+Y. Chen, and T. Ala-Nissila, Neuroevolution machine
+learning potentials: Combining high accuracy and low
+cost in atomistic simulations and application to heat
+transport, Physical Review B 104, 104309 (2021).
+[78] J. Vandermause, Y. Xie, J. S. Lim, C. J. Owen, and
+B. Kozinsky, Active learning of reactive Bayesian force
+fields applied to heterogeneous catalysis dynamics of
+H/Pt, Nature Communications 13, 5183 (2022).
+[79] Y. Lysogorskiy,
+C. van der Oord,
+A. Bochkarev,
+S. Menon, M. Rinaldi, T. Hammerschmidt, M. Mrovec,
+A. Thompson, G. Cs´anyi, C. Ortner, and R. Drautz,
+Performant implementation of the atomic cluster expan-
+sion (PACE) and application to copper and silicon, npj
+Computational Materials 7, 97 (2021).
+[80] A. Bochkarev, Y. Lysogorskiy, S. Menon, M. Qamar,
+M. Mrovec, and R. Drautz, Efficient parametrization of
+the atomic cluster expansion, Physical Review Materials
+6, 013804 (2022).
+[81] D. P. Kov´acs, C. van der Oord, J. Kucera, A. E. A.
+Allen, D. J. Cole, C. Ortner, and G. Cs´anyi, Lin-
+ear atomic cluster expansion force fields for organic
+molecules: Beyond RMSE, Journal of Chemical Theory
+and Computation 17, 7696 (2021).
+[82] W. C. Witt, C. van der Oord, E. Gelˇzinyt˙e, T. J¨arvinen,
+A. Ross, J. P. Darby, C. H. Ho, W. J. Baldwin, M. Sachs,
+J. Kermode, N. Bernstein, G. Cs´anyi, and C. Ortner,
+ACEpotentials.jl: A Julia implementation of the atomic
+cluster expansion, The Journal of Chemical Physics
+159, 164101 (2023).
+[83] F. Scarselli, M. Gori, A. C. Tsoi, M. Hagenbuchner,
+and G. Monfardini, The Graph Neural Network Model,
+IEEE Transactions on Neural Networks 20, 61 (2009).
+[84] C. K. Joshi, Transformers are Graph Neural Networks
+(2025), arXiv:2506.22084.
+[85] X. Fu, B. M. Wood, L. Barroso-Luque, D. S. Levine,
+M. Gao, M. Dzamba, and C. L. Zitnick, Learning
+Smooth and Expressive Interatomic Potentials for Phys-
+ical Property Prediction, in Proceedings of the 42nd In-
+ternational Conference on Machine Learning, Proceed-
+ings of Machine Learning Research, Vol. 267 (2025) pp.
+17875–17893, arXiv:2502.12147.
+[86] B. Rhodes, S. Vandenhaute, V. ˇSimkus, J. Gin, J. God-
+win, T. Duignan, and M. Neumann, Orb-v3: Atomistic
+simulation at scale (2025), arXiv:2504.06231.
+[87] J. Kim, J. Kim, J. Kim, J. Lee, Y. Park, Y. Kang,
+and S. Han, Data-efficient multifidelity training for high-
+fidelity machine learning interatomic potentials, Journal
+of the American Chemical Society 147, 1042 (2025).
+[88] D. Zhang, A. Peng, C. Cai, W. Li, Y. Zhou, J. Zeng,
+M. Guo, C. Zhang, B. Li, H. Jiang, T. Zhu, W. Jia,
+L. Zhang, and H. Wang, A Graph Neural Network for
+the Era of Large Atomistic Models, npj Computational
+Materials 12, 276 (2026), arXiv:2506.01686.
+[89] B. Yin, J. Wang, W. Du, P. Wang, P. Ying, H. Jia,
+Z. Zhang, Y. Du, C. Gomes, C. Duan, G. Henkelman,
+and H. Xiao, AlphaNet: Scaling up local-frame-based
+neural network interatomic potentials, npj Computa-
+tional Materials 11, 332 (2025).
+[90] T.
+Koker,
+M.
+Kotak,
+and
+T.
+Smidt,
+Training
+a
+Foundation Model for Materials on a Budget (2025),
+arXiv:2508.16067.
+[91] K. Yan, M. Bohde, A. Kryvenko, Z. Xiang, K. Zhao,
+S. Zhu, S. Kolachina, D. Sarıt¨urk, J. Xie, R. Arroyave,
+X. Qian, X. Qian, and S. Ji, A Materials Foundation
+Model via Hybrid Invariant-Equivariant Architectures
+(2025), arXiv:2503.05771 [cs].
+[92] I. Batatia, P. Benner, Y. Chiang, A. M. Elena, D. P.
+Kov´acs, J. Riebesell, et al., A foundation model for
+atomistic materials chemistry, The Journal of Chemi-
+cal Physics 163, 184110 (2025).
+[93] B.
+M.
+Wood,
+M.
+Dzamba,
+X.
+Fu,
+M.
+Gao,
+M. Shuaibi,
+L. Barroso-Luque,
+K. Abdelmaqsoud,
+V. Gharakhanyan, J. R. Kitchin, D. S. Levine, et al.,
+UMA: A family of universal models for atoms, in
+Advances in Neural Information Processing Systems,
+Vol. 38 (2025) arXiv:2506.23971.
+[94] Y. Lysogorskiy, A. Bochkarev, and R. Drautz, Graph
+atomic cluster expansion for foundational machine
+learning interatomic potentials, npj Computational Ma-
+terials 12, 114 (2026).
+[95] J. Riebesell, R. E. A. Goodall, P. Benner, Y. Chiang,
+B. Deng, G. Ceder, M. Asta, A. A. Lee, A. Jain, and
+K. A. Persson, A framework to evaluate machine learn-
+ing crystal stability predictions, Nature Machine Intel-
+ligence 7, 836 (2025).
+[96] T. Liang, K. Xu, E. Lindgren, Z. Chen, R. Zhao, J. Liu,
+E. Berger, B. Tang, B. Zhang, Y. Wang, K. Song,
+P. Ying, N. Xu, H. Dong, S. Chen, P. Erhart, Z. Fan,
+T. Ala-Nissila, and J. Xu, NEP89: Universal neuroevo-
+lution potential for inorganic and organic materials
+across 89 elements, Nature Computational Science 6,
+789 (2026).
+[97] C. W. Tan, M. L. Descoteaux, M. Kotak, G. de Mi-
+randa Nascimento, S. R. Kavanagh, L. Zichi, M. Wang,
+A. Saluja, Y. R. Hu, T. Smidt, A. Johansson, W. C.
+Witt, et al., High-performance training and inference
+for deep equivariant interatomic potentials, Digital Dis-
+covery 5, 1558 (2026).
+[98] Matbench
+Discovery
+leaderboard,
+https:
+//matbench-discovery.materialsproject.org/
+(2026), accessed: 2026-11-15.
+[99] J. L. A. Gardner, D. F. Thomas du Toit, C. Ben Mah-
+moud, Z. Faure Beaulieu, V. Juraskova, L.-B. Pa¸sca,
+L. A. M. Rosset, F. Duarte, F. Martelli, C. J. Pickard,
+and V. L. Deringer, Distillation of atomistic founda-
+
+
+35
+tion models across architectures and chemical domains
+(2025), arXiv:2506.10956.
+[100] S. N. Pozdnyakov, M. J. Willatt, A. P. Bart´ok, C. Or-
+tner, G. Cs´anyi, and M. Ceriotti, Incompleteness of
+atomic structure representations, Physical Review Let-
+ters 125, 166001 (2020).
+[101] S. N. Pozdnyakov and M. Ceriotti, Incompleteness of
+graph neural networks for points clouds in three di-
+mensions, Machine Learning: Science and Technology
+3, 045020 (2022).
+[102] M. J. Puska, R. M. Nieminen, and M. Manninen, Atoms
+embedded in an electron gas: Immersion energies, Phys-
+ical Review B 24, 3037 (1981).
+[103] F. H. Stillinger and T. A. Weber, Computer simulation
+of local order in condensed phases of silicon, Physical
+Review B 31, 5262 (1985).
+[104] R. Biswas and D. R. Hamann, New classical models for
+silicon structural energies, Physical Review B 36, 6434
+(1987).
+[105] M. I. Baskes, Modified embedded-atom potentials for
+cubic materials and impurities, Physical Review B 46,
+2727 (1992).
+[106] F. Ducastelle, Modules ´elastiques des m´etaux de tran-
+sition, Journal de Physique 31, 1055 (1970).
+[107] L. C. Erhard, J. Rohrer, K. Albe, and V. L. Deringer,
+Modelling atomic and nanoscale structure in the sil-
+icon–oxygen system through active machine learning,
+Nature Communications 15, 1927 (2024).
+[108] Y. Zuo, C. Chen, X. Li, Z. Deng, Y. Chen, J. Behler,
+G. Cs´anyi, A. V. Shapeev, A. P. Thompson, M. A.
+Wood, and S. P. Ong, Performance and cost assessment
+of machine learning interatomic potentials, The Journal
+of Physical Chemistry A 124, 731 (2020).
+[109] D. Nguyen-Manh, D. G. Pettifor, and V. Vitek, Analytic
+Environment-Dependent Tight-Binding Bond Integrals:
+Application to MoSi2, Physical Review Letters 85, 4136
+(2000).
+[110] R.
+Drautz,
+X.
+Zhou,
+D.
+Murdick,
+B.
+Gillespie,
+H. Wadley, and D. Pettifor, Analytic bond-order po-
+tentials for modelling the growth of semiconductor thin
+films, Progress in Materials Science 52, 196 (2007).
+[111] A. Goscinski, F. Musil, S. Pozdnyakov, J. Nigam,
+and M. Ceriotti, Optimal radial basis for density-
+based atomic representations, The Journal of Chemical
+Physics 155, 104106 (2021).
+[112] C. J. Stone, Optimal global rates of convergence for non-
+parametric regression, The Annals of Statistics 10, 1040
+(1982).
+[113] A. Caponnetto and E. De Vito, Optimal rates for
+the regularized least-squares algorithm, Foundations of
+Computational Mathematics 7, 331 (2007).
+[114] A. Canatar, B. Bordelon, and C. Pehlevan, Spectral bias
+and task-model alignment explain generalization in ker-
+nel regression and infinitely wide neural networks, Na-
+ture Communications 12, 2914 (2021).
+[115] J. Hestness, S. Narang, N. Ardalani, G. Diamos, H. Jun,
+H. Kianinejad, M. M. A. Patwary, Y. Yang, and
+Y. Zhou, Deep learning scaling is predictable, empiri-
+cally (2017), arXiv:1712.00409.
+[116] J. Kaplan, S. McCandlish, T. Henighan, T. B. Brown,
+B. Chess, R. Child, S. Gray, A. Radford, J. Wu, and
+D. Amodei, Scaling laws for neural language models
+(2020), arXiv:2001.08361.
+[117] N. C. Frey, R. Soklaski, S. Axelrod, S. Samsi, R. G´omez-
+Bombarelli, C. W. Coley, and V. Gadepally, Neural scal-
+ing of deep chemical models, Nature Machine Intelli-
+gence 5, 1297 (2023).
+[118] M. Rinaldi, M. Mrovec, A. Bochkarev, Y. Lysogorskiy,
+and R. Drautz, Non-collinear magnetic atomic cluster
+expansion for iron, npj Computational Materials 10, 12
+(2024).
+[119] A. Grisafi, D. M. Wilkins, G. Cs´anyi, and M. Ceri-
+otti, Symmetry-adapted machine learning for tensorial
+properties of atomistic systems, Physical Review Letters
+120, 036002 (2018).
+[120] M.
+Rinaldi,
+A.
+Bochkarev,
+Y.
+Lysogorskiy,
+and
+R. Drautz, Charge-constrained atomic cluster expan-
+sion, Physical Review Materials 9, 033802 (2025).
+[121] T. W. Ko, J. A. Finkler, S. Goedecker, and J. Behler,
+A fourth-generation high-dimensional neural network
+potential with accurate electrostatics including non-
+local charge transfer, Nature Communications 12, 398
+(2021).
+[122] O. T. Unke, S. Chmiela, M. Gastegger, K. T. Sch¨utt,
+H. E. Sauceda, and K.-R. M¨uller, SpookyNet: Learning
+force fields with electronic degrees of freedom and non-
+local effects, Nature Communications 12, 7273 (2021).
+[123] D. M. Anstine, R. Zubatyuk, and O. Isayev, AIM-
+Net2: A neural network potential to meet your neutral,
+charged, organic, and elemental-organic needs, Chemi-
+cal Science 16, 10228 (2025).
+[124] M.
+Eckhoff
+and J.
+Behler, High-dimensional neu-
+ral network potentials for magnetic systems using
+spin-dependent atom-centered symmetry functions, npj
+Computational Materials 7, 170 (2021).
+[125] I. Novikov, B. Grabowski, F. K¨ormann, and A. Shapeev,
+Magnetic moment tensor potentials for collinear spin-
+polarized materials reproduce different magnetic states
+of bcc Fe, npj Computational Materials 8, 13 (2022).
+[126] B. Cheng, Latent Ewald summation for machine learn-
+ing of long-range interactions, npj Computational Ma-
+terials 11, 80 (2025).
+[127] D. Kim, Y. Wang, D. Vargas, P. Zhong, E. King, T. J.
+Inizan, and B. Cheng, A universal augmentation frame-
+work for long-range electrostatics in machine learning
+interatomic potentials, Journal of Chemical Theory and
+Computation 21, 12709 (2025).
+[128] J. M. Munoz, I. Batatia, and C. Ortner, Boost invariant
+polynomials for efficient jet tagging, Machine Learning:
+Science and Technology 3, 04LT05 (2022).
+[129] L. Zhang, B. Onat, G. Dusson, A. McSloy, G. Anand,
+R. J. Maurer, C. Ortner, and J. R. Kermode, Equiv-
+ariant analytical mapping of first principles Hamiltoni-
+ans to accurate and transferable materials models, npj
+Computational Materials 8, 158 (2022).
+[130] R. Drautz and C. Ortner, Atomic cluster expansion and
+wave function representations (2022), arXiv:2206.11375.
+[131] D. Zhou, H. Chen, C. H. Ho, and C. Ortner, A Multi-
+level Method for Many-Electron Schr¨odinger Equations
+Based on the Atomic Cluster Expansion, SIAM Journal
+on Scientific Computing 46, A105 (2024).
+[132] Y. Wang,
+G. Cs´anyi, and C. Ortner, Many-Body
+Coarse-Grained Molecular Dynamics with the Atomic
+Cluster Expansion (2025), arXiv:2502.04661.
+[133] W. Kohn, Nobel Lecture:
+Electronic structure of
+matter—wave functions and density functionals, Re-
+views of Modern Physics 71, 1253 (1999).
+
+
+36
+[134] R. Drautz and D. G. Pettifor, Valence-dependent ana-
+lytic bond-order potential for transition metals, Physi-
+cal Review B 74, 174117 (2006).
+[135] S. Lorenz, A. Groß, and M. Scheffler, Representing high-
+dimensional potential-energy surfaces for reactions at
+surfaces by neural networks, Chemical Physics Letters
+395, 210 (2004).
+[136] R. Drautz, M. F¨ahnle, and J. M. Sanchez, General rela-
+tions between many-body potentials and cluster expan-
+sions in multicomponent systems, Journal of Physics:
+Condensed Matter 16, 3843 (2004).
+[137] J. Thomas, H. Chen, and C. Ortner, Body-ordered ap-
+proximations of atomic properties, Archive for Rational
+Mechanics and Analysis 246, 1 (2022).
+[138] M. J. Willatt, F. Musil, and M. Ceriotti, Atom-density
+representations for machine learning, The Journal of
+Chemical Physics 150, 154110 (2019).
+[139] C. H. Ho, T. S. Gutleb, and C. Ortner, Atomic cluster
+expansion without self-interaction, Journal of Compu-
+tational Physics 515, 113271 (2024).
+[140] J.
+P.
+Darby,
+D.
+P.
+Kov´acs,
+I.
+Batatia,
+M.
+A.
+Caro, G. L. W. Hart, C. Ortner, and G. Cs´anyi,
+Tensor-reduced atomic density representations, Phys-
+ical Review Letters 131, 028001 (2023), erratum in
+arXiv:2210.01705v3 (2026).
+[141] M. Hodapp and A. Shapeev, Equivariant tensor network
+potentials, Machine Learning: Science and Technology
+5, 035075 (2024).
+[142] M. J. Willatt, F. Musil, and M. Ceriotti, Feature opti-
+mization for atomistic machine learning yields a data-
+driven construction of the periodic table of the elements,
+Physical Chemistry Chemical Physics 20, 29661 (2018).
+[143] N. Lopanitsyna, G. Fraux, M. A. Springer, S. De, and
+M. Ceriotti, Modeling high-entropy transition metal al-
+loys with alchemical compression, Physical Review Ma-
+terials 7, 045802 (2023).
+[144] B. R. Brooks, R. E. Bruccoleri, B. D. Olafson, D. J.
+States, S. Swaminathan, and M. Karplus, CHARMM:
+A program for macromolecular energy, minimization,
+and dynamics calculations, Journal of Computational
+Chemistry 4, 187 (1983).
+[145] S. J. Weiner, P. A. Kollman, D. T. Nguyen, and D. A.
+Case, An all atom force field for simulations of proteins
+and nucleic acids, Journal of Computational Chemistry
+7, 230 (1986).
+[146] E. Wigner, Gruppentheorie und ihre Anwendung auf die
+Quantenmechanik der Atomspektren, Die Wissenschaft,
+Vol. 85 (Friedr. Vieweg & Sohn, Braunschweig, 1931).
+[147] D. A. Varshalovich, A. N. Moskalev, and V. K. Kherson-
+skii, Quantum Theory of Angular Momentum (WORLD
+SCIENTIFIC, 1988).
+[148] A. P. Yutsis, I. B. Levinson, and V. V. Vanagas, Mathe-
+matical Apparatus of the Theory of Angular Momentum
+(Israel Program for Scientific Translations, Jerusalem,
+1962).
+[149] J. Goff, C. Sievers, M. Wood, and A. Thompson,
+Permutation-adapted complete and independent basis
+for atomic cluster expansion descriptors, Journal of
+Computational Physics 510, 113073 (2024).
+[150] J.
+M.
+Goff
+and
+A.
+P.
+Thompson,
+The
+Young-
+E(3) tensor product decomposition for rotation and
+permutation
+equivariant
+cluster
+expansions
+(2026),
+arXiv:2609.31895.
+[151] G. Simeon and G. De Fabritiis, TensorNet: Cartesian
+tensor representations for efficient learning of molecular
+potentials, in Advances in Neural Information Process-
+ing Systems, Vol. 36 (2023) pp. 37334–37353.
+[152] A. Bochkarev, Y. Lysogorskiy, and R. Drautz, Fast con-
+tracted Clebsch–Gordan tensor products for equivariant
+graph neural networks (2026).
+[153] Y. Xie, A. Daigavane, M. Kotak, and T. Smidt, Asymp-
+totically Fast Clebsch-Gordan Tensor Products with
+Vector Spherical Harmonics (2026).
+[154] S. Passaro and C. L. Zitnick, Reducing SO(3) convolu-
+tions to SO(2) for efficient equivariant GNNs, in Pro-
+ceedings of the 40th International Conference on Ma-
+chine Learning, Proceedings of Machine Learning Re-
+search, Vol. 202 (2023) pp. 27420–27438.
+[155] S. Luo,
+T. Chen, and A. S. Krishnapriyan, En-
+abling efficient equivariant operations in the Fourier ba-
+sis via Gaunt tensor products, in International Con-
+ference on Learning Representations (ICLR) (2024)
+arXiv:2401.10216.
+[156] V. Heyraud, Z. Weller-Davies, and J. Tilly, Integral For-
+mulas for Vector Signal Tensor Products (2026).
+[157] F. Bigi, G. Fraux, N. J. Browning, and M. Ceriotti, Fast
+evaluation of spherical harmonics with sphericart, The
+Journal of Chemical Physics 159, 064802 (2023).
+[158] Z. Xu, W. Xie, and P. Hu, Spectral/Spatial Tensor
+Atomic Cluster Expansion with Universal Embeddings
+in Cartesian Space (2025), arXiv:2509.14961.
+[159] H. Klinteb¨ack, C. Ortner, and L. Silberman, The High
+Cost of Data Augmentation for Learning Equivariant
+Models (2026), arXiv:2602.03118.
+[160] R. R. Sharma, General expressions for reducing the
+Slater-Koster linear combination of atomic orbitals in-
+tegrals to the two-center approximation, Phys. Rev. B
+19, 2813 (1979).
+[161] J. Nigam, M. J. Willatt, and M. Ceriotti, Equivari-
+ant representations for molecular Hamiltonians and N -
+center atomic-scale properties, The Journal of Chemical
+Physics 156, 014115 (2022).
+[162] J. C. Slater and G. F. Koster, Simplified LCAO method
+for the periodic potential problem, Phys. Rev. 94, 1498
+(1954).
+[163] S. F. Boys, Electronic wave functions. I. A general
+method of calculation for the stationary states of any
+molecular system, Proceedings of the Royal Society of
+London A 200, 542 (1950).
+[164] L. E. McMurchie and E. R. Davidson, One- and two-
+electron integrals over Cartesian Gaussian functions,
+Journal of Computational Physics 26, 218 (1978).
+[165] S. Obara and A. Saika, Efficient recursive computation
+of molecular integrals over Cartesian Gaussian func-
+tions, The Journal of Chemical Physics 84, 3963 (1986).
+[166] J. L. Whitten, Coulombic potential energy integrals and
+approximations, The Journal of Chemical Physics 58,
+4496 (1973).
+[167] O. Vahtras, J. Alml¨of, and M. W. Feyereisen, Integral
+approximations for LCAO-SCF calculations, Chemical
+Physics Letters 213, 514 (1993).
+[168] N. H. F. Beebe and J. Linderberg, Simplifications in
+the generation and transformation of two-electron inte-
+grals in molecular calculations, International Journal of
+Quantum Chemistry 12, 683 (1977).
+[169] E. G. Hohenstein, R. M. Parrish, and T. J. Mart´ınez,
+Tensor hypercontraction density fitting. I. quartic scal-
+
+
+37
+ing second- and third-order Møller-Plesset perturbation
+theory, The Journal of Chemical Physics 137, 044103
+(2012).
+[170] F. Cyrot-Lackmann, On the electronic structure of liq-
+uid transitional metals, Advances in Physics 16, 393
+(1967).
+[171] D. G. Pettifor, New many-body potential for the bond
+order, Physical Review Letters 63, 2480 (1989).
+[172] A. P. Horsfield, A. M. Bratkovsky, M. Fearn, D. G. Pet-
+tifor, and M. Aoki, Bond-order potentials: Theory and
+implementation, Physical Review B 53, 12694 (1996).
+[173] R. Drautz and D. G. Pettifor, Valence-dependent ana-
+lytic bond-order potential for magnetic transition met-
+als, Physical Review B 84, 214114 (2011).
+[174] P.-O. L¨owdin, On the non-orthogonality problem con-
+nected with the use of atomic wave functions in the the-
+ory of molecules and crystals, The Journal of Chemical
+Physics 18, 365 (1950).
+[175] M. S. Tang, C. Z. Wang, C. T. Chan, and K. M. Ho,
+Environment-dependent tight-binding potential model,
+Physical Review B 53, 979 (1996).
+[176] A. P. Sutton, M. W. Finnis, D. G. Pettifor, and Y. Ohta,
+The tight-binding bond model, Journal of Physics C:
+Solid State Physics 21, 35 (1988).
+[177] A. Abdelfattah, H. Anzt, E. G. Boman, E. Carson,
+T. Cojean, J. Dongarra, et al., A survey of numerical
+linear algebra methods utilizing mixed-precision arith-
+metic, The International Journal of High Performance
+Computing Applications 35, 344 (2021).
+[178] P. Micikevicius, S. Narang, J. Alben, G. Diamos,
+E.
+Elsen,
+D.
+Garcia,
+B.
+Ginsburg,
+M.
+Houston,
+O. Kuchaiev, G. Venkatesh, and H. Wu, Mixed preci-
+sion training, in International Conference on Learning
+Representations (ICLR) (2018) arXiv:1710.03740.
+[179] S. Le Grand, A. W. G¨otz, and R. C. Walker, SPFP:
+Speed without compromise – a mixed precision model
+for GPU accelerated molecular dynamics simulations,
+Computer Physics Communications 184, 374 (2013).
+[180] Z. Fan, Y. Wang, P. Ying, K. Song, J. Wang, Y. Wang,
+Z. Zeng, K. Xu, E. Lindgren, J. M. Rahm, A. J.
+Gabourie, J. Liu, H. Dong, J. Wu, Y. Chen, Z. Zhong,
+J. Sun, P. Erhart, Y. Su, and T. Ala-Nissila, GPUMD: A
+package for constructing accurate machine-learned po-
+tentials and performing highly efficient atomistic simu-
+lations, The Journal of Chemical Physics 157, 114801
+(2022).
+[181] S. Williams, A. Waterman, and D. Patterson, Roofline:
+An insightful visual performance model for multicore ar-
+chitectures, Communications of the ACM 52, 65 (2009).
+[182] M. Geiger and T. Smidt, e3nn: Euclidean neural net-
+works (2022), arXiv:2207.09453.
+[183] V. Bharadwaj, A. Glover, A. Bulu¸c, and J. Demmel,
+An efficient sparse kernel generator for O(3)-equivariant
+deep networks, in Proceedings of the 2025 SIAM Confer-
+ence on Applied and Computational Discrete Algorithms
+(ACDA) (2025) pp. 32–46, arXiv:2501.13986.
+[184] S. Y. Lee, H. Kim, Y. Park, D. Jeong, S. Han, Y. Park,
+and J. W. Lee, FlashTP: Fused, sparsity-aware tensor
+product for machine learning interatomic potentials, in
+Proceedings of the 42nd International Conference on
+Machine Learning, Proceedings of Machine Learning
+Research, Vol. 267 (2025) pp. 33143–33156.
+[185] NVIDIA, cuEquivariance:
+CUDA kernels for equiv-
+ariant neural networks, https://github.com/NVIDIA/
+cuEquivariance (2026), accessed: 2026-10-31.
+[186] T. Dao, D. Y. Fu, S. Ermon, A. Rudra, and C. R´e,
+FlashAttention: Fast and memory-efficient exact atten-
+tion with IO-awareness, in Advances in Neural Infor-
+mation Processing Systems, Vol. 35 (2022) pp. 16344–
+16359, arXiv:2205.14135.
+[187] M. Abadi, A. Agarwal, P. Barham, E. Brevdo, Z. Chen,
+C. Citro, G. S. Corrado, A. Davis, J. Dean, M. Devin,
+S. Ghemawat, I. Goodfellow, A. Harp, G. Irving, M. Is-
+ard, Y. Jia, R. Jozefowicz, L. Kaiser, M. Kudlur, J. Lev-
+enberg, D. Mane, R. Monga, S. Moore, D. Murray,
+C. Olah, M. Schuster, J. Shlens, B. Steiner, I. Sutskever,
+K. Talwar, P. Tucker, V. Vanhoucke, V. Vasudevan,
+F. Viegas, O. Vinyals, P. Warden, M. Wattenberg,
+M. Wicke, Y. Yu, and X. Zheng, TensorFlow: Large-
+Scale Machine Learning on Heterogeneous Distributed
+Systems (2016), arXiv:1603.04467.
+[188] A. Paszke, S. Gross, F. Massa, A. Lerer, J. Bradbury,
+G. Chanan, T. Killeen, Z. Lin, N. Gimelshein, L. Antiga,
+A. Desmaison, A. K¨opf, E. Yang, Z. DeVito, M. Rai-
+son, A. Tejani, S. Chilamkurthy, B. Steiner, L. Fang,
+J. Bai, and S. Chintala, PyTorch: An imperative style,
+high-performance deep learning library, in Advances in
+Neural Information Processing Systems, Vol. 32 (2019)
+pp. 8024–8035.
+[189] J. Bradbury, R. Frostig, P. Hawkins, M. J. John-
+son, C. Leary, D. Maclaurin, G. Necula, A. Paszke,
+J. VanderPlas, S. Wanderman-Milne, and Q. Zhang,
+JAX: composable transformations of Python+NuMpy
+programs, http://github.com/jax-ml/jax (2018), ac-
+cessed: 2026-10-31.
+[190] W. Jia, H. Wang, M. Chen, D. Lu, L. Lin, R. Car, W. E,
+and L. Zhang, Pushing the limit of molecular dynamics
+with ab initio accuracy to 100 million atoms with ma-
+chine learning, in SC20: International Conference for
+High Performance Computing, Networking, Storage and
+Analysis (2020) pp. 1–14.
+[191] A. Musaelian, A. Johansson, S. Batzner, and B. Kozin-
+sky, Scaling the leading accuracy of deep equivari-
+ant models to biomolecular simulations of realistic
+size, in Proceedings of the International Conference for
+High Performance Computing, Networking, Storage and
+Analysis (SC23) (2023) pp. 1–12.
+[192] grace-runtime: A unified, high-performance runtime for
+GRACE and PACE machine-learning interatomic po-
+tentials,
+https://github.com/ICAMS/grace-runtime
+(2026), accessed: 2026-10-31.
+[193] C. R. Trott, D. Lebrun-Grandi´e, D. Arndt, J. Ciesko,
+V. Dang, N. Ellingwood, R. Gayatri, E. Harvey, D. S.
+Hollman, D. Ibanez, N. Liber, J. Madsen, J. Miles,
+D. Poliakoff, A. Powell, S. Rajamanickam, M. Simberg,
+D. Sunderland, B. Turcksin, and J. Wilke, Kokkos 3:
+Programming model extensions for the exascale era,
+IEEE Transactions on Parallel and Distributed Systems
+33, 805 (2022).
+[194] A. G. Baydin, B. A. Pearlmutter, A. A. Radul, and J. M.
+Siskind, Automatic differentiation in machine learning:
+A survey, Journal of Machine Learning Research 18, 1
+(2018).
+[195] F. Bigi, M. F. Langer, and M. Ceriotti, The dark side
+of the forces: assessing non-conservative force models
+for atomistic machine learning, in Proceedings of the
+42nd International Conference on Machine Learning,
+Proceedings of Machine Learning Research, Vol. 267,
+
+
+38
+edited by A. Singh, M. Fazel, D. Hsu, S. Lacoste-Julien,
+F. Berkenkamp, T. Maharaj, K. Wagstaff, and J. Zhu
+(PMLR, 2025) pp. 4384–4414.
+[196] E. Qu and A. S. Krishnapriyan, The importance of be-
+ing scalable: Improving the speed and accuracy of neu-
+ral network interatomic potentials across chemical do-
+mains, in Advances in Neural Information Processing
+Systems, Vol. 37 (2024) pp. 139030–139053.
+[197] M. Weiler, M. Geiger, M. Welling, W. Boomsma, and
+T. Cohen, 3D steerable CNNs: Learning rotationally
+equivariant features in volumetric data, in Advances in
+Neural Information Processing Systems, Vol. 31 (2018)
+pp. 10381–10392, arXiv:1807.02547.
+[198] M. Belkin, D. Hsu, S. Ma, and S. Mandal, Reconciling
+modern machine-learning practice and the classical bias-
+variance trade-off, Proceedings of the National Academy
+of Sciences 116, 15849 (2019).
+[199] P. J. Huber, Robust Estimation of a Location Param-
+eter, The Annals of Mathematical Statistics 35, 73
+(1964).
+[200] P. Charbonnier,
+L. Blanc-F´eraud,
+G. Aubert, and
+M. Barlaud, Deterministic edge-preserving regulariza-
+tion in computed imaging, IEEE Transactions on Image
+Processing 6, 298 (1997).
+[201] R. Hartley and A. Zisserman, Multiple View Geometry
+in Computer Vision, 2nd ed. (Cambridge Univ. Press,
+Cambridge, 2018).
+[202] D. P. Kingma and J. Ba, Adam: A method for stochastic
+optimization, in International Conference on Learning
+Representations (ICLR) (2015) arXiv:1412.6980.
+[203] I. Loshchilov and F. Hutter, Decoupled weight decay
+regularization, in International Conference on Learning
+Representations (ICLR) (2019) arXiv:1711.05101.
+[204] Y. A. LeCun, L. Bottou, G. B. Orr, and K.-R. M¨uller,
+Efficient backprop, in Neural Networks: Tricks of the
+Trade, Lecture Notes in Computer Science, Vol. 7700
+(Springer, 2012) 2nd ed., pp. 9–48.
+[205] S. Ioffe and C. Szegedy, Batch normalization: Accel-
+erating deep network training by reducing internal co-
+variate shift, in Proceedings of the 32nd International
+Conference on Machine Learning, Proceedings of Ma-
+chine Learning Research, Vol. 37 (2015) pp. 448–456,
+arXiv:1502.03167.
+[206] J. L. Ba, J. R. Kiros, and G. E. Hinton, Layer normal-
+ization (2016), arXiv:1607.06450.
+[207] Y. Bengio, P. Simard, and P. Frasconi, Learning long-
+term dependencies with gradient descent is difficult,
+IEEE Transactions on Neural Networks 5, 157 (1994).
+[208] S. Hochreiter, The vanishing gradient problem dur-
+ing learning recurrent neural nets and problem solu-
+tions, International Journal of Uncertainty, Fuzziness
+and Knowledge-Based Systems 6, 107 (1998).
+[209] K. He, X. Zhang, S. Ren, and J. Sun, Deep residual
+learning for image recognition, in 2016 IEEE Conference
+on Computer Vision and Pattern Recognition (CVPR)
+(2016) pp. 770–778.
+[210] C. K. Joshi, C. Bodnar, S. V. Mathis, T. Cohen, and
+P. Li`o, On the expressive power of geometric graph neu-
+ral networks, in Proceedings of the 40th International
+Conference on Machine Learning, Proceedings of Ma-
+chine Learning Research, Vol. 202 (2023) pp. 15330–
+15355.
+[211] T. Li, W. Li, A. Peng, J. Xue, L. Zhang, D. Zhang, and
+H. Wang, DPA4: Pushing the accuracy-cost frontier of
+interatomic potentials with EMFA SO(2) convolution
+(2026), arXiv:2606.02419.
+[212] Z. Xu, W. Xie, and P. Hu, Edge cluster expansion with
+radial rotary attention for interatomic potentials (2026),
+arXiv:2607.10664.
+[213] Y.-L. Liao,
+A. J. Hoffman,
+S. C. Shen,
+A. Du-
+val, S. W. Norwood, and T. Smidt, EquiformerV3:
+Scaling
+Efficient,
+Expressive,
+and
+General
+SE(3)-
+Equivariant
+Graph
+Attention
+Transformers
+(2026),
+arXiv:2604.09130.
+[214] F. Bigi, P. Pegolo, A. Mazitov, J. Schmidt, and M. Ce-
+riotti, Pushing the limits of unconstrained machine-
+learned interatomic potentials, Machine Learning: Sci-
+ence and Technology 7, 035051 (2026).
+[215] A. Peng, C. Cai, M. Guo, D. Zhang, C. Zhang, W. Jiang,
+Y. Wang, A. Loew, C. Wu, W. E, L. Zhang, and
+H. Wang, LAMBench: A benchmark for large atomistic
+models, npj Computational Materials 12, 62 (2026).
+[216] Y. Chiang, T. Kreiman, C. Zhang, M. C. Kuner,
+E. Weaver,
+I. Amin,
+H. Park,
+Y. Lim,
+J. Kim,
+D. Chrzan, A. Walsh, S. M. Blau, M. Asta, and A. S.
+Krishnapriyan, MLIP Arena: Advancing fairness and
+transparency in machine learning interatomic poten-
+tials via an open, accessible benchmark platform (2025),
+arXiv:2509.20630.
+[217] N. Leimeroth, L. C. Erhard, K. Albe, and J. Rohrer,
+Machine-learning interatomic potentials from a users
+perspective: A comparison of accuracy, speed and data
+efficiency, Modelling and Simulation in Materials Sci-
+ence and Engineering 33, 065012 (2025).
+[218] T. Li, J. Xue, L. Zhang, D. Zhang, and H. Wang,
+Universal machine-learning molecular dynamics at the
+speed of empirical potentials (2026), arXiv:2608.19041.
+[219] L. Zhang, J. Han, H. Wang, W. A. Saidi, R. Car, and
+W. E, End-to-end Symmetry Preserving Inter-atomic
+Potential Energy Model for Finite and Extended Sys-
+tems, in Advances in Neural Information Processing
+Systems, Vol. 31 (2018) arXiv:1805.09003.
+[220] M. A. Wood and A. P. Thompson, Extending the ac-
+curacy of the SNAP interatomic potential form, The
+Journal of Chemical Physics 148, 241721 (2018).
+[221] H. Yang, C. Hu, Y. Zhou, X. Liu, Y. Shi, J. Li,
+G. Li,
+Z. Chen,
+S. Chen,
+C. Zeni,
+M. Horton,
+R. Pinsler, A. Fowler, D. Z¨ugner, T. Xie, J. Smith,
+L. Sun, Q. Wang, L. Kong, C. Liu, H. Hao, and
+Z. Lu, MatterSim: A Deep Learning Atomistic Model
+Across Elements, Temperatures and Pressures (2024),
+arXiv:2405.04967.
+[222] J. T. Frank, O. T. Unke, K.-R. M¨uller, and S. Chmiela,
+A Euclidean transformer for fast and stable machine
+learned force fields, Nature Communications 15, 6539
+(2024).
+[223] D. Zhang, H. Bi, F.-Z. Dai, W. Jiang, X. Liu, L. Zhang,
+and H. Wang, Pretraining of attention-based deep learn-
+ing potential model for molecular simulation, npj Com-
+putational Materials 10, 94 (2024).
+[224] D. Zhang, X. Liu, X. Zhang, C. Zhang, C. Cai, H. Bi,
+Y. Du, X. Qin, A. Peng, J. Huang, B. Li, Y. Shan,
+J. Zeng, Y. Zhang, S. Liu, Y. Li, J. Chang, X. Wang,
+S. Zhou, J. Liu, X. Luo, Z. Wang, W. Jiang, J. Wu,
+Y. Yang, J. Yang, M. Yang, F.-Q. Gong, L. Zhang,
+M. Shi, F.-Z. Dai, D. M. York, S. Liu, T. Zhu, Z. Zhong,
+J. Lv, J. Cheng, W. Jia, M. Chen, G. Ke, W. E,
+L. Zhang, and H. Wang, DPA-2: a large atomic model
+
+
+39
+as a multi-task learner, npj Computational Materials
+10, 293 (2024).

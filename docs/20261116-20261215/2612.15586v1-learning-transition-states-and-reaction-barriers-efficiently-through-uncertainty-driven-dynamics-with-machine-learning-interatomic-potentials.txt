@@ -1,0 +1,1531 @@
+Learning Transition States and Reaction Barriers
+Efficiently through Uncertainty-Driven Dynamics
+with Machine Learning Interatomic Potentials
+Moin Uddin Maruf,† Sungmin Kim,‡ and Zeeshan Ahmad∗,†
+†Department of Mechanical and Aerospace Engineering, Texas Tech University, Lubbock,
+Texas 79409, USA
+‡Material Technology Team, Semiconductor R&D Center, Samsung Electronics, Suwon
+16678, Republic of Korea
+E-mail: zeeahmad@ttu.edu
+Abstract
+Transition states and reaction barriers govern the rates of chemical transformations,
+yet they remain among the most difficult features of the potential energy surface (PES)
+for machine learning interatomic potentials (MLIPs) to reproduce. MLIPs are typi-
+cally trained on near-equilibrium configurations and therefore tend to underestimate
+the energies of the distorted, bond-breaking and bond-forming structures that control
+reactivity. Here, we show that uncertainty-driven dynamics for active learning (UDD-
+AL), which biases molecular dynamics toward configurations on which an ensemble of
+MLIPs disagrees, efficiently generates the training data needed to describe transition
+states accurately. For Li+ migration in the solid electrolyte Li3OCl, MLIPs trained on
+ab initio molecular dynamics (AIMD) data at 300 and 500 K severely underestimate
+the migration barrier and recover it only when trained on 700 K data. In contrast,
+UDD-AL samples the relevant high-energy configurations even at 300 K, reducing the
+1
+arXiv:2612.15586v1  [physics.chem-ph]  3 Dec 2026
+
+
+error in the barrier relative to density functional theory from 53.8% to 2.6% and im-
+proving the predicted transition-state geometry. Selecting uncertain structures that are
+also structurally diverse, through farthest point sampling, further reduces the number
+of active learning iterations required to reach this accuracy. For the deprotonation
+of the corrosion inhibitor benzotriazole (BTAH) on Cu(1 1 1), which couples proton
+transfer with Cu–N bond formation and molecular reorientation, the uncertainty bias
+alone is insufficient. Seeding the biased dynamics from images linearly interpolated be-
+tween the reactant and product instead reproduces the deprotonation barrier to within
+0.05 eV, using fewer training structures and iterations than the unguided scheme. The
+improved prediction of the PES manifests in better tracking of dynamics, as shown by
+the values of energy and force violations compared to AIMD. These results show that
+UDD-AL mitigates the systematic softening of MLIPs and provides a data-efficient
+route to modeling reaction pathways and PES away from equilibrium.
+Introduction
+Transition states and the energy barriers that separate reactants from products determine
+the rates of chemical reactions, the mobility of ions in solids, and the outcome of surface
+processes. Predicting them from first principles requires an accurate description of the po-
+tential energy surface (PES) far from equilibrium, where bonds are stretched, broken, or
+formed. Machine learning interatomic potentials (MLIPs), now realized in a variety of ar-
+chitectures,1–10 can reproduce ab initio PESs at a cost approaching that of empirical force
+fields,11 enabling nanosecond-long simulations of tens of thousands of atoms.12 Advances in
+MLIP architectures have steadily reduced energy and force errors on benchmark datasets.13
+However, the practical reliability of an MLIP is ultimately limited by the quality of its train-
+ing data. These data are most commonly generated with density functional theory (DFT),
+through geometry relaxations and ab initio molecular dynamics (AIMD) simulations.14–17
+Both approaches tend to sample similar, near-equilibrium configurations, producing datasets
+2
+
+
+that lack diversity and transfer poorly to the bond-breaking and bond-forming events cen-
+tral to chemical reactivity. For example, universal MLIPs trained predominantly on near-
+equilibrium structures underestimate the curvature of the PES, a phenomenon known as sys-
+tematic softening.18 Because transition states lie precisely in the regions that such datasets
+sample poorly, softening translates directly into underestimated reaction barriers.
+Active learning (AL), in which configurations are iteratively selected for DFT labeling,
+is a powerful strategy for building training sets that are both compact and representative.19
+A common selection criterion is the uncertainty of the model prediction, which is low for
+configurations that resemble the training data and high for configurations that the model
+has not learned.
+The most widely adopted uncertainty estimator is query-by-committee
+(QBC), in which an ensemble of independently initialized potentials is trained on the same
+data and the spread of their predictions for a new configuration serves as a proxy for the
+model error.20 Schran et al. 21 showed that committee neural network potentials not only
+outperform their individual members but also provide a disagreement signal that correlates
+with the true error, enabling both on-the-fly expansion of the training set and error moni-
+toring during production simulations; their subsequent automated framework extended this
+approach to a range of complex aqueous and solid–liquid systems with essentially no user-
+tuned hyperparameters.22 Zhang and co-workers introduced the Deep Potential Generator
+(DP-GEN), which uses the maximum deviation of the atomic forces across a committee as
+an error indicator in a concurrent learning loop that has become a de facto standard in
+the DeePMD ecosystem.23,24 Single-model uncertainty estimators, including evidential deep
+learning,25 and last-layer prediction rigidities,26 as well as multi-head committees built on
+foundation models27 and shallow ensembles,28 have since been proposed to reduce the cost
+of training multiple models while preserving calibration.
+These QBC-based AL workflows share a common weakness: they rely on unbiased molec-
+ular dynamics (MD) to encounter uncertain configurations by chance. On rugged energy
+landscapes with high barriers, the dynamics remain trapped in familiar basins, and uncer-
+3
+
+
+tain configurations are encountered only rarely. Raising the temperature partially alleviates
+this problem but also samples unphysical high-energy structures that needlessly enlarge the
+dataset.29 A natural remedy is to borrow ideas from enhanced-sampling techniques developed
+for free-energy calculations. Metadynamics, introduced by Laio and Parrinello 30, deposits
+a history-dependent Gaussian bias along pre-selected collective variables (CVs) to discour-
+age the system from revisiting previously sampled states. Well-tempered metadynamics,31
+variationally enhanced sampling,32 and on-the-fly probability enhanced sampling33 extend
+this formalism to improve convergence and, in some cases, reduce the reliance on a pre-
+chosen CV. In the context of MLIPs, Schwalbe-Koda et al. 34 proposed adversarial attacks,
+in which automatic differentiation is used to displace atomic coordinates in the direction that
+maximizes the committee uncertainty while constraining the thermodynamic likelihood, a
+gradient-based biasing strategy that bypasses MD altogether. Imbalzano et al. 35 similarly
+biased MD trajectories using the variance of a committee of Gaussian approximation poten-
+tials (GAP) to explore rare configurations.
+Uncertainty-driven dynamics for active learning (UDD-AL), introduced by Kulichenko
+et al. 29, generalizes these ideas into a fully dynamical, CV-free framework. UDD-AL adds
+to the physical PES a bias potential, Ebias, that decreases monotonically with the com-
+mittee uncertainty, so that regions of configuration space poorly represented in the current
+training data become energetically favorable.
+The MD trajectory is thus drawn toward
+high-uncertainty structures without defining CVs a priori or artificially raising the tempera-
+ture. For the conformational sampling of glycine, UDD-AL reached chemically relevant rare
+events orders of magnitude faster than conventional MD-based AL while producing smaller
+and more diverse datasets, and in acetylacetone it promoted intramolecular proton transfer
+at 350 K, where unbiased MD showed none.29 The method has since been extended to ev-
+idential deep learning uncertainties25 and integrated into foundation-model workflows.27 In
+the original study, however, the proton-transfer barrier served only to set the bias magni-
+tude, and the performance of UDD was judged by sampling statistics, such as the number of
+4
+
+
+transfer events, rather than by the accuracy of a trained MLIP at the transition state. To our
+knowledge, whether uncertainty-driven sampling yields MLIPs that reproduce the transition
+states and barriers of chemical reactions and ion migration with quantitative accuracy has
+not been systematically assessed.
+Uncertainty alone is, moreover, an imperfect criterion for selecting training data: it corre-
+lates only approximately with the true error, can saturate for out-of-distribution structures,
+and tends to oversample narrow failure modes.36–38 Diversity-based selection complements
+uncertainty by ensuring that the selected structures span the space of structural descriptors
+used by the MLIP. Farthest point sampling (FPS),39 applied to smooth overlap of atomic
+positions (SOAP)40 or learned neural-network descriptors, is widely used to select diverse
+training structures for molecular and materials datasets.41–43 FPS greedily adds the candi-
+date that is farthest from all previously selected structures; for any metric distance, this
+guarantees that every candidate lies within twice the optimal covering radius of the selected
+subset.44,45
+In this work, we combine UDD-AL with FPS to train MLIPs that accurately describe
+transition states and reaction barriers, and we evaluate the MLIPs directly on these quantities
+rather than on energy and force errors alone. Transition-state structures and the configura-
+tions along a reaction pathway place the most stringent demands on MLIP extrapolation,
+because they lie far from the near-equilibrium configurations that dominate conventional
+training sets and are rarely visited by AIMD. In our workflow, UDD-AL biases MD tra-
+jectories toward regions of high committee uncertainty, and FPS then selects a structurally
+diverse subset of the uncertain configurations for DFT labeling. We apply this scheme to two
+chemically distinct processes, Li+ migration in the antiperovskite solid electrolyte Li3OCl
+and the deprotonation of the corrosion inhibitor benzotriazole (BTAH) on Cu(1 1 1), and
+we benchmark the resulting MLIPs against DFT using nudged elastic band (NEB) calcula-
+tions. For Li3OCl, UDD-AL reproduces the DFT migration barrier within two AL iterations,
+clearly outperforming MLIPs trained on an equal amount of data from continued AIMD tra-
+5
+
+
+jectories, and FPS-based selection reaches this accuracy in fewer iterations than selection
+by uncertainty alone. For BTAH, whose deprotonation couples proton transfer with Cu–N
+bond formation and molecular reorientation, the uncertainty bias alone fails to sample the
+transition region. Such concerted rearrangements open many directions of high uncertainty
+in configuration space, and the bias carries no information about which of them leads along
+the reaction coordinate. As a result, the biased dynamics generates energetically and struc-
+turally diverse configurations but rarely visits the narrow region around the transition state,
+and the resulting MLIPs distribute accuracy unevenly along the pathway and underestimate
+the barrier even after five AL iterations. We therefore introduce guided UDD-AL, in which
+the biased MD trajectories are initiated from images linearly interpolated between the reac-
+tant and product, and show that this minimal guidance enables efficient exploration of the
+PES along the reaction pathway. Compared with MLIPs trained on the same amount of
+AIMD data, UDD-AL-trained MLIPs reduce the error in the barrier relative to DFT from
+53.8% to 2.6% at 300 K and from 43.6% to 2.6% at 500 K for Li+ migration, and from 66.7%
+to 23.8% for BTAH deprotonation. In 1 ps MD simulations, UDD-AL-trained MLIPs also
+show smaller energy and force violations relative to AIMD. Together, these results establish
+UDD-AL, combined with diversity-based selection and minimal guidance toward the reac-
+tion coordinate, as a data-efficient route to modeling reaction pathways that are otherwise
+inaccessible to MLIPs trained through conventional AIMD-based sampling.
+Methods
+Machine learning interatomic potentials
+We used two MLIP architectures: NequIP,5 an E(3)-equivariant message-passing neural
+network with high data efficiency, and NequIP-LR,14 which augments the NequIP backbone
+with atomic charges and long-range Coulomb interactions so that charge transfer between
+atoms is treated explicitly. NequIP-LR was used for datasets that include atomic charges,
+6
+
+
+and NequIP otherwise. For all systems, we used a radial cutoff of 5 ˚A and four message-
+passing layers; all other hyperparameters were identical to those used for BTAH on Cu(1 1 1)
+in our earlier work.14 Each initial training dataset was split into training (70%), validation
+(15%), and test (15%) sets. The test accuracies of the MLIPs trained on the initial datasets
+(AIMD-Initial) are reported in Tables S4–S6.
+Uncertainty-driven dynamics for active learning (UDD-AL)
+Uncertainty
+Train new ensemble
+MLIP1 ({w1, b1})
+MLIP2 ({w2, b2})
+MLIP3 ({w3, b3})
+High-uncertainty Systems
+Find {Ei, Fi} for
+the selected systems
+Ĥ Ψ = E Ψ
+Uncertainty 
+Estimate
+⍴> ⍴thres
+Initial training set
+{Ei, Fi}
+Training data {Ej, Fj}
+Select top-K⍴most diverse systems   
+Figure 1: Overview of the UDD-AL workflow. The initial training data comprise DFT energies and
+forces for structures generated by AIMD. An ensemble of three MLIPs, identical in architecture
+and hyperparameters but initialized with different random weights (wi) and biases (bi), is trained
+to drive the MD. Because the ensemble is orders of magnitude cheaper to evaluate than DFT,
+it enables far longer trajectories than AIMD, while the uncertainty-derived bias potential steers
+these trajectories toward regions of configuration space that are underrepresented in the training
+data and rarely visited by unbiased AIMD (red points on the PES). Following Kulichenko et al. 29,
+the disagreement among ensemble members quantifies the model uncertainty: the variance of the
+predicted energies, σ2
+E, defines the bias potential, and the size-normalized uncertainty ρ ∝σE serves
+as the selection criterion. Structures with ρ > ρthres are added to a candidate pool, from which the
+Kρ most diverse structures are selected by FPS in descriptor space, labeled with DFT energies and
+forces, and added to the training set for the next AL iteration.
+AIMD is the conventional route to generating training data for MLIPs, but its compu-
+tational cost restricts sampling to short timescales, leaving rare events and sparsely visited
+regions of configuration space underrepresented. AL circumvents this limitation by identi-
+7
+
+
+fying the most informative configurations for training. We use uncertainty-driven dynamics
+(UDD) to drive AL by biasing MD trajectories toward regions where the model is least con-
+fident (Figure 1). An ensemble of three MLIPs trained on the initial AIMD data drives the
+biased MD; structures whose per-atom uncertainty ρ exceeds a threshold ρthres are collected
+into a candidate pool; and the Kρ most diverse structures, selected by FPS in descriptor
+space, are labeled with DFT and added to the training set for the next iteration. This
+iterative loop yields a compact yet informative training set.
+Following Kulichenko et al. 29, we quantify the uncertainty of the model prediction as the
+variance of the total energies predicted by an ensemble of MLIPs,
+σ 2
+E = 1
+2
+NM
+∑︂
+i
+(︁ˆ︁Ei −ˆE
+)︁2,
+(1)
+where ˆ︁Ei is the energy predicted by ensemble member i and ˆE is the ensemble mean. We
+trained ensembles of NM = 3 MLIPs with identical architectures and hyperparameters but
+different random initializations.46 The uncertainty reported to the AL loop for a given con-
+figuration is the standard deviation rescaled by system size,46
+ρ =
+√︁
+2/(NMNA) σE,
+(2)
+where NA is the number of atoms. Configurations with ρ > ρthres form the candidate pool
+from which new training structures are selected by FPS, as described below.
+To drive the MD toward high-uncertainty regions rather than waiting for thermal fluc-
+tuations to reach them, we add to the energy a Gaussian-shaped bias that depends on the
+ensemble variance:
+Ebias
+(︁
+σ 2
+E
+)︁
+= A
+[︂
+exp
+(︂
+−σ 2
+E
+NMNAB2
+)︂
+−1
+]︂
+,
+(3)
+so that Ebias(0) = 0 and Ebias →−A for ρ ≫B.
+Configurations with large ensemble
+disagreement (high ρ) therefore have lower bias energies and are favored by the dynamics.
+8
+
+
+The trajectory is propagated on the combined potential U = ˆE + Ebias. The bias force on
+each atom follows from the chain rule,
+−∂Ebias
+∂r
+= −E′
+bias
+(︁
+σ 2
+E
+)︁∂σ 2
+E
+∂r ,
+−∂σ 2
+E
+∂r
+=
+NM
+∑︂
+i
+(︁ˆ︁Ei −ˆE
+)︁(︁ˆ︁fi −ˆf
+)︁
+,
+(4)
+where r denotes the position of the atom, ˆ︁fi is the force on the atom predicted by ensemble
+member i, and ˆf is its ensemble average. Because these quantities are already computed
+during the forward pass, the bias forces add negligible cost.
+The magnitude A and width B of the bias are tuned so that the average ratio of the bias
+and physical force magnitudes over the first few AL iterations,
+ratio =
+1
+NSNA
+Structures
+∑︂
+I
+Atoms
+∑︂
+J
+||Fbias
+IJ ||
+||Ftrue
+IJ ||,
+(5)
+is close to the empirically optimal value of 0.36 reported for UDD-AL.29 Here, NS is the
+number of structures, Fbias
+IJ
+= −∂Ebias/∂RIJ is the bias force on atom J of structure I
+(Eq.4), and Ftrue
+IJ
+is the physical force on the same atom predicted by the ensemble-averaged
+MLIP.
+Descriptor-based farthest point sampling
+Because a biased UDD trajectory tends to dwell within a single high-uncertainty region,
+selecting structures by an uncertainty threshold alone returns temporally correlated, nearly
+identical snapshots.47,48 To avoid spending DFT calculations on redundant structures, we
+add a second selection stage based on structural diversity. For each candidate configuration
+Ri, we construct a fixed-length descriptor by averaging the invariant (ℓ= 0) node features
+of the last message-passing layer, h(L)
+a , over all NA atoms (a = 1, . . . , NA), using the initially
+trained MLIP:
+di =
+1
+NA
+NA
+∑︂
+a=1
+h(L)
+a (Ri),
+˜di = di/∥di∥,
+(6)
+9
+
+
+where L denotes the last message-passing layer.5 These learned features encode the chemi-
+cal environments as perceived by the model and have previously been used to analyze the
+diversity of AL datasets.49 We measure the dissimilarity between two configurations by the
+cosine distance,
+D(i, j) = 1 −˜di·˜dj.
+(7)
+The candidate pool is C = {Ri : ρi > ρthres}. To place uncertainty and distance on the
+same scale, the uncertainties are rescaled to [0, 1] by min–max normalization, ˆρi = (ρi −
+ρmin)/(ρmax−ρmin). A subset S ⊂C of Kρ structures is then constructed using an uncertainty-
+augmented FPS rule.39,47,48 The subset is seeded with the structure closest to the descriptor
+centroid of the pool, ¯d = ∑︁
+i ˜di/|C|, and further structures are added one at a time:
+i1 = arg min
+i∈C⃦⃦
+˜di −¯d⃦⃦,
+S ←{i1};
+i⋆= arg max
+i∈C\S
+[︂
+λ ˆρi + (1 −λ) min
+j∈S D(i, j)
+]︂
+,
+(8)
+where λ ∈[0, 1] balances informativeness (λ →1, pure uncertainty) against representative-
+ness (λ →0, pure diversity). Here, we use λ = 0, i.e., purely diversity-driven selection from
+a pool that has already been filtered by uncertainty. Although the cosine distance is not
+itself a metric, D(i, j) =
+1
+2∥˜di −˜dj∥2 for unit-normalized descriptors, so this selection is
+identical to FPS under the Euclidean distance between ˜di and ˜dj. The selected structures
+are labeled with DFT and added to the training set, and the ensemble is retrained.
+Training and active learning of MLIPs
+For each system, we first trained an initial ensemble, MLIP-Initial, on a small dataset, AIMD-
+Initial, drawn from short, unbiased AIMD trajectories near the known end states. Starting
+from MLIP-Initial, UDD-biased MD and FPS-based selection were applied iteratively to
+grow the training set; we denote the ensemble obtained after n AL iterations as MLIP-ALn.
+For a fair comparison, we also trained MLIPs on the same number of structures taken from
+continued AIMD trajectories, denoted MLIP-AIMDn. NequIP was used for Li+ migration
+10
+
+
+in Li3OCl and BTAH deprotonation on Cu(1 1 1), and NequIP-LR for the configurational
+sampling of chemisorbed BTAH on Cu(1 1 1) (Section 2 of the Supporting Information, SI).
+The bias parameters A and B (Eq.3), selected according to Eq.5, are listed in Table S7. To
+keep the MD stable, the bias was activated after the third AL iteration for the configurational
+sampling of chemisorbed BTAH, whereas for Li3OCl and BTAH deprotonation it was applied
+from the first iteration.
+The two systems test the approach in different ways. In Li3OCl, the process of interest is
+the hop of a Li+ ion into a neighboring vacancy, an activated event that unbiased MD at mod-
+erate temperatures rarely samples.50–52 The uncertainty bias (Eq.3 and Eq.4) is expected to
+push the trajectory toward the hopping transition state, where σ2
+E rises, while FPS prevents
+the many nearly identical snapshots produced by a single crossing from dominating the DFT
+budget. For BTAH on Cu(1 1 1), deprotonation, Cu–N bond formation, and self-assembly
+on the surface are rare on MD timescales.53–55 Here, UDD-AL offers the rare-event reach
+of metadynamics without requiring hand-picked collective variables,30,56 while FPS spreads
+the DFT budget across structurally distinct adsorption configurations. As shown below,
+however, the concerted nature of the deprotonation reaction requires additional guidance
+toward the reaction pathway.
+Simulation details
+In each AL iteration, MD simulations with the MLIP ensemble were run for 200 steps. De-
+pending on the system, 40 or 50 structures were selected per iteration, either by FPS or
+from the structures exceeding an empirically chosen threshold ρthres; in guided UDD-AL, 20
+structures were selected from each of six trajectories (120 per iteration). The AIMD simu-
+lations used to generate the initial and comparison datasets were performed with Quantum
+ESPRESSO57,58 using the Verlet algorithm with a time step of 0.968 fs (20 a.u.). Details of
+the NEB calculations are given in the SI.
+11
+
+
+Results and Discussion
+Li+ migration in Li3OCl
+Li3OCl is an antiperovskite solid electrolyte of interest for solid-state lithium batteries. Its
+ionic conductivity depends strongly on the barrier for Li+ migration, which determines how
+rapidly ions move through the lattice and hence how fast a battery can be charged and
+discharged. Figure 2a shows the crystal structure of Li3OCl, and Figure 2b and c show the
+initial and final states of a Li+ ion hopping into an adjacent vacancy. Accurately modeling
+this process requires training data that span both the equilibrium lattice and the distorted
+configurations that arise as the Li+ ion passes through the transition state. We therefore
+used UDD-AL to sample the configurations associated with Li+ migration and assessed the
+resulting MLIPs by comparing their NEB energy profiles with DFT.
+For each temperature (300, 500, and 700 K), we generated 100 structures from AIMD
+simulations of defective Li3OCl to train MLIP-Initial, half from the initial state and half
+from the final state. Because these two states differ only in the position of the Li vacancy,
+we expect that training data from either state alone would suffice. We then expanded the
+training set with UDD-AL (dataset sizes are listed in Table S2). In each AL iteration, 40
+structures were selected by FPS from all candidates with ρ > ρthres, which prevents nearly
+identical structures from being selected.
+Figure 2d–f compare the NEB energy profiles for Li+ migration predicted by DFT and
+by the MLIPs trained at 300, 500, and 700 K, respectively. DFT predicts a migration barrier
+(Ea) of 0.39 eV.
+At 300 K, MLIP-Initial predicts a barrier of only 0.05 eV, reflecting its small training
+set of near-equilibrium structures. MLIP-AL1 raises the barrier to 0.30 eV, still 0.09 eV
+below DFT, and MLIP-AL2 predicts 0.38 eV, within 0.01 eV of the DFT value. In contrast,
+MLIP-AIMD2, trained on the same number of structures, predicts only 0.18 eV. Thus, two
+UDD-AL iterations, which add 80 structures to the training set, reduce the error in the
+12
+
+
+a
+b
+Nudged Elastic Band
+c
+d
+e
+f
+g
+h
+i
+k
+l
+j
+Figure 2: Li+ migration in Li3OCl. (a) Crystal structure of pristine Li3OCl. (b) Initial and (c) final
+states of Li+ migration in defective Li3OCl; dashed black circles mark the Li+ vacancy, and the red
+arrow indicates the direction of Li+ movement. (d–f) NEB energy profiles from DFT, MLIP-ALn,
+and MLIP-AIMDn trained on data sampled at (d) 300 K, (e) 500 K, and (f) 700 K. (g–i) Energy
+distributions of the structures collected by AIMD and UDD-AL at (g) 300 K, (h) 500 K, and (i)
+700 K. (j–l) t-SNE projections of the AIMD-generated training data and UDD-AL-collected data
+in the descriptor space of the MLIP at (j) 300 K, (k) 500 K, and (l) 700 K.
+13
+
+
+barrier from 53.8% (MLIP-AIMD2) to 2.6% (MLIP-AL2), showing that the quality of the
+training data matters more than its quantity.
+Similar trends are observed at 500 and 700 K, although the MLIP-AIMDn barriers im-
+prove with increasing temperature. At 500 K (Figure 2e), the UDD-AL potentials again
+converge toward the DFT barrier over successive iterations, with MLIP-Initial, MLIP-AL1,
+and MLIP-AL2 predicting 0.18, 0.36, and 0.38 eV, respectively, whereas MLIP-AIMD2 still
+substantially underestimates the barrier (0.22 eV). At 700 K (Figure 2f), MLIP-Initial al-
+ready predicts 0.30 eV, and a single UDD-AL iteration reproduces the DFT barrier (0.39 eV);
+MLIP-AIMD1 also improves markedly, predicting 0.38 eV. Hence, UDD-AL requires two it-
+erations to predict the barrier to within 0.01 eV at 300 and 500 K, but only one at 700 K.
+This temperature dependence underscores the importance of training data quality. As the
+AIMD temperature increases, thermal fluctuations increasingly reach the high-energy con-
+figurations that a migrating Li+ ion must traverse, and the MLIP-AIMDn barrier steadily
+approaches the DFT value (0.18, 0.22, and 0.38 eV at 300, 500, and 700 K, respectively).
+UDD-AL, by contrast, reaches these configurations directly and predicts accurate barriers
+at every temperature. It thus attains at low temperature the accuracy that AIMD achieves
+only through aggressive thermal sampling, confirming that it targets the regions of config-
+uration space relevant to Li+ migration without relying on temperature to expose them. A
+further advantage is that UDD-AL does not skew the training data toward high-energy struc-
+tures, as high-temperature AIMD does, which can degrade the accuracy for near-equilibrium
+configurations.
+The underestimation of the barrier by MLIP-AIMDn trained on 300 and 500 K data is
+consistent with the systematic softening reported by Deng et al. 18, who found that universal
+MLIPs trained on near-equilibrium structures underestimate the energies and forces of out-of-
+distribution, high-energy structures because they underestimate the curvature of the PES.
+The energy profiles predicted by MLIP-Initial and MLIP-AIMDn likewise show reduced
+curvature, which translates directly into lower migration barriers. UDD-AL counteracts this
+14
+
+
+softening by supplying training data from precisely these high-energy regions.
+To understand the origin of these differences, we compared the energy distributions of
+the structures sampled by AIMD and UDD-AL (Figure 2g–i).
+UDD-AL samples many
+more high-energy structures, extending well beyond the range covered by AIMD at 300 and
+500 K. These distorted configurations likely resemble the local environments that the Li+
+ion and its neighbors adopt during migration. To compare the datasets from the perspec-
+tive of the model, we projected the learned descriptor of each structure (Eq. 6), in which
+structurally similar atomic environments lie close together, onto two dimensions using t-
+distributed stochastic neighbor embedding (t-SNE).59 The t-SNE projections (Figure 2j–l)
+show that, even where their energy ranges overlap, the initial training data and the UDD-AL
+data occupy clearly separated regions of descriptor space, confirming that UDD-AL supplies
+information that is genuinely new to the model.
+Table 1: Migration barriers (Ea) and distances (˚A) between the migrating Li+ ion and its first and
+second nearest O and Cl neighbors at the transition state, predicted by DFT, MLIP-AIMDn, and
+MLIP-ALn trained at different temperatures. Values closer to DFT are shown in bold.
+Method
+Temperature
+Ea (eV)
+Li–O 1st
+Li–O 2nd
+Li–Cl 1st
+Li–Cl 2nd
+DFT
+-
+0.39
+1.758
+2.978
+2.287
+2.287
+MLIP-AIMD2
+300 K
+0.18
+1.824
+2.918
+2.288
+2.290
+MLIP-AL2
+0.38
+1.752
+2.976
+2.297
+2.302
+MLIP-AIMD2
+500 K
+0.22
+1.776
+2.943
+2.303
+2.309
+MLIP-AL2
+0.38
+1.750
+2.979
+2.295
+2.300
+MLIP-AIMD1
+700 K
+0.38
+1.753
+3.010
+2.298
+2.308
+MLIP-AL1
+0.39
+1.763
+2.982
+2.299
+2.312
+Beyond the barrier height, the geometry of the transition state must also be predicted
+accurately if MLIPs are to be used to simulate reaction pathways. We therefore compared
+the transition-state structures predicted by DFT, MLIP-AIMDn, and MLIP-ALn (Table 1).
+At 300 and 500 K, MLIP-AL predicts the distances between the migrating Li+ ion and both
+its first and second nearest O neighbors closer to DFT than MLIP-AIMD does; at 300 K,
+for example, the errors are 0.006 and 0.002 ˚A for MLIP-AL2 versus 0.066 and 0.060 ˚A for
+MLIP-AIMD2. At 700 K, both MLIPs reproduce the first Li–O distance to within 0.005 ˚A,
+15
+
+
+but MLIP-AL is again more accurate for the second (0.004 versus 0.032 ˚A). This more
+accurate transition-state geometry is consistent with the more accurate barriers predicted
+by MLIP-AL, even though MLIP-AIMD reproduces the Li–Cl distances slightly better at
+300 and 700 K.
+To relate these differences to the sampled data, Figure 3 shows the distributions of Li–
+O and Li–Cl bond lengths in the structures collected by each method. Bond lengths near
+the transition-state values are of particular interest, because better sampling of this region
+should improve the predicted transition-state geometry and energy, and hence the migration
+barrier. AIMD-Initial yields a sharp, narrow distribution centered near the equilibrium bond
+length at all temperatures, reflecting its limited structural diversity. In contrast, the struc-
+tures collected in the first and second UDD-AL iterations (UDD-1 and UDD-2) show broader
+distributions than both AIMD-Initial and continued AIMD at every temperature, indicat-
+ing that UDD-AL avoids repeatedly resampling near-equilibrium configurations and instead
+collects new, informative structures in the tails of the distribution. For Li–Cl (Figure 3b,
+d, and f), UDD-AL clearly shifts the distribution toward the transition-state bond length
+relative to AIMD at all three temperatures. For Li–O (Figure 3a, c, and e), UDD-AL and
+AIMD are comparable at 300 and 500 K, but UDD-AL better captures the transition-state
+bond length at 700 K.
+Finally, we examined how FPS-based selection improves data efficiency. Figure 4a shows
+the evolution of the NEB profile when FPS is not used, that is, when each AL iteration
+adds the 40 most uncertain structures rather than 40 uncertain structures that are also
+diverse in descriptor space (as in Figure 2d). Without FPS, the barrier improves gradually,
+from 0.33 eV after the first iteration to 0.36 eV after the second and 0.38 eV after the
+third, requiring three iterations to approach the DFT value of 0.39 eV. With FPS, the
+same accuracy is reached in only two iterations (0.30 eV after the first and 0.38 eV after
+the second; Figure 4b).
+Enforcing diversity in descriptor space, rather than relying on
+uncertainty ranking alone, therefore allows UDD-AL to converge to the DFT barrier with
+16
+
+
+a
+b
+c
+d
+e
+f
+Figure 3: Distributions of Li–O and Li–Cl bond lengths in defective Li3OCl structures sampled by
+AIMD and UDD-AL at (a, b) 300 K, (c, d) 500 K, and (e, f) 700 K. Dashed vertical lines mark the
+bond lengths in the DFT-optimized initial and final states of the NEB pathway, and solid vertical
+lines mark the bond lengths at the transition state; these reference values are the same in all panels.
+17
+
+
+a
+b
+Figure 4: Effect of FPS-based selection on UDD-AL for Li+ migration in defective Li3OCl at
+300 K. (a) NEB energy profiles from DFT and from MLIPs trained on UDD-AL data selected
+by uncertainty ranking alone, without FPS. (b) Migration barrier as a function of AL iteration
+with and without FPS-based selection. With FPS, UDD-AL reaches the DFT barrier in fewer AL
+iterations.
+fewer DFT calculations.
+Deprotonation of benzotriazole (BTAH) on Cu(1 1 1)
+BTAH is a widely used corrosion inhibitor that protects the Cu interconnects of integrated
+circuits during chemical mechanical planarization. In alkaline environments, BTAH adsorbed
+on Cu deprotonates to BTA–, which binds to the surface through two N atoms. Figure 5a and
+b show the reactant and product states of this reaction. It is a particularly demanding test for
+MLIPs because its transition state differs substantially from both end states, and because
+deprotonation involves a simultaneous change in chemical state (BTAH →BTA– + H+)
+and in adsorption configuration: the molecule changes from an upright orientation bound
+through a single Cu–N bond (2.020 ˚A) to a tilted orientation (32.8◦) bound through two
+Cu–N bonds (1.968 and 2.005 ˚A). The NEB pathway, resolved using eight images including
+the two end states, shows that this reorientation occurs gradually. At image 3, the molecule
+is rotated by 6.9◦relative to the Cu plane. At image 4, the rotation increases to 15.3◦, and
+the hydrogen atom has already traveled 2.225 ˚A from its initial position, with only 0.240 ˚A
+remaining to its final position. Overall, the hydrogen atom travels 2.458 ˚A along the pathway,
+mostly in its early stages, indicating that proton transfer precedes the full reorientation of
+18
+
+
+Nudged Elastic Band
+c
+e
+f
+g
+h
+a
+b
+d
+Figure 5: Deprotonation of BTAH on Cu(1 1 1) and comparison of the PESs predicted by different
+methods. (a) Chemisorbed BTAH (reactant), which upon deprotonation becomes (b) BTA– bonded
+to the surface through two Cu–N bonds (product). The left column (c, e, g) corresponds to unguided
+UDD-AL, in which data are sampled from a single biased MD trajectory, and the right column
+(d, f, h) corresponds to guided UDD-AL, in which data are sampled from six parallel biased MD
+trajectories initiated from images linearly interpolated between the states in (a) and (b). (c, d)
+NEB energy profiles from DFT, MLIP-AIMDn, and MLIP-ALn at each AL iteration. (e, f) Energy
+distributions of the structures collected by UDD-AL and AIMD. (g, h) t-SNE projections of the
+training data and UDD-AL-collected data in descriptor space. The NEB profile of MLIP-Initial for
+the unguided scheme is shown in Figure S4.
+19
+
+
+the molecule into its final adsorption configuration. Because the model uncertainty arises
+from both the change in chemical state and the change in configuration, predicting the PES
+of this reaction is challenging for MLIPs. We therefore used UDD-AL to sample this reaction
+and assessed through NEB calculations whether the biased dynamics can capture the PES
+near the transition state.
+Figure 5 compares the reaction pathways predicted by DFT, MLIP-AIMDn, and MLIP-
+ALn; DFT predicts a deprotonation barrier of 0.21 eV. We first examined the effect of the
+uncertainty bias alone (unguided UDD-AL), applied from the first AL iteration. The AIMD-
+Initial dataset consists of 150 structures sampled from 500 K AIMD trajectories (50 each)
+of the initial state, the final state, and a tilted chemisorbed BTAH configuration. Five AL
+iterations then added 250 structures, 50 per iteration, selected from configurations exceed-
+ing the uncertainty threshold ρthres. Figure 5c shows the NEB profiles predicted after each
+iteration. Because the initial training set already contains configurations similar to images
+0, 3, and 7, MLIP-AL1 reproduces the DFT energies of these images most closely, while the
+barrier region remains poorly described (Ea = 0.14 eV). As the biased dynamics explores
+new regions of configuration space, the energies of images 3–5 deteriorate after the second
+iteration, and a pronounced spurious minimum appears at image 4 (Ea = 0.05 eV). This
+failure occurs where the geometry changes most sharply: the concerted change in Cu–N
+bonding and adsorption configuration that accompanies proton transfer produces a locally
+complex PES that the model cannot capture without nearby training data. The third and
+fourth iterations progressively correct images 4 and 5 as more configurations from this re-
+gion enter the training set, and the fifth iteration gives the best description of the barrier
+among the unguided iterations (Ea = 0.10 eV). Rather than converging smoothly, successive
+iterations thus redistribute accuracy unevenly along the pathway, improving some images at
+the expense of others. Even so, MLIP-AIMD5, trained on the same amount of data, repro-
+duces the barrier more accurately than the best unguided UDD-AL model (Ea = 0.16 eV
+versus 0.21 eV from DFT). This result is notable because the UDD-sampled structures span
+20
+
+
+a wider energy range than those from AIMD (Figure 5e) and lie clearly outside the training
+data in descriptor space (Figure 5g). Energetic and structural diversity alone therefore does
+not guarantee an accurate transition state: the uncertainty bias drives the dynamics toward
+unexplored, high-uncertainty configurations, but it carries no information about the reaction
+coordinate and therefore cannot reliably sample the narrow region around image 4 where
+the concerted bond breaking and reorientation occur.
+To sample the reactive region more effectively, we introduced guided UDD-AL. Rather
+than relying on the bias alone to find the pathway, we initiated the biased MD from lin-
+early interpolated, unrelaxed images between the two end states. Instead of a single biased
+trajectory, we ran six independent 200-step simulations, one from each intermediate image,
+and in each AL iteration selected 20 uncertain structures per simulation by FPS. Over two
+AL iterations, this procedure yielded 240 structures, starting from an MLIP-Initial trained
+on only 100 AIMD structures (50 each from the initial and final states; Table S3). With
+guided sampling, MLIP-AL2 reproduces the DFT energy profile far more accurately than
+MLIP-AIMD2 along the entire pathway (Figure 5d): it predicts a barrier of 0.16 eV, com-
+pared with 0.21 eV from DFT, whereas MLIP-AIMD2, trained on the same amount of data,
+predicts only 0.07 eV and severely underestimates the energies throughout the barrier region.
+This outcome reverses the unguided case, in which MLIP-AIMD5 outperformed MLIP-AL5.
+The guided scheme also samples a wider energy range than the unguided scheme (Figure 5f
+versus e), and because six parallel trajectories replace a single one, the collected structures
+are less clustered in descriptor space (Figure 5h). To isolate the contribution of the uncer-
+tainty bias, we repeated the guided BTAH sampling with the same seeding from interpolated
+intermediate structures but without the bias. Figure S2 compares the NEB trajectories from
+MLIP-AL2-bias (with bias), MLIP-AL2 (without bias), MLIP-AIMD2, and DFT. Relative
+to the DFT barrier of 0.21 eV, MLIP-AL2-bias predicts 0.16 eV and MLIP-AL2 predicts
+0.15 eV. Adding the uncertainty bias to the seeded simulations therefore brings the barrier
+closer to the DFT reference and further improves the predicted transition state and NEB
+21
+
+
+pathway, showing that seeding and biasing act as complementary rather than redundant
+ingredients.
+The comparison between the two schemes shows how a simple modification of the sam-
+pling strategy can substantially improve the result. Guided UDD-AL produces an accurate
+MLIP using 340 structures in total (100 initial AIMD structures plus 240 collected over
+two AL iterations), whereas the unguided scheme used 400 structures (150 initial AIMD
+structures plus 250 collected over five AL iterations) without reaching comparable accuracy.
+Guided UDD-AL thus requires both fewer structures and fewer AL iterations, demonstrat-
+ing that minimal guidance toward the reaction pathway substantially improves the data
+efficiency of AL.
+Finally, to test whether UDD-AL carries over to other MLIP architectures, we applied
+it to NequIP-LR,14 which explicitly includes atomic charges, to sample the configurations
+of chemisorbed BTAH on Cu(1 1 1). Although trained only on 300 K data, the NequIP-LR
+ensemble sampled configurations that are more diverse than those from AIMD, reaching
+higher-energy regions of the PES that are conventionally accessed only by high-temperature
+AIMD, while avoiding oversampling of nearly identical structures (Section 2 of the SI).
+Dynamics metrics
+To assess whether the improved static accuracy on the PES carries over to dynamics, we
+ran 1 ps MD simulations on defective Li3OCl with a 1 fs timestep at 400 K with MLIP-
+AIMDn and MLIP-ALn trained on 300, 500, and 700 K data. All trajectories start from
+the DFT-relaxed defective Li3OCl supercell with the same initial velocities. To evaluate the
+deviation in the trajectories generated by the MLIPs from the true AIMD trajectory, we
+computed three metrics at each timestep t: energy violation (EV), force violation (FV), and
+22
+
+
+c
+a
+b
+Figure 6: Dynamic accuracy of MLIP-AIMDn and MLIP-ALn relative to AIMD during 1 ps of
+MD at 400 K in defective Li3OCl, with all trajectories started from the same initial structure and
+velocities. (a) Energy violation, (b) force violation, and (c) RMSD between each MLIP trajectory
+and the reference AIMD trajectory. Solid and dashed lines denote MLIP-AIMDn and MLIP-ALn,
+respectively, and colors indicate the temperature of the training data (300, 500, and 700 K). Curves
+are smoothed over a 50 fs window for clarity.
+23
+
+
+root-mean-square deviation (RMSD),60
+EV(t) =
+(︁
+EMLIP(t) −EAIMD(t)
+)︁2
+EMLIP(t)2 + EAIMD(t)2 ,
+(9)
+FV(t) =
+∥FMLIP(t) −FAIMD(t)∥2
+∥FMLIP(t)∥2 + ∥FAIMD(t)∥2
+,
+(10)
+RMSD(t) =
+[︄
+1
+N
+N
+∑︂
+i=1
+∥rMLIP
+i
+(t) −rAIMD
+i
+(t)∥2
+]︄1/2
+,
+(11)
+where E is the total energy, F is the 3N-dimensional vector of atomic forces, ri is the
+unwrapped position of atom i, N is the number of atoms, and the superscripts denote the
+trajectory from which each quantity is taken.
+Figure 6 shows the time evolution of (a)
+the energy violation, (b) the force violation, and (c) the RMSD between the MLIP and
+AIMD trajectories over 1 ps of MD at 400 K, for MLIP-AIMDn (solid lines) and MLIP-ALn
+(dashed lines) trained on 300, 500, and 700 K data. The energy violation remains small for
+all models (below ∼10−9), and MLIP-ALn generally stays lower than MLIP-AIMDn over
+the first 0.7 ps. The force violation and RMSD grow with time for all models, as expected
+for trajectories diverging from a common starting point, but more slowly for MLIP-ALn.
+At 0.6 ps, for example, the force violation is 0.28–0.38 for MLIP-ALn compared with 0.43–
+0.48 for MLIP-AIMDn, and MLIP-ALn avoids the sudden RMSD increase to 0.34 ˚A seen
+for MLIP-AIMD2 (300 K) near 0.85 ps. We also note that MLIP-ALn trained at the lower
+temperatures of 300 and 500 K generally show the smallest violations among all MLIPs.
+This suggests that training MLIPs on low-temperature data augmented by UDD-AL leads
+to better tracking of the true dynamics.
+Conclusions
+In this work, we showed that the quality of training data, rather than its quantity, determines
+whether MLIPs can accurately describe the high-energy regions of the PES that govern
+transitions between stable states. We assessed UDD-AL, combined with FPS-based selection,
+24
+
+
+as a strategy for generating such data for two systems of increasing complexity: Li+ migration
+in bulk Li3OCl and the deprotonation of BTAH on Cu(1 1 1). For Li3OCl, MLIPs trained on
+AIMD data at 300 K and 500 K substantially underpredict the migration barrier (0.18 and
+0.22 eV, respectively, versus 0.39 eV from DFT), consistent with the systematic softening
+of MLIPs trained on near-equilibrium configurations, and recover the correct barrier only
+when trained on 700 K data. In contrast, UDD-AL predicts the barrier to within 0.01 eV
+of DFT at every temperature, reducing the error at 300 K from 53.8% to 2.6% after only
+two AL iterations that add 80 structures to the training set. The improvement extends
+beyond energetics: UDD-AL-trained MLIPs also reproduce the transition-state geometry
+more accurately, with errors in the Li–O distances below 0.01 ˚A compared with 0.06–0.07 ˚A
+for the AIMD-trained MLIP at 300 K. The energy histograms, descriptor-space projections,
+and bond-length distributions reveal the origin of this improvement: the biased dynamics
+visits distorted, high-energy configurations that AIMD rarely samples and that are genuinely
+new from the perspective of the model.
+UDD-AL thus achieves at low temperature the
+accuracy that AIMD attains only through aggressive thermal sampling, without skewing the
+training set toward high-energy structures at the expense of near-equilibrium configurations.
+The results also translate to MD, where UDD-AL allows the MLIP to closely track the true
+dynamics.
+Our results also show that high model uncertainty, while a useful signal, is not by itself
+sufficient for efficient sampling.
+First, the uncertain configurations encountered along a
+biased trajectory are often highly correlated, so selecting them by uncertainty ranking alone
+adds redundant data. Selecting uncertain structures that are also diverse in the descriptor
+space of the MLIP through FPS reduced the number of AL iterations required to reach DFT
+accuracy for the Li3OCl barrier from three to two. Second, for chemical reactions involving
+drastic rearrangements of atomic positions, such as the concerted Cu–N bond reorganization,
+hydrogen transfer, and molecular reorientation during BTAH deprotonation, configuration
+space contains many directions of high uncertainty, and the uncertainty bias carries no
+25
+
+
+information about which of them leads along the reaction coordinate. Consequently, UDD-
+AL launched from a single trajectory generated energetically diverse data, but the resulting
+MLIPs distributed accuracy unevenly along the pathway, produced a spurious minimum near
+the transition state, and underestimated the barrier even after five AL iterations. Minimal
+guidance resolved this problem: by initiating parallel biased trajectories from images linearly
+interpolated between the end states, guided UDD-AL accurately reproduced the barrier
+after two AL iterations using 340 structures in total, compared with 400 structures and five
+iterations for the unguided scheme, whereas an AIMD-trained MLIP with the same amount
+of data severely underestimated it. Overall, these results show that biased dynamics learns
+the PES more efficiently than unbiased dynamics, provided that the uncertainty bias is
+complemented by diversity-based selection and, for reactive events, by a coarse description
+of the reaction path.
+An important question is what new capabilities of MLIPs are enabled by training with
+UDD-AL and FPS. Here, we demonstrated two such capabilities: accurately predicting the
+PES, transition-state geometry, and energy barrier for ion migration in a solid electrolyte
+and for a chemical reaction at a metal–molecule interface. Harnessing MLIPs for diverse
+problems in chemistry and materials science will require broadening their evaluation beyond
+conventional metrics, namely energy and force errors on test sets drawn from the training
+data distribution.60 Properties derived from the PES, such as transition states, reaction
+pathways, and energy barriers, probe regions of configuration space that are sparsely repre-
+sented in typical training data and therefore test both the interpolation and extrapolation
+ability of a potential; they should become a standard part of assessing MLIP transferability.
+We believe that UDD-AL will be a useful tool for MD simulations involving rare events
+that strongly affect measured properties, such as ion hopping in solid electrolytes and bond
+breaking and formation at interfaces. The approach also generated diverse, high-energy con-
+figurations when applied to the long-range, charge-aware NequIP-LR potential, suggesting
+that it is not tied to a specific MLIP architecture. Finally, the BTAH deprotonation reaction
+26
+
+
+studied here is central to the corrosion inhibition of Cu: in alkaline environments, BTAH
+bonded to the surface through a single Cu–N bond in an upright orientation converts to
+tilted BTA– bonded through two Cu–N bonds. MLIPs trained with guided UDD-AL can
+therefore capture pH-dependent changes in the adsorption configuration of BTAH and help
+predict its corrosion inhibition performance more accurately, for example during the chemi-
+cal mechanical planarization of Cu interconnects. More broadly, by enabling MLIPs to learn
+the high-energy regions of the PES near transition states from compact training sets with
+near-DFT accuracy, UDD-AL combined with diversity-based selection and minimal guidance
+offers a general, data-efficient route to simulating reactive and rare-event processes, from ion
+transport in energy materials to catalysis and interfacial chemistry, that remain out of reach
+for MLIPs trained through conventional sampling.
+Acknowledgments
+This work was supported by the Global Research Outreach program of Samsung Advanced
+Institute of Technology (Project No. IO250324-12412-01). We acknowledge Lonestar6 re-
+search allocations (DMR24029) at the Texas Advanced Computing Center (TACC) for
+providing computational resources that have contributed to the research results reported
+within this paper. This work also used the Texas Tech REPACSS CPU and GPU resources
+through allocations MAT250086 and CHE260122 from the Advanced Cyberinfrastructure
+Coordination Ecosystem: Services & Support (ACCESS) program, which is supported by
+U.S. National Science Foundation grants #2138259, #2138286, #2138307, #2137603, and
+#2138296. During the preparation of this work, the authors used Claude to improve the
+clarity of writing and grammar. After using this tool, the authors reviewed and edited the
+content as needed and take full responsibility for the content of the publication.
+27
+
+
+Supporting Information
+Analysis of MLIPs trained on pristine Li3OCl; configurational sampling of BTAH on Cu(1 1 1)
+with NequIP-LR; guided sampling of BTAH deprotonation without the uncertainty bias;
+dataset sizes; model accuracies; UDD-AL parameters; additional NEB energy profiles; and
+details of the NEB calculations.
+References
+(1) Behler, J.;
+Parrinello, M. Generalized Neural-Network Representation of High-
+Dimensional Potential-Energy Surfaces. Phys. Rev. Lett. 2007, 98, 146401.
+(2) Behler, J. Four Generations of High-Dimensional Neural Network Potentials. Chemical
+Reviews 2021, 121, 10037–10072.
+(3) Klawohn, S.; Darby, J. P.; Kermode, J. R.; Cs´anyi, G.; Caro, M. A.; Bart´ok, A. P.
+Gaussian approximation potentials: Theory, software implementation and application
+examples. The Journal of Chemical Physics 2023, 159, 174108.
+(4) Sch¨utt, K. T.; Kindermans, P.-J.; Sauceda, H. E.; Chmiela, S.; Tkatchenko, A.;
+M¨uller, K.-R. SchNet: A Continuous-Filter Convolutional Neural Network for Mod-
+eling Quantum Interactions. 2017.
+(5) Batzner, S.; Musaelian, A.; Sun, L.; Geiger, M.; Mailoa, J. P.; Kornbluth, M.; Moli-
+nari, N.; Smidt, T. E.; Kozinsky, B. E(3)-Equivariant Graph Neural Networks for Data-
+Efficient and Accurate Interatomic Potentials. Nature Communications 2022, 13, 2453.
+(6) Batatia, I.; Kovacs, D. P.; Simm, G.; Ortner, C.; Csanyi, G. MACE: Higher Order
+Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields.
+Advances in Neural Information Processing Systems. 2022; pp 11423–11436.
+28
+
+
+(7) Xie, T.; Grossman, J. C. Crystal Graph Convolutional Neural Networks for an Accurate
+and Interpretable Prediction of Material Properties. Physical Review Letters 2018, 120,
+145301.
+(8) Drautz, R. Atomic Cluster Expansion for Accurate and Transferable Interatomic Po-
+tentials. Physical Review B 2019, 99, 014104.
+(9) Chen, C.; Ye, W.; Zuo, Y.; Zheng, C.; Ong, S. P. Graph Networks as a Universal
+Machine Learning Framework for Molecules and Crystals. Chemistry of Materials 2019,
+31, 3564–3572.
+(10) Cheng, B. Cartesian Atomic Cluster Expansion for Machine Learning Interatomic Po-
+tentials. npj Computational Materials 2024, 10, 157.
+(11) Zuo, Y.; Chen, C.; Li, X.; Deng, Z.; Chen, Y.; Behler, J.; Cs´anyi, G.; Shapeev, A. V.;
+Thompson, A. P.; Wood, M. A.; others Performance and cost assessment of machine
+learning interatomic potentials. The Journal of Physical Chemistry A 2020, 124, 731–
+745.
+(12) Musaelian, A.; Batzner, S.; Johansson, A.; Sun, L.; Owen, C. J.; Kornbluth, M.; Kozin-
+sky, B. Learning Local Equivariant Representations for Large-Scale Atomistic Dynam-
+ics. Nature Communications 2023, 14, 579.
+(13) Riebesell, J.; Goodall, R. E. A.; Benner, P.; Chiang, Y.; Deng, B.; Ceder, G.; Asta, M.;
+Lee, A. A.; Jain, A.; Persson, K. A. A Framework to Evaluate Machine Learning Crystal
+Stability Predictions. Nature Machine Intelligence 2025, 7, 836–847.
+(14) Maruf, M. U.; Kim, S.; Ahmad, Z. Learning Long-Range Interactions in Equivariant
+Machine Learning Interatomic Potentials via Electronic Degrees of Freedom. The Jour-
+nal of Physical Chemistry Letters 2025, 16, 9078–9087.
+29
+
+
+(15) Ko, T. W.; Finkler, J. A.; Goedecker, S.; Behler, J. A Fourth-Generation High-
+Dimensional Neural Network Potential with Accurate Electrostatics Including Non-
+Local Charge Transfer. Nature Communications 2021, 12, 398.
+(16) Barros-Luque, L.; Shuaibi, M.; Fu, X.; Wood, B. M.; Dzamba, M.; Gao, M.; Rizvi, A.;
+Uyttendaele, M.; Zitnick, C. L.; Ulissi, Z. W. The Open Materials 2024 (OMat24)
+Inorganic Materials Dataset and Models. Nature Computational Science 2026, 6, 642–
+652.
+(17) Jain, A.; Ong, S. P.; Hautier, G.; Chen, W.; Richards, W. D.; Dacek, S.; Cholia, S.;
+Gunter, D.; Skinner, D.; Ceder, G.; Persson, K. A. Commentary: The Materials Project:
+A Materials Genome Approach to Accelerating Materials Innovation. APL Materials
+2013, 1, 011002.
+(18) Deng, B.; Choi, Y.; Zhong, P.; Riebesell, J.; Anand, S.; Li, Z.; Jun, K.; Persson, K. A.;
+Ceder, G. Systematic Softening in Universal Machine Learning Interatomic Potentials.
+npj Computational Materials 2025, 11, 1–9.
+(19) Kulichenko, M.; Nebgen, B.; Lubbers, N.; Smith, J. S.; Barros, K.; Allen, A. E. A.;
+Habib, A.; Shinkle, E.; Fedik, N.; Li, Y. W.; Messerly, R. A.; Tretiak, S. Data Gen-
+eration for Machine Learning Interatomic Potentials and Beyond. Chemical Reviews
+2024, 124, 13681–13714.
+(20) Seung, H. S.; Opper, M.; Sompolinsky, H. Query by committee. Proceedings of the Fifth
+Annual Workshop on Computational Learning Theory. New York, NY, USA, 1992; p
+287–294.
+(21) Schran, C.; Brezina, K.; Marsalek, O. Committee neural network potentials control
+generalization errors and enable active learning. The Journal of Chemical Physics 2020,
+153, 104105.
+30
+
+
+(22) Schran, C.; Thiemann, F. L.; Rowe, P.; M¨uller, E. A.; Marsalek, O.; Michaelides, A.
+Machine learning potentials for complex aqueous systems made simple. Proceedings of
+the National Academy of Sciences 2021, 118, e2110077118.
+(23) Zhang, L.; Lin, D.-Y.; Wang, H.; Car, R.; E, W. Active Learning of Uniformly Accurate
+Interatomic Potentials for Materials Simulation. Physical Review Materials 2019, 3,
+023804.
+(24) Zhang, Y.; Wang, H.; Chen, W.; Zeng, J.; Zhang, L.; Wang, H.; E, W. DP-GEN: A
+concurrent learning platform for the generation of reliable deep learning based potential
+energy models. Computer Physics Communications 2020, 253, 107206.
+(25) Xu, H.; Cui, T.; Tang, C.; Ma, J.; Zhou, D.; Li, Y.; Gao, X.; Gong, X.; Ouyang, W.;
+Zhang, S.; Su, M. Evidential Deep Learning for Interatomic Potentials. Nature Com-
+munications 2025, 17, 937.
+(26) Bigi, F.; Chong, S.; Ceriotti, M.; Grasselli, F. A Prediction Rigidity Formalism for
+Low-Cost Uncertainties in Trained Neural Networks. Machine Learning: Science and
+Technology 2024, 5, 045018.
+(27) Beck, H.; Simko, P.; Schaaf, L. L.; Marsalek, O.; Schran, C. Multi-head committees
+enable direct uncertainty prediction for atomistic foundation models. J. Chem. Phys.
+2025, 163, 234103.
+(28) Kellner, M.; Ceriotti, M. Uncertainty quantification by direct propagation of shallow
+ensembles. Mach. Learn.: Sci. Technol. 2024, 5, 035006.
+(29) Kulichenko, M.; Barros, K.; Lubbers, N.; Li, Y. W.; Messerly, R.; Tretiak, S.;
+Smith, J. S.; Nebgen, B. Uncertainty-Driven Dynamics for Active Learning of Inter-
+atomic Potentials. Nature Computational Science 2023, 3, 230–239.
+31
+
+
+(30) Laio, A.; Parrinello, M. Escaping free-energy minima. Proceedings of the national
+academy of sciences 2002, 99, 12562–12566.
+(31) Barducci, A.; Bussi, G.; Parrinello, M. Well-tempered metadynamics: A smoothly
+converging and tunable free-energy method. Phys. Rev. Lett. 2008, 100, 020603.
+(32) Valsson, O.; Parrinello, M. Variational approach to enhanced sampling and free energy
+calculations. Phys. Rev. Lett. 2014, 113, 090601.
+(33) Invernizzi, M.; Parrinello, M. Rethinking metadynamics: From bias potentials to prob-
+ability distributions. J. Phys. Chem. Lett. 2020, 11, 2731.
+(34) Schwalbe-Koda, D.; Tan, A. R.; G´omez-Bombarelli, R. Differentiable sampling of molec-
+ular geometries with uncertainty-based adversarial attacks. Nat. Commun. 2021, 12,
+5104.
+(35) Imbalzano, G.; Zhuang, Y.; Kapil, V.; Rossi, K.; Engel, E. A.; Grasselli, F.; Ceriotti, M.
+Uncertainty estimation for molecular dynamics and sampling. The Journal of chemical
+physics 2021, 154.
+(36) Kahle, L.; Zipoli, F. Quality of uncertainty estimates from neural network potential
+ensembles. Phys. Rev. E 2022, 105, 015311.
+(37) Carrete, J.; Montes-Campos, H.; Wanzenb¨ock, R.; Heid, E.; Madsen, G. K. Deep en-
+sembles vs committees for uncertainty estimation in neural-network force fields: Com-
+parison and application to active learning. The Journal of Chemical Physics 2023,
+158.
+(38) Perez, D.; Subramanyam, A. P.; Maliyov, I.; Swinburne, T. D. Uncertainty quantifica-
+tion for misspecified machine learned interatomic potentials. npj Computational Mate-
+rials 2025, 11, 263.
+32
+
+
+(39) Eldar, Y.; Lindenbaum, M.; Porat, M.; Zeevi, Y. Y. The farthest point strategy for
+progressive image sampling. IEEE Trans. Image Process. 1997, 6, 1305.
+(40) Bart´ok, A. P.; Kondor, R.; Cs´anyi, G. On Representing Chemical Environments. Phys-
+ical Review B 2013, 87, 184115.
+(41) Deringer, V. L.; Bart´ok, A. P.; Bernstein, N.; Wilkins, D. M.; Ceriotti, M.; Cs´anyi, G.
+Gaussian process regression for materials and molecules. Chemical reviews 2021, 121,
+10073.
+(42) Climaco, P.; Garcke, J. On minimizing the training set fill distance in machine learning
+regression. J. Mach. Learn. Res. 2024, 25, 1.
+(43) Liu, Y.; Wang, L.; Zhu, W.; Yu, X. Farthest point sampling in property designated
+chemical feature space as an effective strategy for enhancing the machine learning model
+performance for small scale chemical dataset. Journal of Materials Informatics 2025,
+5.
+(44) Gonzalez, T. F. Clustering to minimize the maximum intercluster distance. Theoretical
+Computer Science 1985, 38, 293–306.
+(45) Hochbaum, D. S.; Shmoys, D. B. A Best Possible Heuristic for the k-Center Problem.
+Mathematics of Operations Research 1985, 10, 180–184.
+(46) Smith, J. S.; Nebgen, B.; Lubbers, N.; Isayev, O.; Roitberg, A. E. Less is more: sampling
+chemical space with active learning. J. Chem. Phys. 2018, 148, 241733.
+(47) Bernstein, N.; Cs´anyi, G.; Deringer, V. L. De novo exploration and self-guided learning
+of potential-energy surfaces. npj Comput. Mater. 2019, 5, 99.
+(48) Imbalzano, G.; Anelli, A.; Giofr´e, D.; Klees, S.; Behler, J.; Ceriotti, M. Automatic selec-
+tion of atomic fingerprints and reference configurations for machine-learning potentials.
+The Journal of chemical physics 2018, 148.
+33
+
+
+(49) Smith, J. S.; Zubatyuk, R.; Nebgen, B.; Lubbers, N.; Barros, K.; Roitberg, A. E.;
+Isayev, O.; Tretiak, S. The ANI-1ccx and ANI-1x data sets, coupled-cluster and density
+functional theory properties for molecules. Scientific data 2020, 7, 134.
+(50) Sivaraman, G.; Krishnamoorthy, A. N.; Baur, M.; Holm, C.; Stan, M.; Cs´anyi, G.;
+Benmore, C.; V´azquez-Mayagoitia, ´A. Machine-learned interatomic potentials by active
+learning: amorphous and liquid hafnium dioxide. npj Computational Materials 2020,
+6, 104.
+(51) Fragapane, N. L.; Deringer, V. L. Li–p–s electrolyte materials as a benchmark for
+machine-learned interatomic potentials. Journal of Chemical Theory and Computation
+2026, 22, 3646.
+(52) Vandermause, J.; Torrisi, S. B.; Batzner, S.; Xie, Y.; Sun, L.; Kolpak, A. M.; Kozin-
+sky, B. On-the-fly active learning of interpretable Bayesian force fields for atomistic
+rare events. npj Computational Materials 2020, 6, 20.
+(53) Kokalj, A. Ab Initio Modeling of the Bonding of Benzotriazole Corrosion Inhibitor to
+Reduced and Oxidized Copper Surfaces. Faraday Discussions 2015, 180, 415–438.
+(54) Turano, M.; Walker, M.; Grillo, F.; Gattinoni, C.; Edmondson, J.; Adesida, O.;
+Hunt, G.; Kirkman, P. M.; Richardson, N. V.; Baddeley, C. J.; others Understand-
+ing the interaction of organic corrosion inhibitors with copper at the molecular scale:
+Benzotriazole on Cu (110). Applied Surface Science 2021, 570, 151206.
+(55) Chang, P.; Huang, Z.; Ling, H.; Wu, Y.; Li, M.; Hang, T. First-principles insight
+into the pH-dependency of the corrosion inhibition ability of benzotriazole and 1, 2,
+4-triazole for copper in chemical mechanical polishing slurry. Corrosion Science 2024,
+232, 112002.
+(56) Yoo, D.; Jung, J.; Jeong, W.; Han, S. Metadynamics sampling in atomic environment
+34
+
+
+space for collecting training data for machine learning potentials. npj Computational
+Materials 2021, 7, 131.
+(57) Giannozzi, P. et al. QUANTUM ESPRESSO: A Modular and Open-Source Software
+Project for Quantum Simulations of Materials. J. Phys.: Condens. Matter 2009, 21,
+395502.
+(58) Giannozzi, P. et al. Advanced Capabilities for Materials Modelling with Quantum
+ESPRESSO. Journal of Physics: Condensed Matter 2017, 29, 465901.
+(59) van der Maaten, L.; Hinton, G. Visualizing Data Using T-SNE. Journal of Machine
+Learning Research 2008, 9, 2579–2605.
+(60) Bihani, V.; Mannan, S.; Pratiush, U.; Du, T.; Chen, Z.; Miret, S.; Micoulaut, M.;
+M. Smedskjaer, M.; Ranu, S.; Anoop Krishnan, N. M. EGraFFBench: Evaluation
+of Equivariant Graph Neural Network Force Fields for Atomistic Simulations. Digital
+Discovery 2024, 3, 759–768.
+35
+
+
+Supporting Information:
+Learning Transition States and Reaction Barriers
+Efficiently through Uncertainty-Driven Dynamics
+with Machine Learning Interatomic Potentials
+Moin Uddin Maruf,† Sungmin Kim,‡ and Zeeshan Ahmad∗,†
+†Department of Mechanical and Aerospace Engineering, Texas Tech University, Lubbock,
+Texas 79409, USA
+‡Material Technology Team, Semiconductor R&D Center, Samsung Electronics, Suwon
+16678, Republic of Korea
+E-mail: zeeahmad@ttu.edu
+Li+ migration in Li3OCl
+MLIPs trained on pristine Li3OCl data
+To test the extrapolability of UDD-AL-trained MLIPs, we also trained MLIPs on pristine
+Li3OCl, starting from an initial dataset of 400 structures curated with AIMD at 300, 500,
+and 700 K. Beyond the barrier height, the absolute position of the predicted energy pro-
+file provides a more stringent test, and here the pristine-trained potentials reveal a serious
+weakness. We quantify the shift as the offset of the predicted endpoint energy from the
+DFT reference. At 300 K (Figure S3a), MLIP-Initial and MLIP-AL1 sit about 0.38 and
+0.35 eV below the DFT curve, a nearly uniform displacement that leaves the relative profile
+S1
+
+
+largely intact. The subsequent iterations, however, drift catastrophically, with MLIP-AL2,
+MLIP-AL3, and MLIP-AL4 displaced by roughly 5.5, 6.9, and 6.8 eV below DFT, offsets
+so large that the panel requires broken axes to show the curves together. This drift does
+not buy any improvement in the barrier, which remains confined to 0.23–0.27 eV across all
+iterations, well below the DFT value of 0.39 eV, so that the most heavily shifted models
+(MLIP-AL3 and MLIP-AL4) are no closer to DFT than MLIP-Initial. The shift is moreover
+not perfectly rigid but deepens toward the saddle point, and this additional sag at the peak
+is precisely what flattens the predicted barrier relative to DFT.
+At 500 K (Figure S3b), the curves collapse onto the DFT profile, with every model
+including MLIP-Initial lying within about 0.07 eV of the reference and the barriers clustered
+tightly between 0.34 and 0.36 eV. The AL iterations neither displace the curves nor change
+the barrier appreciably, so MLIP-Initial is already adequate and the additional sampling is
+largely redundant.
+At 700 K (Figure S3c), the first three iterations actually reduce the offset relative to
+MLIP-Initial, which begins 0.20 eV below DFT, so that MLIP-AL1, MLIP-AL2, and MLIP-
+AL3 come to within 0.02–0.05 eV of the reference. This apparent convergence of the absolute
+energy is not mirrored by the barrier, which scatters around the DFT value without settling,
+from 0.33 eV for MLIP-AL2 to 0.42 eV for MLIP-AL4. The final iteration then breaks the
+trend entirely, as MLIP-AL4 is displaced 0.77 eV below DFT even though its barrier of
+0.42 eV lies within about 0.03 eV of the reference.
+This decoupling of the barrier from the absolute energetics is the central reason the
+pristine-trained approach is unreliable.
+Because the barrier is a difference between two
+points on the same curve, a large but roughly uniform vertical shift can leave it deceptively
+accurate, as MLIP-AL4 shows at 700 K and as MLIP-AL2 through MLIP-AL4 show at
+300 K, where barriers of order 0.2–0.4 eV are extracted from curves displaced by several eV.
+Agreement in the barrier alone therefore cannot certify that the potential has learned the
+correct energetics. A model whose absolute energies are wrong by tenths of an eV or more
+S2
+
+
+cannot be trusted for defect formation energies, relative phase stability, or any property that
+depends on energies rather than their differences, and a migration barrier that happens to
+fall close to DFT under such a shift is fortuitous rather than a sign of a reliable potential.
+Crucially, the active-learning iterations do not correct this drift, and at 300 K and 700 K
+they introduce it, confirming that without data anchoring the migration region UDD-AL
+steers the pristine potential into configurations that corrupt the absolute energy scale. This
+reinforces the conclusion that task-relevant anchoring, rather than descriptor-space novelty
+alone, is what makes the barrier prediction trustworthy.
+BTAH on Cu(1 1 1) surface
+Configurational space search of BTAH with a long-range MLIP
+Next, we explored the configurational space of BTAH adsorbed on the Cu(1 1 1) surface, an
+interfacial system whose properties are greatly influenced by the charge transfer between
+the Cu surface and adsorbate. The initial dataset generated using AIMD in our previous
+work1 contains both chemisorbed and physisorbed states of BTAH as shown in Fig.S1a and
+b, labeled with atomic Hirshfeld charges. Fig. S1c and d show the structures and charge
+distribution between the surface and the adsorbate for chemisorbed and physisorbed states.
+Both states differ greatly in terms of BTAH position and charge distribution, underscoring
+the necessity of an explicit treatment of atomic charges in MLIPs.
+We employed NequIP-LR,1 a long-range MLIP that captures charge transfer between the
+adsorbate and the surface through electronic degrees of freedom, to demonstrate the general
+applicability of UDD to MLIPs. Because charge transfer is treated explicitly, NequIP-LR
+provides an improved description of the surface-adsorbate interaction when partial charges
+are present in the dataset.
+Starting from the same training dataset, which was collected from AIMD at 300 K, we
+ran UDD-AL at 300 K and 700 K and compared the sampled structures with those obtained
+S3
+
+
+a
+b
+c
+d
+e
+f
+h
+g
+Figure S1: Configurational space sampling of BTAH on Cu(1 1 1) surface with NequIP-LR
+at 300 K and 700 K. (a) Chemisorbed and (b) physisorbed BTAH on Cu surface with their
+respective charge distribution in (c) and (d). Energy distributions from AIMD and UDD
+when MD simulation is run at (e) 300 K and (f) 700 K. Both share the same training data,
+which were generated at 300 K using AIMD. Training data and MLIP-AL-collected data
+projected onto the descriptor space for MD at (g) 300 K and (h) 700 K.
+S4
+
+
+by simply continuing the underlying AIMD trajectory. The energy histograms in Fig. S1e
+and f show that UDD-AL effectively steers the simulation away from the training data at
+both temperatures. The continued AIMD samples configurations that largely overlap with
+the trajectory from which the training data were drawn, whereas UDD-AL generates a wide
+range of structures that are otherwise inaccessible using AIMD, so that at 300 K the UDD-AL
+data are markedly more diverse than the training data.
+Fig. S1g and h show two-dimensional t-SNE embeddings of the structures sampled at
+300 K and 700 K, respectively, together with the training data, projected onto the descriptor
+space of the potential. Although the energy histograms in Fig.S1e and f show partial overlap
+between the AIMD- and UDD-sampled data, the projections reveal that the two datasets
+occupy clearly separated regions in descriptor space. This indicates that structures with
+similar energies can nevertheless appear very different from the model’s perspective, and
+that it is this descriptor-space novelty, not energetic diversity alone, that carries genuinely
+new information for training. Because the objective for this system is the exploration of
+configurational space rather than the prediction of a specific barrier, the diversity of the
+collected data is itself the relevant measure of success.
+Notably, these results demonstrate that UDD-AL can drive a potential trained only on
+low-energy 300 K data into higher-energy regions of the PES. Such configurations are conven-
+tionally reached by running AIMD at elevated temperatures, where trajectories frequently
+sample unphysical or irrelevant structures. Biased low-temperature dynamics therefore offers
+access to high-temperature-like regions of configuration space while reducing the risk of col-
+lecting such structures. By enabling a single trajectory to cover configurations characteristic
+of both lower and higher temperatures, while avoiding the oversampling of near-duplicate
+structures, UDD-AL provides an efficient route to training long-range MLIPs and curating
+meaningful data for surface-adsorbate systems.
+S5
+
+
+UDD-AL without uncertainty bias
+0
+2
+4
+6
+Reaction coordinate
+0.80
+0.75
+0.70
+0.65
+0.60
+Energy (eV)
+1.7763e5
+DFT
+MLIP-AL2
+MLIP-AL2_bias
+MLIP-AIMD2
+Figure S2: NEB energy profiles for the deprotonation of BTAH on Cu(1 1 1) from DFT,
+MLIP-AIMD2, and MLIP-AL2 obtained with guided UDD-AL with (MLIP-AL2-bias) and
+without (MLIP-AL2) the uncertainty bias.
+Dataset sizes
+Table S1: Collected dataset sizes from pristine Li3OCl system sampling.
+Temperature
+Train
+UDD-AL
+300 K
+400
+327
+500 K
+400
+606
+700 K
+400
+614
+Model accuracy
+S6
+
+
+Table S2: Collected dataset sizes from defective Li3OCl system sampling.
+Temperature
+Train
+UDD-AL
+300 K
+100
+120
+500 K
+100
+120
+700 K
+100
+80
+Table S3: Collected dataset sizes from Cu−BTAH system.
+Temperature
+Train
+UDD-AL
+Remarks
+300 K
+400
+1000
+-
+500 K
+150
+250
+Single MD trajectory
+500 K
+100
+240
+Six parallel MD trajectories
+700 K
+400
+954
+Training data collected at 300 K
+Table S4: Model accuracy as a function of temperature – Li3OCl system.
+Temperature (K)
+Models
+Force RMSE (meV/˚A)
+Energy RMSE (meV/atom)
+300
+1
+7.55
+0.100
+2
+2.71
+0.124
+3
+2.47
+0.034
+500
+1
+4.39
+0.121
+2
+3.99
+0.064
+3
+2.79
+0.060
+700
+1
+3.43
+0.072
+2
+4.35
+0.101
+3
+2.47
+0.036
+Table S5: Model accuracy as a function of temperature – Cu-BTAH at 300 K.
+Temperature (K)
+Models
+Force RMSE (meV/˚A)
+Energy RMSE (meV/atom)
+Charges (me)
+300
+1
+5.33
+0.476
+2.89
+2
+6.21
+0.521
+3.92
+3
+6.23
+0.533
+4.14
+Table S6: Model accuracy for Cu-BTAH at 500 K.
+Models
+Force RMSE
+(meV/˚A)
+Energy RMSE
+(meV/atom)
+Remarks
+1
+39.82
+0.764
+Single MD trajectory
+2
+37.21
+3.164
+3
+41.11
+0.326
+1
+32.43
+1.052
+Six parallel MD trajectories
+2
+33.10
+2.848
+3
+50.46
+1.281
+S7
+
+
+Table S7: UDD-AL parameters.
+System
+Temperature (K)
+A
+B
+ρthres
+Remarks
+Cu-BTAH
+300
+4.5
+0.005
+0.006
+-
+Cu-BTAH
+700
+4.5
+0.005
+0.004
+Training data collected at 300 K
+Cu-BTAH
+500
+20
+0.001
+0.001
+Single MD trajectory
+Cu-BTAH
+500
+13.5
+0.0001
+0.0005
+Six parallel MD trajectories
+Li3OCl
+300
+20
+0.0005
+0.0003
+-
+Li3OCl
+500
+15
+0.0005
+0.0003
+-
+Li3OCl
+700
+20
+0.0005
+0.0005
+-
+S8
+
+
+Additional NEB energy profiles
+S9
+
+
+a
+b
+c
+Figure S3: NEB energy profiles for Li+ migration in defective Li3OCl from DFT, MLIP-
+Initial, and MLIP-ALn (n = 1–4) trained on pristine Li3OCl data sampled at (a) 300 K, (b)
+500 K, and (c) 700 K.
+S10
+
+
+0
+1
+2
+3
+4
+5
+6
+7
+Reaction coordinate
+4.0
+3.5
+3.0
+2.5
+2.0
+1.5
+1.0
+0.5
+Energy (eV)
+1.7763e5
+EMLIP-AL1: 0.137 eV
+EMLIP-AL2: 0.053 eV
+EMLIP-AL3: 0.096 eV
+EMLIP-AL4: 0.050 eV
+EMLIP-AL5: 0.102 eV
+EMLIP-Initial: 0.002 eV
+EMLIP-AIMD: 0.159 eV
+EDFT: 0.210 eV
+MLIP-AL1
+MLIP-AL2
+MLIP-AL3
+MLIP-AL4
+MLIP-AL5
+MLIP-Initial
+MLIP-AIMD
+DFT
+Figure S4: NEB energy profiles for the deprotonation of BTAH on Cu(1 1 1) from DFT,
+MLIP-Initial, MLIP-ALn (n = 1–5) obtained with unguided UDD-AL, and MLIP-AIMD5,
+trained on data sampled at 500 K.
+S11
+
+
+Nudged elastic band calculations
+NEB calculations for all MLIPs used seven images including the two endpoints for Li3OCl and
+eight images for BTAH on Cu(1 1 1), with endpoint structures relaxed to a force threshold
+of 0.03 eV/˚A and the full NEB pathway relaxed to 0.05 eV/˚A using a spring constant of
+0.05 eV/˚A2 without the climbing-image scheme.
+Reference DFT-NEB calculations used
+the same number of images as their corresponding MLIP-NEB calculations, with endpoint
+geometries converged to an energy threshold of 1.36 × 10−3 eV and a force threshold of
+0.0257 eV/˚A, and the full path relaxed to a force threshold of 0.05 eV/˚A, using the string
+method and minimum-image convention, a maximum of 300 path optimization steps, a path
+time step of ds = 2.0, Broyden optimization, and no climbing-image correction.
+Density functional theory calculations
+All DFT calculations, including the NEB endpoint relaxations and AIMD simulations, were
+performed with Quantum ESPRESSO2 using the PBE functional with Grimme’s D3 dis-
+persion correction and GBRV ultrasoft pseudopotentials.3 Kinetic energy cutoffs of 40 Ry
+(544 eV) for the wavefunctions and 200 Ry (2721 eV) for the charge density were used,
+with Marzari–Vanderbilt smearing4 of 0.01 Ry (0.136 eV) and an SCF convergence thresh-
+old of 10−8 Ry. The Brillouin zone was sampled with an 8 × 8 × 8 k-point grid for the
+40-atom Li3OCl supercell, with symmetry disabled, and an 8 × 8 × 1 grid for the 46-atom
+BTAH/Cu(1 1 1) slab, for which a dipole correction was applied along the surface normal.
+Geometry relaxations used the BFGS algorithm with energy and force convergence thresh-
+olds of 10−4 Ry (1.36 × 10−3 eV) and 10−3 Ry/bohr (0.0257 eV/˚A), respectively. AIMD
+simulations were integrated with the Verlet algorithm using a time step of 0.968 fs, with the
+temperature controlled by velocity rescaling at every step.
+S12
+
+
+References
+(1) Maruf, M. U.; Kim, S.; Ahmad, Z. Learning Long-Range Interactions in Equivariant
+Machine Learning Interatomic Potentials via Electronic Degrees of Freedom. The Journal
+of Physical Chemistry Letters 2025, 16, 9078–9087.
+(2) Giannozzi, P. et al. QUANTUM ESPRESSO: A Modular and Open-Source Software
+Project for Quantum Simulations of Materials. J. Phys.: Condens. Matter 2009, 21,
+395502.
+(3) Garrity, K. F.; Bennett, J. W.; Rabe, K. M.; Vanderbilt, D. Pseudopotentials for high-
+throughput DFT calculations. Computational Materials Science 2014, 81, 446–452.
+(4) Marzari, N.; Vanderbilt, D.; De Vita, A.; Payne, M. C. Thermal contraction and disor-
+dering of the Al (110) surface. Physical review letters 1999, 82, 3296.
+S13

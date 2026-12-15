@@ -1,0 +1,1424 @@
+OMNI-P3x universal neural network potential for
+large-scale computational photochemistry
+workflows
+Miko laj Martyka,† Joanna Jankowska,∗,† and Pavlo O. Dral∗,‡,¶,§,∥
+†University of Warsaw, Faculty of Chemistry, Krakowskie Przedmie´scie 26/28 00-927,
+Warsaw, Poland
+‡State Key Laboratory of Physical Chemistry of Solid Surfaces, College of Chemistry and
+Chemical Engineering, and Fujian Provincial Key Laboratory of Theoretical and
+Computational Chemistry, Xiamen University, Xiamen, Fujian 361005, China
+¶Institute of Physics, Faculty of Physics, Astronomy, and Informatics, Nicolaus
+Copernicus University in Toru´n, ul. Grudziadzka 5, 87-100 Toru´n, Poland
+§Institute of Advanced Studies, Nicolaus Copernicus University in Toru´n, ul. Wile´nska 4,
+87-100 Toru´n, Poland
+∥Aitomistic, Shenzhen 518000, China
+E-mail: joanna.jankowska@uw.edu.pl; dral@xmu.edu.cn
+Abstract
+Computational photochemistry supports the design and understanding of new ma-
+terials. However, the high cost of excited-state quantum-mechanical (QM) calculations
+makes screening large molecular libraries prohibitively expensive. To address this lim-
+itation, we introduce OMNI-P3x, a universal machine-learned interatomic potential
+(MLIP) for singlet ground- and excited-state simulations of neutral and charged or-
+ganic molecules.
+Trained on both ground- and excited-state conformations, it per-
+forms complete computational photochemistry workflows with accuracy approaching
+TD-DFT. We demonstrate its practical applicability by screening a combinatorial li-
+brary of 234,375 flavylium derivatives, where the pretrained model performs ground-
+state geometry optimization and predicts absorption properties without additional QM
+calculations. Following fine-tuning, we further screen 162,960 xanthene-based dyes,
+identifying new candidates for red, near-infrared and short-wavelength infrared emis-
+sion. Furthermore, state-dependent neural charges, learned without reference atomic
+charges, provide an interpretable picture of intramolecular charge redistribution upon
+excitation.
+Introduction
+Computational photochemistry and photophysics accelerates materials design through in
+silico prediction of absorption and emission spectra,1–3 assessment of molecular photore-
+1
+arXiv:2611.32133v1  [physics.chem-ph]  24 Nov 2026
+
+
+activity and photostability,4,5 and analysis of light-induced reaction mechanisms.6,7 These
+capabilities facilitate the development of dyes,8,9 fluorescent probes for bioimaging,10 molec-
+ular photoswitches,11,12 organic light-emitting diodes,13–15 solar cells,16,17 and molecular solar
+thermal energy-storage systems,18–20 where performance critically depends on their optical
+properties and photochemistry. By connecting molecular structure to photophysical and
+photochemical behavior, computational methods help rationalize experimental observations
+and guide the design of new candidate systems, narrowing the chemical space for costly
+experimental verification.13,14
+Practically, however, such studies are hindered by the prohibitive computational cost of
+quantum-mechanical (QM) methods for excited-state calculations. Even with widely used,
+approximate approaches such as time-dependent density functional theory (TD-DFT),21,22
+the cost of evaluating excited-state properties grows rapidly with molecular size, and more
+computationally demanding wavefunction-based methods, such as ADC(2)23 or EOM-CC,24
+being even more expensive. Calculations that are feasible for individual chromophores be-
+come impractical to scale into hundreds of thousands of candidate molecules. Hence, the-
+oretical studies are often limited to small sets or even single, representative molecules of a
+given class, and screening of vast libraries of molecular systems remains difficult.25,26
+Machine learning interatomic potentials (MLIPs) provide a natural path for acceleration
+in such workloads, replacing QM calculations with machine learning (ML) approximations.
+By pre-training on vast datasets of molecular properties, these models can, with or without
+domain-specific fine tuning, replace costly QM calculations with minimal error, at a fraction
+of the cost.27–30 For ground-state chemistry, usage of such surrogate models is becoming
+increasingly routine, allowing for both: simulating larger systems and a wider coverage
+of the studied chemical space.31 At the same time, however, such progress is much more
+limited when looking at ML-assisted photochemical simulations and workflows. Despite the
+development of many architectures for ML of excited-state properties, based mainly on neural
+networks (NNs),32–34 most applications have relied on models trained for specific, individual
+molecular systems.35–38
+Recent developments are pushing the frontier of excited-state ML methods into broad
+transferability across chemical space. Axelrod et al. developed a neural-network potential
+transferable in the domain of azobenzene photoswitches, allowing for their screening for prop-
+erties such as switching quantum yields and thermal half-lives.39,40 In a related study, Tiefen-
+bacher et al. trained an MLIP for arylazopyrazole photoswitches and incorporated it into
+an automated workflow for locating minima, transition states, and singlet–triplet crossing
+points.41 This enabled screening of thermal relaxation rates and identification of structural
+features governing the competition between isomerization pathways. X-MACE42,43 enabled
+a similar screening of fluorescent-protein chromophore derivatives, introducing pretraining
+on a broader collection of chromophores before targeted fine-tuning for the systems of inter-
+est. The pretraining was shown to decrease the number of datapoints required to obtain an
+accurate model.42,43 Alongside, alternative approaches based on learning electronic Hamilto-
+nians44,45 and size-intensive architectures based on extremal pooling46 are being developed
+in the direction of transferability.
+The MS-ANI (multi-state ANI) model architecture further showed that a single neural
+network can learn potential energy surfaces with sufficient accuracy to perform nonadiabatic
+molecular dynamics across distinct molecules.47 Expanding on this multi-state model, OMNI-
+2
+
+
+P2x was the first universal neural network potential for excited-state property prediction,48
+enabling out-of-the-box prediction of excitation energies and absorption spectra across a
+broad range of organic molecules. However, the model faced limitations stemming from its
+training data, with excited-state labels available only at ground-state equilibrium geometries,
+limiting its reliability for out-of-equilibrium structures required for tasks such as geometry
+optimizations or emission spectra prediction, crucial for photochemical workflows.
+Herein, we present OMNI-P3x, a universal MLIP for ground and excited-state simula-
+tions, built to enable large-scale photochemical workflows, with an overview of its design and
+capabilities provided in Figure 1. It expands on its predecessor, OMNI-P2x, by providing
+broader elemental coverage and the ability to describe charged systems, as well as predicting
+state-dependent permanent dipole moments. It is trained on a newly-built training set, gen-
+erated by sampling the ground and excited-state potential energy surfaces (PESs), enabling
+geometry optimization in both, as well as subsequent prediction of absorption and emission
+properties. The model combines the established AIMNet2 architecture with multi-state47
+and all-in-one49 (multifidelity) learning, incorporating additional ground-state reference data
+at multiple levels of theory, allowing it to retain accuracy when predicting ground-state prop-
+erties. We assess its performance in ground-state and excited-state predictions, by comparing
+the results to both: the reference method, as well as theoretical best estimates throughout
+multiple test sets. We further show that the state-dependent neural charges, learned without
+reference atomic charges, provide an interpretable picture of charge redistribution between
+molecular units upon excitation. Such analysis could prove useful in designing materials
+which crucially depend on charge-transfer properties, such as dye-sensitized solar cells50 or
+donor–acceptor emitters for thermally activated delayed fluorescence,51 but, so far, was only
+shown as a proof-of-concept capability of neural network potentials.52
+Importantly, we show that OMNI-P3x can perform a full workflow required to predict
+photochemical and photophysical properties, from optimizing the ground or excited-state
+geometry through calculating frequencies and generating conformers for vibrationally re-
+solved spectra, to predicting transition energies and intensities. Its practical applicability
+is shown by performing high throughput screening on a combinatorial library of 234,375
+flavylium derivatives, where the pre-trained model is able to perform the entire task consist-
+ing of ground-state geometry optimization followed by absorption-spectrum prediction, with
+accuracy close to TD-DFT. We further apply fine-tuned OMNI-P3x to emission screening
+of a library of 162,960 xanthene-based candidate dyes, enabling us to propose novel emitter
+systems.
+3
+
+
+Figure 1: Overview of OMNI-P3x model development and application usage. Ground- and
+excited-state conformations of molecules from several databases were sampled, selected with
+active learning and labeled with TDA-ωB97X-D/def2-SVP, giving a new dataset of 1.17
+million structures.
+Combined with ground-state data at two further levels of theory, it
+was used to train OMNI-P3x, which predicts the excited-state properties needed for UV-vis
+spectra simulations, analysis of excited-state charges and high-throughput screening.
+Results and discussion
+Model architecture and training
+The OMNI-P3x architecture is based on the AIMNet2 model and its pretrained weights
+(base model),28 extended to excited states via the multi-state learning scheme developed in
+Ref 47. It allows for efficient learning of an arbitrary number of electronic states and their
+properties in a shared neural network, with the electronic state encoded at the input layer
+to condition the entire network on the state of interest. Like its predecessor, OMNI-P3x
+utilizes an all-in-one (multifidelity) training paradigm,49 which enables it to learn efficiently
+across different QM levels of theory. This is achieved at the descriptor level of the NN,
+as shown in Figure 2a: two additional input features are appended to the atomic feature
+vector constructed for each atom: a scalar index n of the electronic state Sn, e.g., n = 0
+for S0 and n = 1 for S1, and a one-hot-encoded level of theory vector d. This operation is
+performed at each message-passing iteration used to refine the descriptor, forming the final
+AIM (atoms-in-molecules) vector for a given electronic state. Depending on the choice of
+d, the model predicts properties at the CCSD(T)∗/CBS and ωB97M-D3(BJ)/def2-TZVPP
+levels for ground-state properties, or TDA-ωB97X-D/def2-SVP level for ground- and excited-
+state properties. Throughout this work, we denote this choice as OMNI-P3x@CCSD(T)∗,
+4
+
+
+OMNI-P3x@ωB97M-D3(BJ), and OMNI-P3x@TDA-ωB97X-D. AIMNet2 also performs a
+neural charge equilibration procedure, distributing atomic partial charges so that they sum
+to the total charge of the molecule Q, giving rise to a state-dependent, learned partial charge
+distribution.
+OMNI-P3x features two output heads acting on the AIM (atoms in molecules) vector,
+which are multi-layer perceptrons with 2 hidden layers of 128 neurons. The first one is an
+energy head, analogous to the base model, which obtains the final energy from summation of
+atomic contributions, εn
+i , where i is the index of a given atom, and a long-range electrostatic
+term, which is the Coulombic interaction of the neural partial charges. The second one is
+an oscillator strength head, which predicts the oscillator strength for an S0 →Sn transition.
+Forces Fn = −∇En are obtained by automatic differentiation of the energy output. The
+partial charges are summed as P riqn
+i , where ri is the position of atom i, and qn
+i is its neural
+charge of state n, to form the permanent dipole moment of electronic state n, µn. These
+four metrics are minimized jointly in the training process, using the loss function:
+L = wE
+EML −Eref2
+√Nat
++ wF
+FML −Fref2 + wµ
+
+X
+i
+riqML
+i
+−µref
+
+2
++ wf
+f ML −f ref2 ,
+(1)
+where the superscripts ML and ref denote the model prediction and the reference value, ∥·∥2
+is the mean squared error, and Nat is the number of atoms. The loss weights for energies,
+forces, dipole moments and oscillator strengths were set to 1, 0.1, 0.1 and 0.5, respectively,
+selected by hyperparameter search and empirical evidence.
+Training set generation
+Having robust and high-quality training data is a prerequisite for constructing any successful
+MLP. However, due to the additional complexity of computational photochemistry,53 the
+amount of available data on electronic excited states of molecules is still very limited. In
+particular, there is no available dataset that contains energy gradients for excited states, as
+well as properties for off-equilibrium structures across chemical space. The inclusion of the
+latter is particularly crucial, as performing tasks such as geometry optimizations or prediction
+of fluorescence spectra requires the MLP to be accurate far from the S0 minimum. Hence,
+in this work, we curated a new excited-state dataset, by both sampling existing large-scale
+datasets, and generating data for new systems and their conformers.
+The starting point of the procedure was a database of SMILES strings of experimentally-
+known chromophoric systems of Joung et al.54 The molecules were converted to three-
+dimensional structures with RDKit,55 optimized with GFN2-xTB,56 with conformational
+sampling performed using metadynamics in both the ground state and first excited state.
+The sampling procedure was applied to systems restricted to the set of 12 elements (H, B,
+C, N, O, F, Si, P, S, Cl, Br and I) with total charges between −2 and +2, as shown in
+Figure 2. Subsequent sampling stages were performed using uncertainty-based selection,
+which was quantified by disagreement between a main model, trained on energies and gradi-
+ents, and an auxiliary model trained on energies only, as proposed in Refs. 47,57. Molecules
+were sampled from the PubChemQC,58 AIMNet2,28 and QM9 datasets,59 with ground- and
+5
+
+
+excited-state conformers generated using metadynamics and normal mode sampling. Only
+the molecular conformations were sampled in the procedure and, for all of them, reference
+labels were generated at the TDA-ωB97X-D/def2-SVP level of theory, including energies of
+the ground state and ten lowest singlet excited states, together with transition dipole mo-
+ments and oscillator strengths for the S0 →Sn transitions. Energy gradients and permanent
+dipole moments were computed for S0 and S1, while their calculation for higher excited states
+was subject to a fixed computational budget per structure. An overview of the excited-state
+dataset sampling strategy is provided in Figure 2b, with full details in the Methods section.
+The newly-generated training set consisted of 1,168,869 TD-DFT datapoints with ground-
+and excited-state labels, with the distribution of their excitation energies shown in Figure 2c.
+Like its predecessor, OMNI-P3x utilizes all-in-one learning49 for simultaneous training
+across multiple levels of theory. Two additional datasets are used, the ANI-1ccx dataset,60
+with approximately 500,000 ground-state datapoints at the CCSD(T)/CBS fidelity, and the
+AIMNet2 dataset,28 restricted to 10 % randomly drawn conformations, for an additional
+2,000,000 ground-state points labeled at ωB97M-D3/def2-TZVPP, which acted as a replay
+set in the training procedure. The purpose of this extra ground-state data is mostly to en-
+hance the performance of the model in the ground state, and retain the pre-trained AIMNet2
+performance, which is also crucial for photochemical tasks such as absorption spectra simu-
+lation. With the ground-state data included, the training set spans 3,618,343 conformations.
+The final composition of the dataset is shown in Figure 2b, with the distribution with respect
+to molecule size shown in Figure 2d, spanning systems between 2 and 78 atoms (median 24).
+6
+
+
+Figure 2: Model architecture and training data of OMNI-P3x.a) Neural network architecture
+of OMNI-P3x, based on the AIMNet2 backbone, extended to excited states. (b) Overview
+of the sampling procedure used to construct the new excited-state dataset, as well as its
+composition.
+(c) Distributions of excitation energies, E(Sn) −E(S0), for the 10 labeled
+excited states. (d) Distributions of the molecule size in the excited-state dataset and the
+auxiliary ANI-1ccx and AIMNet2 replay ground-state datasets.
+The reported mean and
+median refer to the excited-state dataset. All counts refer to molecular structures, including
+different conformations of the same molecule.
+7
+
+
+Performance of OMNI-P3x
+We first evaluate OMNI-P3x excited-state properties on a chemically diverse test set of
+39,862 previously unseen molecules from PubChemQC (Figure 3), allowing us to quantify
+the training and model extrapolation error. For the lowest excitation, S0 →S1, OMNI-
+P3x@TDA-ωB97X-D achieves a mean absolute error (MAE) of 0.078 eV, which is less than
+half of the 0.170 eV of OMNI-P2x on the same set of molecules (excluding the charged and
+B/Si/P/Br-containing systems unsupported by OMNI-P2x). Both models are compared to
+their own reference. Across the ten excited states the excitation-energy MAE rises from
+0.078 eV for S1 to a maximum of 0.109 eV at S4 and then decreases gradually to 0.089 eV
+at S10 (0.096 eV pooled over all states). Absolute state energies follow a similar trend: the
+MAE rises from 0.0298 eV for the ground state to 0.107 eV at S4, then decreases to 0.087 eV
+at S10.
+Prediction of energy gradients and permanent dipole moments presents a greater chal-
+lenge for the excited states. Their ground-state MAEs are 0.0424 eV/˚A per gradient compo-
+nent and 0.145 D, respectively, with larger errors for higher states. A particular difficulty is
+that states close in energy can have distinctly different electronic character and properties.
+For example, a charge-transfer state with a large dipole moment may lie almost energetically
+degenerate with a locally excited state having a much smaller dipole. An incorrect assign-
+ment of their ordering or character can therefore produce a large dipole error even when
+both state energies are predicted accurately. It is worth noting that this comparison error
+is not inherent to ML models, but can also be present when comparing adiabatically sorted
+properties between any two methods which, despite similar energies, can correspond to pairs
+of states with different electronic character.
+8
+
+
+Figure 3: Per-state performance of OMNI-P3x and OMNI-P2x on PubChemQC data. Both
+models are compared to their own reference level of theory. a) Mean absolute error (MAE)
+of electronic state energies, b) MAE of S0 →Sn electronic transition energies, c) electronic
+state energy gradient MAEs, d) electronic state permanent dipole moment magnitude MAE.
+As the next step, we evaluate the accuracy of OMNI-P3x predictions versus a theoretical
+best estimate (TBE), instead of the reference method, checking how accurate its predic-
+tions are compared to known methods for excited states. For this we use the QUEST-361
+and QUEST-562 datasets, consisting of CC363 optimized geometries of small and medium
+organic systems with excitation energies computed at a TBE level of theory. The nitroxyl
+molecule (HNO) is excluded, as it is an inorganic system outside of the model’s training
+domain. All methods are evaluated as single points at the published geometries, and the
+lowest predicted singlet excitation is compared with the TBE of the lowest singlet state listed
+for each molecule, for the 37 neutral molecules available to all methods, as OMNI-P2x does
+not have a charge input. A comparison between the TBE predicted S0 →S1 excitation and
+OMNI-P3x@TDA-ωB97X-D prediction is provided in Figure 4. Overall, it achieves an MAE
+of 0.21 eV for all valence excitations, with considerably better performance for n →π∗exci-
+tations (0.09 eV) than π →π∗(0.46 eV). It mirrors the performance of its training data very
+closely, with TDA-ωB97X-D/def2-SVP achieving an overall MAE of 0.17 eV on valence exci-
+9
+
+
+tations, with significantly worse performance for π →π∗than n →π∗. The error for valence
+excitations is not improved significantly when moving to a larger basis set, as TDA-ωB97X-
+D/aug-cc-pVTZ achieves an overall MAE of just 0.02 eV lower. The values can be compared
+to our previous generation model, OMNI-P2x, which has a valence MAE of 0.38 eV versus
+0.28 eV of its training data, TD-B3LYP/6-31+G∗. Thus, the improvement in OMNI-P3x
+comes both from a more accurate level of theory and a better model that reproduces its ref-
+erence more closely. OMNI-P3x struggles considerably more with Rydberg-type excitations,
+with an MAE of 1.32 eV, as shown in Figure 4d. This is a property inherited from the small
+basis of the reference method (MAE 1.37 eV), the error being almost completely removed in
+the aug-cc-pVTZ basis (0.10 eV). OMNI-P2x, which was trained on TD-B3LYP/6-31+G∗,
+performs better due to the inclusion of diffuse functions in data generation, tracking the per-
+formance of its reference method. As a comparison, a higher-accuracy wavefunction-based
+method, ADC(2)/aug-cc-pVTZ scores a lower MAE of 0.12 eV on valence excitations, with
+the most notable improvement on π →π∗transitions with respect to DFT (MAE 0.17 eV).
+It also achieves near-perfect accuracy on Rydberg excitations (0.04 eV MAE).
+Figure 4: Prediction error of OMNI-P3x and other excited-state methods on the QUEST-
+3 and QUEST-5 datasets as MAE of S0 →S1 transitions versus TBE. (a) All valence
+excitations; (b) n →π∗excitations; (c) π →π∗excitations; (d) Rydberg-type excitations.
+Next, we evaluate how well OMNI-P3x performs in an end-to-end photochemical work-
+flow, that is, optimizing a molecule in its ground or excited state and computing its electronic
+properties at the resulting minimum. This is of practical relevance, e.g., for predicting emis-
+sion energies, which requires locating an excited state minimum, and for absorption-spectra
+predictions, which require computations at and around the ground-state minima. Such ca-
+pability was not provided by any available universal MLIP, and the previous generation
+OMNI-P2x model’s accuracy was restricted to single point calculations at ground-state only
+minima, that had to be located with a separate method.
+We select molecules serving as photochemistry benchmark systems, from the QUEST-3,61
+QUEST-562 and Thiel64 datasets (62 molecules after pooling and deduplicating), between 2
+and 14 heavy atoms. A given system is optimized with both OMNI-P3x@TDA-ωB97X-D,
+and TDA-ωB97X-D, in S0 and S1, and properties at the optimized minima are compared
+between methods. A schematic of the workflow is shown in Figure 5. Again, nitroxyl (HNO)
+is removed as an inorganic system out of the training domain, as well as pyrrole and thiophene
+10
+
+
+from the S1 evaluations, as their excited-state PES was dissociative at the TDA-ωB97X-
+D/def2-SVP level of theory.
+Examples of such workflows are shown in Figure 5b, comparing ML-optimized geome-
+tries (solid ball-and-stick) to reference QM optimization (teal wireframes), for both S0 and
+S1, along with the corresponding vertical excitation energies. Error statistics for the test are
+shown in Figure 5c. Overall, OMNI-P3x achieves a mean heavy-atom RMSD of 0.005 ˚A for
+ground state optimizations, and 0.029 ˚A for the first excited state. The MAE in the final
+energy of the optimized state is 0.020 eV for S0, and 0.198 eV for S1. Error of the optimized
+state’s dipole moment vector, taken as the length of the difference vector between the QM
+and ML values: ∥∆⃗µ∥= ∥⃗µML −⃗µQM∥, after structural alignment, also rises from 0.116 D in
+the ground-state to 0.463 D following S1 optimization. Finally, the MAE of the excitation
+energy, averaged over the entire S0 →Sn spectrum, from n = 1 to n = 10 is equal to 0.200
+eV and 0.378 eV, for S0 and S1 workflows, respectively.
+The small errors of OMNI-P3x demonstrate that it reproduces the structure of the
+searched minima, as well as accurately predicts properties, such as energies and dipole mo-
+ments at those minima. The larger errors following S1 optimization identify excited-state
+relaxation as the more demanding case, which is expected. Nevertheless, OMNI-P3x provides
+both the relaxed structures and their electronic properties within a single model, extending
+the practical scope of universal excited-state potentials from single-point predictions to com-
+plete ground- and excited-state optimization and property-evaluation workflows, examples
+of which we explore further in the manuscript.
+11
+
+
+Figure 5: Performance of OMNI-P3x for geometry optimization and property prediction on
+the QUEST and Thiel benchmarks. a) Schematic depiction of the benchmark, consisting of
+S0 and S1 optimizations with TDA-ωB97X-D and OMNI-P3x, and comparing properties at
+resulting minima. b) Example molecules from the benchmark, shown at their ML-optimized
+geometries (solid ball-and-sticks), superimposed with QM results (teal wireframe), along
+with their vertical absorption spectra, from OMNI-P3x (black at S0 minimum, red at S1
+minimum), and TDA-DFT (black). c) Mean heavy-atom RMSDs of the optimized minima,
+along with MAE of the total energy of the optimized state, optimized-state dipole-vector
+errors, and excitation-energy MAEs averaged over the first ten singlet excited states, for the
+benchmark molecules retained at each state. Black bars show statistics at S0 minima, and
+red bars at S1 minima.
+12
+
+
+Despite the model’s main focus on the excited-state properties, it retains a well balanced
+and usable accuracy in predictions of ground-state energetics as well. We assess this capa-
+bility using GMTKN55, a widely used benchmark database comprising 55 subsets that span
+main-group thermochemistry, reaction barrier heights, and noncovalent interactions, serving
+as a standard tool to assess ground-state method accuracy.65 The test set is narrowed down
+to 35 subsets consisting of closed-shell only examples, within the 12 fully supported elements
+of OMNI-P3x. Performance is quantified using the weighted total mean absolute deviation
+of type 2 (WTMAD-2) metric, as defined in Ref 65. Overall, OMNI-P3x@ωB97M-D3(BJ)
+and OMNI-P3x@TDA-ωB97X-D achieve WTMAD-2 values of 15.03 and 20.62 kcal·mol−1,
+respectively. OMNI-P3x@CCSD(T)∗gives a WTMAD-2 of 10.43 kcal·mol−1 over the 679
+supported CHNO reactions. The per-category error breakdown is shown in Figure 6a. The
+errors are lowest for basic properties, as well as reaction energies, while the model struggles
+considerably more with noncovalent interactions and reaction barrier heights.
+A comparison of the ground-state performance of OMNI-P3x to other MLIPs and ground-
+state quantum chemistry methods is shown in Figure 6b, putting the above results in con-
+text. On their respective supported reaction sets, the WTMAD-2 of OMNI-P3x@ωB97M-
+D3(BJ) lies between those of the AIMNet2 model28 and MACE-OFF23(L),27 which achieve
+11.66 and 19.53 kcal·mol−1, respectively.
+It also outperforms the semi-empirical GFN2-
+xTB method (WTMAD-2 18.70 kcal/mol),56 and ωB97X-D in the modest def2-SVP ba-
+sis (WTMAD-2 16.92 kcal/mol).
+Larger-basis DFT references remain significantly more
+accurate. Figure 6c shows the same comparison restricted to reactions involving CHNO
+elements only, which is the sub-set the OMNI-P3x@CCSD(T)∗supports. Figure 6c reports
+each method on its supported CHNO reactions. The small-basis reference, ωB97X-D/def2-
+SVP, has a WTMAD-2 of 16.92 kcal·mol−1 on the 35-subset pool and 18.31 kcal·mol−1 on
+the CHNO pool.
+13
+
+
+Figure 6: Ground-state performance of OMNI-P3x on the 35 GMTKN55 subsets fully within
+its closed-shell, 12-element training dataset. (a) WTMAD-2 by class for the three OMNI-P3x
+levels of theory, using 922 differences for each DFT level and 679 CHNO-only differences for
+CCSD(T). (b) Comparison using all supported reactions within this same 35-subset pool.
+The number of fully supported subsets and reactions is noted next to each method. The
+ωB97X-D3(0)/def2-QZVP and B3LYP-D3(BJ)/def2-QZVP values are taken from the official
+GMTKN55 results,65 all other results were calculated for the purpose of this work. ANI29,66
+and MACE were evaluated on neutral systems only. AIQM2 is included as a baseline.67 (c)
+Comparison on the supported CHNO reactions, with coverage shown for each method; the
+pool contains 679 reactions.
+14
+
+
+UV-Vis absorption spectra
+Next, we test how well OMNI-P3x reproduces UV-Vis simulations conducted with reference
+TD-DFT calculations. To do so, we select 1,000 random unseen structures from the Pub-
+ChemQC test set, and perform ground-state geometry optimization and single-point spec-
+trum prediction with TDA-ωB97X-D/def2-SVP and OMNI-P3x@TDA-ωB97X-D, as shown
+in Figure 7a (SPC branch). Spectra were broadened using a gaussian function with the
+broadening parameter set to 0.3 eV (see Methods section for more details). Each method
+generates its own minimum, so the comparison assesses the full workflow. The spectra re-
+sulting from the ML and QM workflows are compared in Figure 7b, ranked by the spectral
+overlap (see Methods) between the reference and ML spectrum, from the top to the bottom
+5%. The mean overlap is 0.62, with the spectral overlap being a strict metric: a blue-shift of
+0.2 eV alone gives a score of 0.58, while halving or doubling intensities gives 0.50. OMNI-P3x
+reproduces the transition energies very well (MAE 0.10 eV), and the optimized structures
+agree well with the reference (median heavy-atom RMSD 0.09 ˚A). The overall shape of the
+spectra is usually well reproduced, with only 5% of molecules below an overlap of 0.40,
+and the remaining discrepancies stem mainly from band intensities. A single simulation,
+including the optimization, takes on average 1.5 s with OMNI-P3x on a single GH200 GPU,
+compared with 4.6 min with the reference method on 16 CPU cores, giving a 180x speedup.
+15
+
+
+Figure 7: UV-Vis spectra simulations with OMNI-P3x.
+(a) Schematic depiction of the
+workflows for single-point convolution (SPC) and nuclear ensemble approach (NEA) spectra.
+along with the computational cost for OMNI-P3x and reference TD-DFT. (b) Simulated SPC
+spectra of test molecules from the PubChemQC dataset, shown as random examples drawn
+at different percetile rankings by the spectral overlap score. (c) Simulated NEA spectra for 16
+medium-sized organic molecules, with reference TD-DFT (black lines) and OMNI-P3x (red
+lines).
+16
+
+
+Nuclear ensemble approach (NEA) is a method of simulating UV-Vis absorption spec-
+tra of molecules that allows for inclusion of vibrational effects in the spectrum, allowing
+for reproduction of second-order features such as peak splitting, or vibrationally allowed
+transitions.68,69 The downside is that it requires extensive sampling of the ground-state
+potential energy surface, as well as performing single-point calculations of energies and
+oscillator strengths for hundreds or thousands of molecules. Machine learning allows for
+accelerating such simulations,52,70–72 and herein, we show that OMNI-P3x can be used for
+this purpose, without task-specific fine-tuning. An example NEA workflow is presented in
+Figure 7a, consisting of optimizing the ground state geometry of the system, computing its
+frequencies (Hessian matrix), performing Wigner sampling to obtain an ensemble, perform-
+ing single-point calculations for all ensemble members, and assembling the spectrum.
+We test OMNI-P3x on 16 selected medium-sized, aromatic and heteroaromatic organic
+molecules, for which we compute the NEA spectra and compare with reference TD-DFT.
+Each method generates its own optimized minimum, normal modes and nuclear ensemble, so
+the comparison assesses the combined effects of structural relaxation, frequency calculation
+and excited-state property prediction. The spectra are broadened using gaussian functions
+with σ=0.05 (see Methods). Resulting spectra are compared in Figure 7c. OMNI-P3x repro-
+duces the absorption maxima very well, with a mean absolute difference between spectral
+maxima of 0.14 eV. The relative intensities of the peaks are also in most cases well re-
+produced, with the exception of quinoxaline, where OMNI-P3x wrongly predicts the higher
+energy peak to be more bright. Importantly, the simulations take on average 7 h per molecule
+with the reference method on 16 CPU cores, compared with 1 min with OMNI-P3x on a
+single GH200 GPU, giving a 420x speedup. These results show that OMNI-P3x can replace
+TD-DFT across this entire workflow, from the geometry to the spectrum, at a fraction of
+the cost.
+Interpretable excited-state charges
+All properties discussed so far derive from quantities that OMNI-P3x was directly trained
+on. The neural partial charges qn
+i are different: the pre-trained model uses no reference
+atomic charges and learns the charges only indirectly, through the quantities they contribute
+to. These are the permanent dipole moment and the long-range Coulomb term of the energy,
+which both enter the loss function of Equation 1. Previous studies have shown that learned
+atomic quantities can provide insight into excited-state character even without an explicit
+wavefunction or electron density, as demonstrated with SchNarc52 and OMNI-P2x.48 Here,
+we show that the neural charges follow the change of the electron density upon excitation, so
+that their difference between the states, ∆qn
+i = qn
+i −q0
+i , provides an interpretable picture of
+how the electrons move between molecular units. To this end, we compare the neural charges
+with the electron density itself, by integrating the relaxed TD-DFT difference density of each
+state over the atoms. As a benchmark we use the QUEST-673 set of intramolecular charge-
+transfer (CT) excitations at its published geometries, total 26 electronic transitions in 16
+distinct systems, excluding the HCL and two dipepetide systems. CT states are selected as a
+natural test case, involving a directed displacement of charge between well-defined molecular
+units. Since atomic charges are not uniquely defined, we mainly compare the charge summed
+over these units.
+17
+
+
+As shown in Figure 8a, the neural charges follow the TD-DFT density change, with
+a correlation coefficient R=0.91 between OMNI-P3x and TD-DFT in the quantity of the
+charge transferred from the donor to the acceptor, and its direction is correct for 23 of the
+26 states. Better agreement is obtained for strong CT states, than systems with weak CT
+character. The change of the dipole moment between the ground-state and CT state, shown
+in Figure 8b has a MAE of 2.56 D, and good correlation with the TD-DFT predictions
+(R=0.91). Three typical cases (weak, medium and large) CT are illustrated in Figure 8c.
+These are the transfer from the amino to the cyano group in aminobenzonitrile, from the
+ring to the nitro group in nitrobenzene, and from the pyrrole to the phenyl ring in twisted
+N -phenylpyrrole. In all cases, OMNI-P3x correctly identifies the donor and acceptor, and
+predicts the qualitative character of the CT state, while systematically underestimating the
+quantity of the transferred charge. Thus, while the neural charges of the pre-trained model
+do not fully capture the quantity of the transferred charge, they describe the qualitative
+character of these CT states very well, despite being learned without any charge reference.
+18
+
+
+Figure 8:
+OMNI-P3x neural charges against TD-DFT for charge-transfer states of the
+QUEST 6 CT set. a) Charge quantity transferred from donor to acceptor, from the in-
+tegrated relaxed difference density and from the OMNI-P3x atomic charges. b) Change of
+the dipole moment on excitation, with the OMNI-P3x vector projected on the TD-DFT one.
+c) Examples of excited states with weak, medium and large CT: relaxed difference density
+(plotted with isovalue of 0.002 a.u.), the same integrated per atom along with the change of
+the OMNI-P3x atomic charges, as well as the summed donor and acceptor charge changes.
+19
+
+
+High-throughput screening of flavylium dyes
+High-throughput screening is another particularly promising application of universal MLPs,
+as they can quickly process vast libraries of molecular structures. Here, we demonstrate
+that OMNI-P3x can be used for this task out of the box, in an example screening of the ab-
+sorption properties of organic dyes. For this purpose, we have selected the flavylium cation,
+which is the core of numerous natural product dyes, such as anthocyanins, with related dyes
+finding applications in photochromic materials and fluorescent probes for bioimaging.74,75
+It is depicted in Figure 9a, along with the studied substitution pattern, spanning 5 choices
+of varying donor-acceptor character. Using OMNI-P3x, we were able to study the full de-
+sign space spanning 234,375 systems. Importantly, the ML model was used for the entire
+workflow: both the ground-state minimum optimization, as well as the UV-Vis spectrum
+prediction at that minimum. The MLP provided a speed-up of a factor of over 500, with the
+properties of a benchmark dye taking on average 4.7 s on a single GH200 GPU to compute,
+versus almost 45 minutes for TD-DFT calculations, on 16 CPU cores. In total, the screening
+of the full design space took 435 GPU-hours, and would require about 2.7 million CPUh to
+perform with DFT.
+The performance of OMNI-P3x is evaluated in Figure 9b, on a set of 509 test molecules,
+composed of 500 randomly selected systems from the design space, as well as 9 known
+reference compounds based on the flavylium cation. Encouragingly, OMNI-P3x achieves an
+MAE of 0.17 eV in terms of the S0/S1 energy gap, and an MAE of 41 nm (median signed error
+8 nm) in predicting the lowest absorption maximum of the dyes. The optimized structures
+agree well with the reference, having a median heavy-atom RMSD of only 0.170 ˚A. Excellent
+agreement is noted for the spectra as well, with a median Spearman correlation coefficient
+(SCC) of 0.96 between reference TD-DFT and OMNI-P3x simulations for a given system.
+Importantly, the metrics represent discrepancies between the full workflows, and the end
+results of optimization and spectrum simulation are compared between the two methods.
+Analysis of a full combinatorial library of the flavylium cation allows us to obtain direct
+insights into the effects of each substituent at each site, as well as the relative importance of
+each substitution site, taken as the share of the S0/S1 transition energy variance explained
+by this site. In particular, positions 8, 3′/5′ (analyzed together due to the symmetry of
+the system), 7 and 4’ stand out as the most important, with the remaining three having a
+smaller effect on the final S0/S1 energy gap of the system. In terms of specific substituents,
+electron donors at positions 8 and 3′/5′, which are conjugated with the positive charge on
+the oxygen, provide a significant red-shift, with a particularly strong effect in the case of the
+dimethylamino group, while donors at the 4′ and 7 sites introduce a blue-shift. The electron-
+withdrawing cyano functional group on average introduces a decrease in the absorption
+energy of the system. For the 3′/5′ and 8 positions, dimethylamino substitution introduces
+a strong red-shift, which is reversed in the 7 and 4′ positions.
+Figure 9d shows the simulated single-point convolution absorption spectra of the stud-
+ied dyes. In the top row, OMNI-P3x predictions are compared to TD-DFT results for three
+known natural products: pelargonidin, cyanidin and delphinidin, showing an excellent agree-
+ment between the MLP and reference. Furthermore, our screening was able to identify novel
+flavylium derivatives with a significantly more red-shifted absorption. For the 100 candi-
+dates with the lowest S0 →S1 excitation energies and at most 4 substituents, as predicted
+20
+
+
+by OMNI-P3x, reference TD-DFT/ωB97X-D calculations were carried out. Three example
+structures, along with their spectra, are shown in the bottom row of Figure 9d.
+21
+
+
+Figure 9: Screening of the flavylium design space with OMNI-P3x.
+Panel a shows the
+molecular scaffold, along with the 8 possible substitution sites, as well as the 5 screened
+substituents. Agreement of OMNI-P3x and reference TD-DFT screening outcomes is shown
+in panel b, described by the error in the S0/S1 energy gaps, the wavelength of the first
+absorption maximum, heavy-atom RMSD and the Spearman rank correlation. Substituent
+effects on the S0/S1 energy gap are shown in panel c, as the share of variance (see Methods)
+explained by each site. Circle areas are proportional to each site’s share of the variance.
+Effects of each substituent at each position, quantified as the mean change in the S0/S1
+gap relative to an -H substituted system, are shown on the right. Panel d shows simulated
+spectra, with OMNI-P3x (solid red line) and TD-DFT (dashed black line) for three natural
+product anthocyanidins (top), and three new candidate systems.
+22
+
+
+High-throughput screening of xanthene-based emitters
+Having shown that OMNI-P3x can be used for reliable screening of absorption properties
+out-of-the-box, we turn to the more demanding task of predicting emission properties. In
+addition to optimizing the ground-state structure of the system, it requires locating its min-
+imum on the S1 PES, and calculating excited-state properties there. For this purpose we
+selected the xanthylium cation, a molecular scaffold common for pyronin, rhodamine and
+rhodol dyes with numerous applications in, e.g., fluorescence labelling76 and bioimaging.77,78
+The development of new derivatives with tailored photophysical properties remains an ac-
+tive area of research, driven by advances in live-cell and super-resolution imaging.79,80 The
+chosen substitution pattern and design space it spans, shown in Figure 10a, is based on
+established synthetic literature demonstrating emission-property tuning across the entire
+visible and near-infrared range.81–85 Modifications include heteroatom substitution at the
+bridge position (10), functional group change at the meso (9) position, electron donors at
+the auxochromic (3,6) positions, as well as donor/acceptor substitutions at the remaining
+ring positions (2,4,5,7).
+The two halves are substituted independently, giving a total of
+162,960 candidate dyes.
+To refine the quality of the model predictions, we have fine-tuned the OMNI-P3x model
+on a small subset of the screened molecules. They were drawn at random and labelled at the
+reference level of theory (ωB97X-D/def2-SVP/TDA), which is also the level of the excited-
+state data used in the pre-training of OMNI-P3x. Points were obtained by sampling frames
+from S1 optimization trajectories, normal mode sampling around minima, interpolations
+between ML and TD-DFT predicted structures, as well as single-point calculations. Full
+details on the fine-tuning set construction are available in the Methods section. The final
+set spanned about 32k conformations, and, importantly, required performing the costly S1
+optimization workflow for only about 1,000 molecules, less than 1% of the screened systems.
+On an independent test set of 513 dyes (10 were excluded due to optimization ending at
+an S0/S1 crossing at the TD-DFT or ML level of theory), fine-tuned OMNI-P3x achieves
+an emission-energy MAE of 0.21 eV, while closely reproducing the reference S1 minimum
+geometries, with a median RMSD of 0.23 ˚A, as shown in Figure 10b. Similarly to the absorp-
+tion benchmarks, this comparison is made between optimized geometries by each method,
+measuring the discrepancies in the outcome of the full workflow. The full calculation takes
+an average of 12.6 s per dye on a single GPU, compared to over 5 hours with DFT on 16 CPU
+cores, a speed-up of about 1,500. In total, the emission screening of the full design space took
+570 GPU-hours and would require about 14 million CPUh with TD-DFT. We classify the
+screening outcomes based on the properties of the S1 state at the reached minimum: an oscil-
+lator strength ≥0.05 is labelled an emitter, and below as dark. Molecules with S0/S1 energy
+gaps below 0.5 eV were assumed to likely undergo internal conversion to the ground-state,
+and thus excluded from the fluorescence analysis. A further 2,746 molecules were excluded
+from the analysis due to the optimization reaching an S0/S1 crossing point, where reference
+TD-DFT is not reliable.86 The relationship between absorption and emission wavelength in
+the systems classified as emitters is shown in Figure 10c. The (3,6) auxochromic positions
+were identified as having the strongest effect on the emissive character of S1, based on fitting
+additive models using substitution identities as categorical inputs. The contribution of each
+substitution-site group was assessed from the decrease in R2 when that group was omitted
+23
+
+
+and the model refitted (see Methods). Two -NH2 groups give the highest predicted emit-
+ter fraction of 95%, as shown in Figure 10d, while the N-methylanilino (N(Me)Ph) group
+strongly suppresses emission. In the class of predicted emitters, the bridge and meso substi-
+tutions are the strongest predictors of emission energy. In particular, the SO2 and P(=O)Ph
+bridges, as well as strong electron withdrawing substituents (CF3 and CN groups) give rise
+to the most red-shifted fluorescence, as shown in Figure 10e.
+Additionally, we have selected 3 candidate systems with promising emission properties in
+the red, near-infrared (NIR) and short-wavelength infrared (SWIR) regimes, which are shown
+in panel f. To provide validation for the TD-DFT results, we re-computed the properties
+at ADC(2) level, using TD-DFT optimized geometries. Tested on 23 experimentally known
+systems, such workflow predicts emission energies in excellent agreement with experimental
+emission wavelengths (MAE 0.1 eV), while TD-DFT systematically overestimates them with
+a mean signed error of 0.9 eV. Hence, we selected the candidates by shifting the OMNI-P3x
+predictions by a 0.89 eV offset, the mean ADC(2)/TD-DFT difference over the 98 emitters
+that completed both levels from a random sample of 100. For more details of the calibration
+and validation versus experiment procedure, see Section S1 of the Supporting Information.
+Three windows were defined on the shifted scale: red (600–700 nm), NIR (700–1000 nm),
+and SWIR (1000–1300 nm). Five molecules per window were selected by predicted emission
+oscillator strength, with at most two per bridge, and recalculated with ADC(2) single points
+on TD-DFT-optimized S1 geometries (Table S2). The ADC(2) emission wavelengths can fall
+outside the original selection windows.
+24
+
+
+Figure 10: Fluorescence screening of a xanthene-based molecular library with fine-tuned
+OMNI-P3x. Wavelengths in panels c–e are OMNI-P3x@TDA-ωB97X-D predictions on the
+reference TD-DFT scale, which lies about 0.9–1.0 eV above ADC(2) and experiment. (a)
+Library design and schematic fluorescence workflow.
+(b) Emission energies of the test
+dyes, comparing ML vs TD-DFT at each method’s own relaxed geometries. (c) Predicted
+absorption-emission relationship in the screened systems. 626 emitters with emission beyond
+900 nm lie outside the plotted range. Numbered diamonds mark the three designs of panel f
+at their predicted positions. (d) Fraction classified as emitters for each auxochrome pair, rel-
+ative to all successfully analysed structures with that pair. (e) Median emission wavelength
+among classified emitters for each bridge-meso combination. (f) Three selected designs and
+their ADC(2)/def2-SVP emission wavelengths (larger, red numbers), absorption wavelengths
+and oscillator strengths.
+25
+
+
+Conclusions
+We have presented OMNI-P3x, a universal MLIP for ground- and singlet excited-state sim-
+ulations of neutral and charged organic molecules. The model combines the AIMNet2 archi-
+tecture with multi-state and all-in-one learning, extending its applicability through broader
+elemental coverage and a newly generated dataset of ground- and excited-state conforma-
+tions. The model shows increased accuracy compared to its predecessor, OMNI-P2x, both
+from reproduction of the reference method, as well as training data sampled using a more
+accurate DFT functional. It is capable of performing all the necessary steps required for
+typical photochemical workflows, such as simulating absorption spectra (with or without
+inclusion of vibrational effects) and emission spectra in one model, carrying out the ground-
+and excited-state geometry optimization, frequency calculations, and prediction of optical
+properties with accuracy approaching TDA-ωB97X-D. We benchmark this by comparing
+outcomes of complete workflows, supporting its capabilities as a surrogate for TD-DFT
+modeling. Beyond predicting energetics and optical properties, OMNI-P3x provides insight
+into the redistribution of electronic charge upon excitation via learned, state-specific neu-
+ral partial charges. We show that they reproduce character and direction of intramolecular
+charge transfer despite the absence of reference atomic charges in the training data.
+We demonstrate the capabilities of the new model through two high-throughput screening
+workflows. First, we use the pretrained OMNI-P3x model to screen a combinatorial library
+of 234,375 flavylium dyes, performing ground-state geometry optimization and absorption-
+spectrum prediction without task-specific fine-tuning. This allows us to identify derivatives
+with red-shifted absorption and quantify the effects of substituent identity and position on
+their optical properties. We then apply fine-tuned OMNI-P3x to screening 162,960 xanthene-
+based candidate emitters, including relaxation to the first excited-state minimum.
+The
+screening reveals which structural modifications control the emissive character of this state
+and the predicted emission wavelength. Calibration and subsequent validation with ADC(2)
+calculations support the selection of promising candidates for red, near-infrared, and short-
+wavelength infrared emission.
+At the same time, the accuracy of the model remains constrained by the training data.
+The underlying TDA-TD-DFT cannot give a reliable description of multireference systems86
+and displays systematic errors in the description of certain systems and types of excitations.
+Due to choosing the modestly-sized def2-SVP basis set, dictated by computational cost,
+Rydberg excitations remain poorly described. However, the presented all-in-one learning
+scheme provides a straightforward route to incorporating additional, more accurate reference
+levels as suitable training data become available.
+Methods
+Quantum-chemical calculations
+All excited-state reference data were computed with the range-separated hybrid functional
+ωB97X-D87 within the Tamm–Dancoff approximation (TDA),88 using the def2-SVP basis
+set89 and the RI-J approximation90,91 as implemented in TURBOMOLE 7.9.92 For every
+26
+
+
+structure, we computed the energies of the closed-shell singlet ground state (S0) and of the
+ten lowest singlet excited states, together with the transition dipole moments, and, hence,
+oscillator strengths, of all ten S0 →Sn excitations. Energy gradients were always computed
+for S0 and S1; gradients of higher excited states were added as long as they fit into a fixed
+budget of 10 min of computing time per structure, estimated from a cost model fitted against
+the number of basis functions. Dipole moments are available for S0 and for every excited
+state whose gradient was computed. All calculations were orchestrated with MLatom.93,94
+ADC(2) results presented in figure 4 were computed with the ricc2 module95 of TUR-
+BOMOLE 7.9,92 using the aug-cc-pVTZ basis set,96,97 the resolution-of-the-identity approx-
+imation with the matching auxiliary basis set,98 and the frozen-core approximation. As for
+all other methods in the comparison, single points were computed at the published QUEST
+geometries without symmetry, and the lowest excited singlet was taken as S1. Twenty singlet
+excitations were requested for each molecule, as with fewer roots the solver could miss the
+lowest valence π →π∗states behind the Rydberg states introduced by the diffuse basis. The
+resulting S0 →S1 excitation energies of all 40 molecules agree with the ADC(2)/aug-cc-pVTZ
+values reported in QUEST61,62 to within 0.001 eV.
+Data sampling
+The initial structures were taken from the database of experimentally characterized chro-
+mophores of Joung et al.54 After deduplication, 4,657 unique molecules were converted from
+SMILES to three-dimensional structures with RDKit55 and optimized with GFN2-xTB.56
+Ground-state conformations were sampled by GFN2-xTB metadynamics99 (bias strength
+kpush = 0.10 Eh, Gaussian width parameter α = 0.02) at 300 K with a 1 fs time step for
+10 ps, saving a structure every 200 fs, which yielded 50 conformers per molecule. Excited-
+state conformations were sampled by metadynamics on the S1 surface with the AM1 Hamil-
+tonian100 (MNDO program101), using the same bias parameters for at most 2 ps; a trajectory
+was stopped once the S1–S0 energy gap fell below 0.3 eV. The xtb program was used for
+ground-state metadynamics propagation, while an in-house implementation in the MLatom
+program was used for the S1 metadynamics.
+For subsequent sampling, uncertainty was quantified as the disagreement between two
+models: a main model trained on energies and gradients, and an auxiliary model trained
+on energies only.47,57 Candidate structures were ranked by this disagreement, and the most
+uncertain ones were selected for labeling. The top 1% of the ranking was discarded, to avoid
+sampling irrelevant, chemically implausible structures.
+An initial model trained on the chromophore data was used to rank the molecules of Pub-
+ChemQC102 by uncertainty quantification (UQ) value. The 10,000 most uncertain molecules
+were selected, and 20 conformers of each were generated by GFN2-xTB metadynamics. This
+brought the total training set size up to 515,528 structures. Uncertainty selection utilizing a
+model trained on this dataset was used to select a further 100,000 PubChemQC datapoints,
+which were labeled at their equilibrium geometries; 73,243 of them entered the dataset. After
+further re-training, off-equilibrium S0 and S1 structures were generated using normal-mode
+sampling following the ANI-1ccx protocol.60 Each molecule was optimized separately in S0
+and in S1 with geomeTRIC;103 the analytic Hessian of the respective state was computed
+with the model and diagonalized with PySCF104 to obtain the harmonic normal modes. For
+27
+
+
+each molecule and state, five conformations were generated by displacing the atoms along all
+normal modes such that a total harmonic energy of (3/2) NatkBT (Nat atoms, T = 300 K)
+was distributed randomly over the modes, giving up to one million candidates. These were
+ranked by the largest per-state energy disagreement between the main and auxiliary versions
+of the intermediate model, and the most uncertain were labeled; 23,102 of them entered the
+dataset.
+Further candidate geometries were drawn from the AIMNet2 training set,28 and ranked
+by UQ based on the model trained on all the data collected up to this point, 500,000 most
+uncertain geometries were selected and labeled, with 436,530 entering the dataset. Finally,
+to enhance performance on small molecules, the QM9 dataset59 (133,885 molecules) was
+re-labeled at the TDA-DFT/ωB97X-D/def2-SVP level of theory and added to the training
+data, reserving 10% as a test set.
+Model training
+OMNI-P3x is an ensemble of four models trained with the same protocol, differing only
+in the random split of the training data.
+The newly-sampled TDA-DFT and ANI-1ccx
+training sets were split at random into subtraining (90 %) and validation (10 %) sets, using a
+different random split for each ensemble member. Of the AIMNet2 replay set, 20,000 random
+structures were held out for validation (about 1%), with the rest used in training. All models
+were initialized from the published AIMNet2 ωB97M-D3/def2-TZVPP parameters,28 with
+the weights acting on the new state and level-of-theory inputs set to zero and the oscillator-
+strength head initialized randomly. Self-atomic energies were refitted for each level of theory
+by linear regression of the energies on the element counts, and refitting after discarding
+outliers outside the 2nd–98th percentiles.
+The models were trained with the RAdam optimizer105 (weight decay 10−8) in batches
+of 512 entries per GPU on two nodes with four GH200 GPUs each. The training took 30–37
+hours per ensemble member on the rig above. The learning rate was ramped linearly to
+3 × 10−4 over a five-epoch warm-up and then multiplied by 0.75 whenever the validation
+loss had not improved for 10 epochs, until it fell below 10−5, which took 314–401 epochs;
+the parameters with the lowest validation loss were retained. OMNI-P3x predictions are
+the averages of the energies, gradients, dipole moments and oscillator strengths of the four
+members.
+UV-Vis absorption spectra
+The UV/Vis absorption spectra were obtained using the standard single-point convolution
+approximation based on the broadening function as derived in Ref. 68:
+L(x) = 0.619
+X
+i
+fi
+Γ e−(x−xi)2/Γ2,
+(2)
+where xi are the predicted transition energies, fi are their oscillator strengths, and Γ is a
+pre-defined Gaussian width parameter, set to 0.3 eV.
+28
+
+
+Spectral overlap used to score the similarity between reference and ML spectra is defined
+as
+O =
+R
+min
+
+Lref(x), LML(x)
+
+dx
+R
+max [Lref(x), LML(x)] dx,
+(3)
+where Lref(x) and LML(x) are the reference and ML spectra from Equation 2 as functions of
+the photon energy x. O is 1 for identical spectra and 0 for spectra that share no area.
+NEA spectra were computed from 250 geometries per molecule, generated by Wigner
+sampling at 0 K following S0 geometry optimization and harmonic normal-mode analysis.
+The workflow was performed independently with OMNI-P3x and TDA-ωB97X-D/def2-SVP,
+using each method’s own optimized minima and normal modes. Excitation energies and
+oscillator strengths for the ten lowest singlet excited states were evaluated at each sampled
+geometry and combined using the NEA implementation in MLatom,93,94 with Gaussian
+broadening of standard deviation σ = 0.05 eV.
+High-throughput screening of flavylium dyes
+Initial molecular structures were generated by enumerating substitutions of the flavylium
+scaffold with H, CN, OMe, OH and NMe2.
+Positions 3, 5, 6, 7, 8 and 4′ were varied
+independently, while the symmetry-equivalent 3′/5′ positions were represented by the 15
+unordered substituent pairs.
+This yielded N = 56 × 15 = 234,375 distinct substitution
+patterns. Three-dimensional structures were generated with RDKit.
+Ground-state optimizations were carried out using OMNI-P3x at the TDA-ωB97X-D
+level descriptor. The optimizations were run using GeomeTRIC.103 Excitation energies and
+oscillator strengths were calculated for the first four singlet excited states at each optimized
+geometry. Reference DFT calculations used the same settings as used in the data-generation
+step.
+The UV/Vis absorption spectra were obtained using the same settings and approach as
+in the benchmark presented in Fig. 7. The first absorption maximum was defined as the
+lowest-energy local maximum reaching at least 2% of the spectrum’s maximum intensity. If
+no qualifying local maximum was found, the global maximum was used.
+The benchmark on which the error statistics in Figure 9b were computed is based on 500
+randomly selected derivatives and nine reference compounds. All errors were calculated as
+OMNI-P3x predictions versus reference values, using the geometries optimized independently
+with each method. Spectral agreement was quantified by the Spearman rank correlation
+between the spectra, defined as:
+rSCC = 1 −
+6
+n(n2 −1)
+X
+i
+d2
+i ,
+(4)
+where di is the difference in rank between the two spectra, and n is the total length of the
+spectrum.
+For reference evaluation of screening candidates, the 100 molecules with the lowest pre-
+dicted S0 →S1 excitation energies among structures containing at most four non-H sub-
+stituents were selected. These candidates were evaluated with TDA-ωB97X-D/def2-SVP at
+the corresponding DFT-optimized geometries.
+29
+
+
+Statistical analysis of substitution effects used the predicted vertical S0 →S1 excitation
+energies across the combinatorial library. The six independently varied positions were treated
+as categorical factors with five levels each, and the joint 3′/5′ pair as a factor with 15 levels.
+Equal weight was assigned to each substitution pattern. The share of variance explained by
+factor j was calculated as
+Pj =
+P
+ℓnjℓ
+ Ejℓ−E
+2
+PN
+i=1
+ Ei −E
+2
+× 100%,
+(5)
+where Ejℓis the mean excitation energy for level ℓof factor j, njℓis the number of patterns
+with that level, and E is the overall mean. This analysis was used to describe the variance
+within the enumerated library, accounting for 56%, with the remaining 44% attributable to
+inter-substituent interactions. For visualization, the contribution of the joint 3′/5′ factor was
+divided equally between the two positions. Substituent-induced energy shifts were calculated
+as the difference between the mean S0/S1 transition energy for a given substituent and the
+corresponding mean for H, averaging over all other substitutions elsewhere. For the pooled
+3′/5′ comparison, molecules containing the substituent at either position were compared with
+molecules containing H at either position. The 23 missing predictions, for which calculations
+failed, were estimated using an iterative additive model for the variance decomposition;
+substituent averages used successful calculations only.
+High-throughput screening of xanthene-based emitters
+For fine-tuning of OMNI-P3x in the emission screening workflow, two sets of molecules were
+drawn from the design space, both disjoint from the test set and from each other by canonical
+SMILES. The purpose of the first set was to improve the ability of the model to describe
+S1 minima of the studied dyes. It comprised 1,000 molecules, for which the same four-step
+workflow as in the screen was run: S0 optimization, vertical excitation (three states), S1
+optimization (two states) and emission at the S1 minimum. The data coverage was further
+expanded by performing normal-mode displacements of the TD-DFT S1 minima, at 50K and
+200K, using OMNI-P3x frequencies. To improve particularly difficult classes of systems, for
+317 molecules in which the baseline OMNI-P3x model S1 minimum differed by more than
+0.3 ˚A with respect to TD-DFT, linear interpolation points were drawn between the reference
+and ML minima, 6 per molecule. Conformations in which the S1 energy was more than 3
+eV above the TD-DFT S1 minimum of that molecule were discarded from the training set.
+The aim of the second set was to improve the chemical space coverage of the model. It
+consisted of 15k randomly drawn systems, for which cheap baseline OMNI-P3x optimizations
+of S0 were carried out, followed by a single TD-DFT calculation of the four lowest excitations
+and their oscillator strengths was performed at that geometry, without energy gradients. The
+complete fine-tuning set contained 31765 conformations.
+The fine-tuning process used a lower learning rate of 5 × 10−5 after a five-epoch warm-
+up. The same learning rate reduction scheduler was used as in pre-training, driving the
+optimization process until learning rate fell below 5 × 10−6. The loss weight for energies,
+forces, oscillator strengths and dipole moments were set to 1, 1, 0.5 and 0.1, respectively. To
+30
+
+
+prevent catastrophic forgetting, a random 1% of the original OMNI-P3x training data at each
+of its levels of theory was added to the training set as replay data, and the fine-tuning data
+were presented twice per epoch so that they made up roughly half of the training samples.
+A single ensemble member of OMNI-P3x was used (no. 0).
+The ADC(2) calculations used the same ricc2 program settings as those used in the
+QUEST benchmark, and are computed at single points at the TDA-ωB97X-D/def2-SVP S0
+and S1 minima, using the def2-SVP basis set.89
+Excited state charges
+TD-DFT calculations used the level of theory of the training data, as single points at the
+published QUEST geometries (CC3 or CCSD(T)), without symmetry. Each QUEST transi-
+tion was assigned to a TD-DFT state with the same irreducible representation, determined
+from the orientation of the transition dipole moment, lying within ±0.8 eV of the TBE/aug-
+cc-pVTZ value. If several states qualified, which was the case for 4 of the 26 transitions,
+the one with the largest dipole change was chosen. OMNI-P3x was evaluated at the same
+geometries with the TDA-ωB97X-D level descriptor and read at the same state index as the
+assigned TD-DFT state.
+In OMNI-P3x, the change of the atomic charges is taken directly from the model output,
+as the difference between the neural charges of state Sn and of S0 on each atom, averaged
+over the four ensemble members:
+∆qn
+i = qn
+i −q0
+i
+(6)
+For TD-DFT, the relaxed difference density ∆ρn(r) = ρn(r) −ρ0(r) was integrated over
+atomic cells:
+∆qn,ref
+i
+= −
+Z
+Vi
+∆ρn(r) dr ≈−∆V
+X
+k: rk∈Vi
+∆ρn(rk),
+(7)
+where Vi is the Voronoi cell of atom i, i.e., all points closer to its nucleus than to any other,
+rk are the points of the grid, and ∆V is the volume of one grid cell, to obtain comparable
+per-atom charge changes.
+In each of the systems, a donor (losing electrons, more positive charge) and acceptor
+(gains electrons, more negative charge) fragments were identified, with a possible bridging
+unit connecting them. The charge transferred from donor to acceptor was calculated by
+summing over those fragments:
+qn
+D→A = 1
+2
+ X
+i∈D
+∆qn
+i −
+X
+i∈A
+∆qn
+i
+!
+.
+(8)
+Code and data availability
+The OMNI-P3x dataset is available at https://doi.org/10.6084/m9.figshare.34937758,
+along with data supporting the findings: outcomes of the flavylium and xanthene screening,
+including the fine-tuning data and model.
+The code is available in the open-source MLatom program under the MIT license as
+31
+
+
+described at https://github.com/dralgroup/mlatom, with model weights deposited on
+Zenodo: https://doi.org/10.5281/zenodo.24344107 downloaded automatically by the
+program. Tutorials for running OMNI-P3x calculations in MLatom are available at http:
+//mlatom.com/docs/tutorial_omnip3x.html. Users can also run these calculations with
+natural-language instructions through our agentic system Protomia,106 the successor to Ait-
+omia.107 Protomia is available online on Aitomistic Hub108 and Aitomistic Lab@XMU.109
+Locally, users can run these calculations with the MLatom Skills library.110
+Author contributions
+M.M. designed and developed the code for training the OMNI-P3x models, generated the
+training data, designed and performed the presented benchmarks, conceived and performed
+the presented screening pipelines, as well as wrote the original version of the manuscript and
+prepared the figures. J.J. and P.O.D. participated in the result analysis and interpretation,
+co-supervised the research, and revised the manuscript.
+Acknowledgement
+P.O.D. acknowledges funding for International Senior Scientists of the National Natural Sci-
+ence Foundation of China (Project No.: W2531013) and from New Generation Artificial
+Intelligence-National Science and Technology Major Project 2026ZD0128501. We acknowl-
+edge Polish high-performance computing infrastructure PLGrid for awarding this project
+access to the LUMI supercomputer, owned by the EuroHPC Joint Undertaking, hosted by
+CSC (Finland) and the LUMI consortium through PLL/2026/10/019484. This work was sup-
+ported by the PIAST-AI Factory project - PIAST AIF, co-financed by the EuroHPC Joint
+Undertaking through the European Union’s Digital Europe Programme, and by Poland as
+the Participating Country, under Grant Agreement No. 101250730. Views and opinions
+expressed are however those of the author(s) only and do not necessarily reflect those of the
+European Union, EuroHPC Joint Undertaking or Poland. Neither the European Union, the
+EuroHPC Joint Undertaking nor Poland can be held responsible for them.
+M.M. and J.J. acknowledge the National Science Center, Poland, for funding this research
+under the program “PRELUDIUM,” grant number 2025/57/N/ST4/03587, as well as grate-
+fully acknowledge Polish high-performance computing infrastructure PLGrid (HPC Center:
+ACK Cyfronet AGH) for providing computer facilities and support within computational
+grant no. PLG/2026/019355.
+The authors acknowledge the use of Large Language Models in the preparation of this
+manuscript, employed for coding, numerical experiment design, and data analysis, as well
+as figure preparation and proofreading of the manuscript. Models used: Claude Opus 4.6-
+5.5 and Fable 5.0-5.2 via the Claude Code harness, as well as GPT-6 Astra via the Codex
+harness. All scientific content and final prose were thoroughly reviewed and approved by the
+authors.
+32
+
+
+References
+(1) Mori, T. Significance of Vibronic Coupling that Shapes Circularly Polarized Lumi-
+nescence of Double Helicenes. Angewandte Chemie International Edition 2024, 63,
+e202319702.
+(2) Palombo, R.;
+Barneschi, L.;
+Pedraza-Gonz´alez, L.;
+Padula, D.;
+Schapiro, I.;
+Olivucci, M. Retinal chromophore charge delocalization and confinement explain the
+extreme photophysics of Neorhodopsin. Nature Communications 2022, 13, 6652.
+(3) Chibani, S.; Le Guennic, B.; Charaf-Eddin, A.; Laurent, A. D.; Jacquemin, D. Revis-
+iting the optical signatures of BODIPY with ab initio tools. Chemical Science 2013,
+4, 1950–1963.
+(4) Adrion, D. M.; Karunaratne, W. V.; Lopez, S. A. Multiconfigurational photodynam-
+ics simulations reveal the mechanism of photodecarbonylations of cyclopropenones in
+explicit aqueous environments. Chemical Science 2023, 14, 13205–13218.
+(5) Barbatti, M.; Aquino, A. J. A.; Szymczak, J. J.; Nachtigallov´a, D.; Hobza, P.; Lis-
+chka, H. Relaxation mechanisms of UV-photoexcited DNA and RNA nucleobases.
+Proceedings of the National Academy of Sciences 2010, 107, 21453–21458.
+(6) Curtolo, F.; Dong, S. S. Molecular Origins of Simultaneous Chemo-, Enantio-, and
+Substrate Selectivity in Non-Natural Photoenzymatic Radical Reactions. Journal of
+the American Chemical Society 2025, 147, 41639–41649.
+(7) Feng, Z.; Guo, W.; Kong, W.-Y.; Chen, D.; Wang, S.; Tantillo, D. J. Analogies between
+photochemical reactions and ground-state post-transition-state bifurcations shed light
+on dynamical origins of selectivity. Nature Chemistry 2024, 16, 615–623.
+(8) Sumita, M.; Terayama, K.; Suzuki, N.; Ishihara, S.; Tamura, R.; Chahal, M. K.;
+Payne, D. T.; Yoshizoe, K.; Tsuda, K. De novo creation of a naked eye–detectable
+fluorescent molecule based on quantum chemical computation and machine learning.
+Science Advances 2022, 8.
+(9) Wang, C.; Qiao, Q.; Chi, W.; Chen, J.; Liu, W.; Tan, D.; McKechnie, S.; Lyu, D.;
+Jiang, X.; Zhou, W.; Xu, N.; Zhang, Q.; Xu, Z.; Liu, X. Quantitative Design of
+Bright Fluorophores and AIEgens by the Accurate Prediction of Twisted Intramolec-
+ular Charge Transfer (TICT). Angewandte Chemie International Edition 2020, 59,
+10160–10172.
+(10) Gerstner, N. C.;
+McCann, J. T.;
+Martin, J. G.;
+Henn, K. M.;
+Riske, K.;
+Anantakrishnan,
+S.;
+Graham,
+T.
+G.;
+Darzacq,
+X.;
+Miller,
+E.
+W.
+Bis(trifluoromethyl)carborhodamines:
+Highly
+Fluorogenic,
+Far-Red
+to
+Near-
+Infrared Dyes for Live Cell Fluorescence Microscopy, Activity-Based Sensing, and
+Single-Molecule Microscopy. Journal of the American Chemical Society 2025, 147,
+21950–21960.
+33
+
+
+(11) Hartinger, M.; Dube, H.; M¨uller, C. From excited-state dynamics to product selectiv-
+ity: theoretical insights into the photoinduced chemistry of aza-diarylethenes. Physical
+Chemistry Chemical Physics 2026, 28, 15728–15738.
+(12) Hartinger, M.; Herm, M.; Sch¨ußlbauer, C.; K¨ottner, L.; Guldi, D.; Dube, H.; M¨uller, C.
+From Triplet to Twist: The Photochemical E / Z -Isomerization Pathway of the Near-
+Infrared Photoswitch peri -Anthracenethioindigo. Angewandte Chemie International
+Edition 2025, 64.
+(13) Chen, Z.; Zhao, W.; Gong, X.; Zong, S.; Li, J.; Chen, P.; Sun, W.; Du, J.; Fan, J.;
+Peng, X. Generative Screening of Multi-Resonance Molecules for Narrowband Pure
+Violet OLEDs. Advanced Functional Materials 2025, 36.
+(14) Aizawa, N.; Pu, Y.-J.; Harabuchi, Y.; Nihonyanagi, A.; Ibuka, R.; Inuzuka, H.;
+Dhara, B.; Koyama, Y.; Nakayama, K.-i.; Maeda, S.; Araoka, F.; Miyajima, D. De-
+layed fluorescence from inverted singlet and triplet excited states. Nature 2022, 609,
+502–506.
+(15) Omar, O. H.; Xie, X.; Troisi, A.; Padula, D. Identification of Unknown Inverted
+Singlet–Triplet Cores by High-Throughput Virtual Screening. Journal of the American
+Chemical Society 2023, 145, 19790–19799.
+(16) Gillett, A. J. et al. The role of charge recombination to triplet excitons in organic solar
+cells. Nature 2021, 597, 666–671.
+(17) Hart, L. J. F.; Medranda, D. G.; Yuan, S. W.; Lindh, L.; M¨uller, J. S.; Yang, H.;
+Gerard, H.; Zhao, T.; Quesada-Ramirez, A.; Campoy-Quiles, M.; Azzouzi, M.; Eis-
+ner, F. D.; Nelson, J. Molecular factors controlling charge pair generation in organic
+photovoltaic materials. Nature Materials 2026, 25, 1209–1218.
+(18) Ganguly, G.; Gonzalez, L. Unraveling the Photoisomerization Mechanism of Group-8
+Fulvalene-Bridged Bimetallic Complexes for Molecular Solar–Thermal Energy Storage.
+Journal of the American Chemical Society 2025, 147, 41855–41866.
+(19) Ganguly, G.; Gonzalez, L. Predictive Design of Fulvalene-Bridged Bimetallic Molecular
+Solar–Thermal Fuels. JACS Au 2026, 6, 5648–5662.
+(20) Hillers-Bendtsen, A. E.; Elholm, J. L.; Obel, O. B.; H¨olzel, H.; Moth-Poulsen, K.;
+Mikkelsen, K. V. Searching the Chemical Space of Bicyclic Dienes for Molecular So-
+lar Thermal Energy Storage Candidates. Angewandte Chemie International Edition
+2023, 62.
+(21) Runge, E.; Gross, E. K. U. Density-Functional Theory for Time-Dependent Systems.
+Physical Review Letters 1984, 52, 997–1000.
+(22) Casida, M. E. In Recent Advances in Density Functional Methods,
+Part I ;
+Chong, D. P., Ed.; World Scientific: Singapore, 1995; pp 155–192.
+34
+
+
+(23) Schirmer, J. Beyond the random-phase approximation: A new approximation scheme
+for the polarization propagator. Physical Review A 1982, 26, 2395–2416.
+(24) Stanton, J. F.; Bartlett, R. J. The equation of motion coupled-cluster method. A
+systematic biorthogonal approach to molecular excitation energies, transition prob-
+abilities, and excited state properties. The Journal of Chemical Physics 1993, 98,
+7029–7039.
+(25) H´egely, B.; Szirmai, ´A. B.; Mester, D.; Tajti, A.; Szalay, P. G.; K´allay, M. Performance
+of Multilevel Methods for Excited States. The Journal of Physical Chemistry A 2022,
+126, 6548–6557.
+(26) Wu, X.; Tegner, B.; Troisi, A. High-throughput virtual screening for organic electron-
+ics: From energy levels to advanced properties and physical insight. Chemical Physics
+Reviews 2026, 7, 021304.
+(27) Kov´acs, D. P.; Moore, J. H.; Browning, N. J.; Batatia, I.; Horton, J. T.; Pu, Y.;
+Kapil, V.; Witt, W. C.; Magd˘au, I.-B.; Cole, D. J.; Cs´anyi, G. MACE-OFF: Short-
+Range Transferable Machine Learning Force Fields for Organic Molecules. Journal of
+the American Chemical Society 2025, 147, 17598–17611.
+(28) Anstine, D. M.; Zubatyuk, R.; Isayev, O. AIMNet2: a neural network potential to
+meet your neutral, charged, organic, and elemental-organic needs. Chemical Science
+2025, 16, 10228–10244.
+(29) Smith, J. S.; Isayev, O.; Roitberg, A. E. ANI-1: an extensible neural network potential
+with DFT accuracy at force field computational cost. Chemical Science 2017, 8, 3192–
+3203.
+(30) Wood, B. M. et al. UMA: A Family of Universal Models for Atoms. Advances in Neural
+Information Processing Systems. 2025; pp 143528–143564.
+(31) Yuan, E. C.-Y.; Liu, Y.; Chen, J.; Zhong, P.; Raja, S.; Kreiman, T.; Vargas, S.;
+Xu, W.; Head-Gordon, M.; Yang, C.; Blau, S. M.; Cheng, B.; Krishnapriyan, A.; Head-
+Gordon, T. Foundation models for atomistic simulation of chemistry and materials.
+Nature Reviews Chemistry 2026, 10, 212–230.
+(32) Li, J.; Reiser, P.; Boswell, B. R.; Eberhard, A.; Burns, N. Z.; Friederich, P.;
+Lopez, S. A. Automatic discovery of photoisomerization mechanisms with nanosec-
+ond machine learning photodynamics simulations. Chem. Sci. 2021, 12, 5302–5314.
+(33) Mausenberger, S.; M¨uller, C.; Tkatchenko, A.; Marquetand, P.; Gonz´alez, L.; Wester-
+mayr, J. SpaiNN: equivariant message passing for excited-state nonadiabatic molecular
+dynamics. Chemical Science 2024, 15, 15880–15890.
+(34) Westermayr, J.; Gastegger, M.; Marquetand, P. Combining SchNet and SHARC: The
+SchNarc Machine Learning Approach for Excited-State Dynamics. The Journal of
+Physical Chemistry Letters 2020, 11, 3828–3834, PMID: 32311258.
+35
+
+
+(35) Westermayr, J.; Marquetand, P. Machine Learning for Electronically Excited States
+of Molecules. Chemical Reviews 2021, 121, 9873–9926.
+(36) Westermayr, J.; Gastegger, M.; V¨or¨os, D.; Panzenboeck, L.; Joerg, F.; Gonz´alez, L.;
+Marquetand, P. Deep learning study of tyrosine reveals that roaming can lead to
+photodamage. Nature Chemistry 2022, 14, 914–919.
+(37) Li, J.; Reiser, P.; Boswell, B. R.; Eberhard, A.; Burns, N. Z.; Friederich, P.;
+Lopez, S. A. Automatic discovery of photoisomerization mechanisms with nanosecond
+machine learning photodynamics simulations. Chemical Science 2021, 12, 5302–5314.
+(38) Hu, D.; Xie, Y.; Li, X.; Li, L.; Lan, Z. Inclusion of Machine Learning Kernel Ridge
+Regression Potential Energy Surfaces in On-the-Fly Nonadiabatic Molecular Dynamics
+Simulation. The Journal of Physical Chemistry Letters 2018, 9, 2725–2732.
+(39) Axelrod, S.; Shakhnovich, E.; G´omez-Bombarelli, R. Excited state non-adiabatic dy-
+namics of large photoswitchable molecules using a chemically transferable machine
+learning potential. Nature Communications 2022, 13.
+(40) Axelrod, S.; Shakhnovich, E.; G´omez-Bombarelli, R. Thermal Half-Lives of Azoben-
+zene Derivatives: Virtual Screening Based on Intersystem Crossing Using a Machine
+Learning Potential. ACS Central Science 2023, 9, 166–176.
+(41) Tiefenbacher, M. X.; Dietschreit, J. C. B.; Axelrod, S.; Goomez-Bombarelli, R.; Gon-
+zalez, L. Design Rules for Tuning Thermal Lifetimes of Arylazopyrazole Photoswitches.
+ACS Central Science 2026, 12, 1246–1257.
+(42) Barrett, R.; Ortner, C.; Westermayr, J. Transferable Machine Learning Potential X-
+MACE for Excited States using Integrated DeepSets. arXiv preprint arXiv:2502.12870
+2025,
+(43) Barrett, R.; Wesely, S.; Westermayr, J. Transferable excited-state dynamics enable
+screening of fluorescent protein chromophores. 2026; https://arxiv.org/abs/2604.
+12699.
+(44) Friederich, P. Toward universal excited-state machine-learned potentials: a local ex-
+citation Hamiltonian for size consistency and transferability. 2026; https://arxiv.
+org/abs/2611.11019.
+(45) Juergens, D.; St¨ohr, M.; Hillers-Bendtsen, A. E.; Fajen, O. J.; Mart´ınez, T. J. Latent
+unified smooth Hamiltonians for excited state chemistry. 2026; https://arxiv.org/
+abs/2609.01871.
+(46) Malosso, C.; How, W. B.; D´ıaz Mir´on, G.; Hassanali, A.; Ceriotti, M. Transferable
+machine learning of excited-state dynamics with extremal pooling. 2026; https://
+arxiv.org/abs/2606.16859.
+36
+
+
+(47) Martyka, M.; Zhang, L.; Ge, F.; Hou, Y.-F.; Jankowska, J.; Barbatti, M.; Dral, P. O.
+Charting electronic-state manifolds across molecules with multi-state learning and gap-
+driven dynamics via efficient and robust active learning. npj Computational Materials
+2025, 11.
+(48) Martyka, M.; Tong, X.-Y.; Jankowska, J.; Dral, P. O. OMNI-P2x universal neural
+network potential for excited-state simulations. Nature Communications 2026, 17.
+(49) Chen, Y.; Dral, P. O. One to Rule Them All: A Universal Interatomic Potential Learn-
+ing across Quantum Chemical Levels. Journal of Chemical Theory and Computation
+2025, 21, 8762–8772.
+(50) Alnoman, R. B.; Nabil, E.; Parveen, S.; Hagar, M.; Zakaria, M.; Hasanein, A. A. Syn-
+thesis and Computational Characterization of Organic UV-Dyes for Cosensitization
+of Transparent Dye-Sensitized Solar Cells. Molecules 2021, 26, 7336.
+(51) Uoyama, H.; Goushi, K.; Shizu, K.; Nomura, H.; Adachi, C. Highly efficient organic
+light-emitting diodes from delayed fluorescence. Nature 2012, 492, 234–238.
+(52) Westermayr, J.; Marquetand, P. Deep learning for UV absorption spectra with
+SchNarc: First steps toward transferability in chemical compound space. The Journal
+of Chemical Physics 2020, 153, 154112.
+(53) Dreuw, A. Why Computational Photochemistry Is Challenging and Will Probably
+Remain So: A Quantum Chemist’s Perspective. Advanced Science 2026, 13, e21012.
+(54) Joung, J. F.; Han, M.; Jeong, M.; Park, S. Experimental database of optical properties
+of organic compounds. Scientific Data 2020, 7, 295.
+(55) RDKit: Open-source cheminformatics. https://www.rdkit.org.
+(56) Bannwarth, C.; Ehlert, S.; Grimme, S. GFN2-xTB—An Accurate and Broadly
+Parametrized Self-Consistent Tight-Binding Quantum Chemical Method with Mul-
+tipole Electrostatics and Density-Dependent Dispersion Contributions. Journal of
+Chemical Theory and Computation 2019, 15, 1652–1671.
+(57) Hou, Y.-F.; Zhang, L.; Zhang, Q.; Ge, F.; Dral, P. O. Physics-Informed Active Learn-
+ing for Accelerating Quantum Chemical Simulations. Journal of Chemical Theory and
+Computation 2024,
+(58) Nakata, M.; Shimazaki, T. PubChemQC Project: A Large-Scale First-Principles Elec-
+tronic Structure Database for Data-Driven Chemistry. J. Chem. Inf. Model. 2017, 57,
+1300–1308, doi: 10.1021/acs.jcim.7b00083.
+(59) Ramakrishnan, R.; Dral, P. O.; Rupp, M.; von Lilienfeld, O. A. Quantum chemistry
+structures and properties of 134 kilo molecules. Scientific Data 2014, 1, 140022.
+(60) Smith, J. S.; Zubatyuk, R.; Nebgen, B.; Lubbers, N.; Barros, K.; Roitberg, A. E.;
+Isayev, O.; Tretiak, S. The ANI-1ccx and ANI-1x data sets, coupled-cluster and density
+functional theory properties for molecules. Scientific Data 2020, 7, 134.
+37
+
+
+(61) Loos, P.-F.; Lipparini, F.; Boggio-Pasqua, M.; Scemama, A.; Jacquemin, D. A Moun-
+taineering Strategy to Excited States: Highly Accurate Energies and Benchmarks for
+Medium Sized Molecules. Journal of Chemical Theory and Computation 2020, 16,
+1711–1741.
+(62) V´eril,
+M.;
+Scemama,
+A.;
+Caffarel,
+M.;
+Lipparini,
+F.;
+Boggio-Pasqua,
+M.;
+Jacquemin, D.; Loos, P.-F. QUESTDB: A database of highly accurate excitation ener-
+gies for the electronic structure community. WIREs Computational Molecular Science
+2021, 11, e1517.
+(63) Koch, H.; Christiansen, O.; Jørgensen, P.; Sanchez de Mer´as, A. M.; Helgaker, T. The
+CC3 model: An iterative coupled cluster approach including connected triples. The
+Journal of Chemical Physics 1997, 106, 1808–1818.
+(64) Tuna, D.; Lu, Y.; Koslowski, A.; Thiel, W. Semiempirical Quantum-Chemical
+Orthogonalization-Corrected Methods: Benchmarks of Electronically Excited States.
+Journal of Chemical Theory and Computation 2016, 12, 4400–4422.
+(65) Goerigk, L.; Hansen, A.; Bauer, C.; Ehrlich, S.; Najibi, A.; Grimme, S. A look at
+the density functional theory zoo with the advanced GMTKN55 database for general
+main group thermochemistry, kinetics and noncovalent interactions. Physical Chem-
+istry Chemical Physics 2017, 19, 32184–32215.
+(66) Devereux, C.; Smith, J. S.; Huddleston, K. K.; Barros, K.; Zubatyuk, R.; Isayev, O.;
+Roitberg, A. E. Extending the Applicability of the ANI Deep Learning Molecular
+Potential to Sulfur and Halogens. Journal of Chemical Theory and Computation 2020,
+16, 4192–4202.
+(67) Chen, Y.; Dral, P. O. AIQM2: organic reaction simulations beyond DFT. Chemical
+Science 2025, 16, 15901–15912.
+(68) Bai, S.; Mansour, R.; Stojanovi´c, L.; Toldo, J. M.; Barbatti, M. On the origin of the
+shift between vertical excitation and band maximum in molecular photoabsorption.
+Journal of Molecular Modeling 2020, 26, 107.
+(69) Crespo-Otero, R.; Barbatti, M. Marco Antonio Chaer Nascimento; Springer Berlin
+Heidelberg, 2012; p 89–102.
+(70) Xue, B.-X.; Barbatti, M.; Dral, P. O. Machine Learning for Absorption Cross Sections.
+The Journal of Physical Chemistry A 2020, 124, 7199–7210, PMID: 32786977.
+(71) Cerd´an, L.; Roca-Sanju´an, D. Reconstruction of Nuclear Ensemble Approach Elec-
+tronic Spectra Using Probabilistic Machine Learning. Journal of Chemical Theory
+and Computation 2022, 18, 3052–3064, PMID: 35481363.
+(72) Dral, P. O.; Barbatti, M. Molecular excited states through a machine learning lens.
+Nature Reviews Chemistry 2021, 5, 388–405.
+38
+
+
+(73) Loos, P.-F.; Comin, M.; Blase, X.; Jacquemin, D. Reference Energies for Intramolecu-
+lar Charge-Transfer Excitations. Journal of Chemical Theory and Computation 2021,
+17, 3666–3686.
+(74) Cruz, L.; Bas´ılio, N.; Mateus, N.; de Freitas, V.; Pina, F. Natural and Synthetic
+Flavylium-Based Dyes: The Chemistry Behind the Color. Chemical Reviews 2022,
+122, 1416–1481.
+(75) Sun, Y.; Sun, P.; Li, Z.; Qu, L.; Guo, W. Natural flavylium-inspired far-red to NIR-
+II dyes and their applications as fluorescent probes for biomedical sensing. Chemical
+Society Reviews 2022, 51, 7170–7205.
+(76) K¨uhn, S.; Nasufovic, V.; Wilhelm, J.; Kompa, J.; de Lange, E. M. F.; Lin, Y.-H.;
+Egoldt, C.; Fischer, J.; Lennoi, A.; Tarnawski, M.; Reinstein, J.; Vlijm, R.; Hiblot, J.;
+Johnsson, K. SNAP-tag2 for faster and brighter protein labeling. Nature Chemical
+Biology 2025, 21, 1754–1761.
+(77) Farrants, H. et al. A modular chemigenetic calcium indicator for multiplexed in vivo
+functional imaging. Nature Methods 2024, 21, 1916–1925.
+(78) Fiore, A.; Yu, G.; Northey, J. J.; Patel, R.; Ravenscroft, T. A.; Ikegami, R.; Kolk-
+man, W.; Kumar, P.; Dilan, T. L.; Ruetten, V. M. S.; Ahrens, M. B.; Shroff, H.;
+Wang, S.; Weaver, V. M.; Pedram, K. Live imaging of the extracellular matrix with a
+glycan-binding fluorophore. Nature Methods 2025, 22, 1070–1080.
+(79) Reja, S. I.; Hori, Y.; Takeda, Y.; Nishiura, M.; Minoshima, M.; Kikuchi, K. Controlling
+Intramolecular Rotation with Five-Membered Heterocycles Facilitates the Design of
+Highly Cell-Permeable Xanthene-Based Fluorogenic Probes. Journal of the American
+Chemical Society 2025, 147, 47997–48012.
+(80) Holland, K. L. et al. A series of spontaneously blinking dyes for super-resolution mi-
+croscopy. Nature Methods 2026, 23, 909–913.
+(81) Wang, L.; Du, W.; Hu, Z.; Uvdal, K.; Li, L.; Huang, W. Hybrid rhodamine flu-
+orophores in the visible/NIR region for biological imaging. Angew. Chem. Int. Ed.
+2019, 58, 14026–14043.
+(82) Lavis, L. D. Teaching old dyes new tricks: biological probes built from fluoresceins
+and rhodamines. Annu. Rev. Biochem. 2017, 86, 825–843.
+(83) Koide, Y.; Urano, Y.; Hanaoka, K.; Terai, T.; Nagano, T. Evolution of group 14
+rhodamines as platforms for near-infrared fluorescence probes utilizing photoinduced
+electron transfer. ACS Chem. Biol. 2011, 6, 600–608.
+(84) Grimm, J. B.; English, B. P.; Chen, J.; Slaughter, J. P.; Zhang, Z.; Revyakin, A.;
+Patel, R.; Macklin, J. J.; Normanno, D.; Singer, R. H.; Lionnet, T.; Lavis, L. D. A
+general method to improve fluorophores for live-cell and single-molecule microscopy.
+Nat. Methods 2015, 12, 244–250.
+39
+
+
+(85) Grimm, J. B.; Tkachuk, A. N.; Xie, L.; Choi, H.; Mohar, B.; Falco, N.; Schaefer, K.;
+Patel, R.; Zheng, Q.; Liu, Z.; Lippincott-Schwartz, J.; Brown, T. A.; Lavis, L. D.
+A general method to optimize and functionalize red-shifted rhodamine dyes. Nat.
+Methods 2020, 17, 815–821.
+(86) Levine, B. G.; Ko, C.; Quenneville, J.; Mart´ınez, T. J. Conical intersections and double
+excitations in time-dependent density functional theory. Molecular Physics 2006, 104,
+1039–1051.
+(87) Chai, J.-D.; Head-Gordon, M. Long-range corrected hybrid density functionals with
+damped atom–atom dispersion corrections. Physical Chemistry Chemical Physics
+2008, 10, 6615–6620.
+(88) Hirata, S.; Head-Gordon, M. Time-dependent density functional theory within the
+Tamm–Dancoff approximation. Chemical Physics Letters 1999, 314, 291–299.
+(89) Weigend, F.; Ahlrichs, R. Balanced basis sets of split valence, triple zeta valence
+and quadruple zeta valence quality for H to Rn: Design and assessment of accuracy.
+Physical Chemistry Chemical Physics 2005, 7, 3297–3305.
+(90) Eichkorn, K.; Treutler, O.; ¨Ohm, H.; H¨aser, M.; Ahlrichs, R. Auxiliary basis sets to
+approximate Coulomb potentials. Chemical Physics Letters 1995, 240, 283–290.
+(91) Weigend, F. Accurate Coulomb-fitting basis sets for H to Rn. Physical Chemistry
+Chemical Physics 2006, 8, 1057–1065.
+(92) TURBOMOLE
+V7.9
+2024,
+a
+development
+of
+University
+of
+Karlsruhe
+and
+Forschungszentrum Karlsruhe GmbH, 1989–2026, TURBOMOLE GmbH, since 2007.
+Available from http://www.turbomole.com, 2024.
+(93) Dral, P. O. et al. MLatom: A Package for Atomistic Simulations with Machine Learn-
+ing, version 3.17.0. Xiamen University, Xiamen, China, 2013–2024, http://mlatom.
+com, 2024.
+(94) Dral, P. O. et al. MLatom 3: A Platform for Machine Learning-Enhanced Computa-
+tional Chemistry Simulations and Workflows. Journal of Chemical Theory and Com-
+putation 2024, 20, 1193–1213.
+(95) H¨attig, C. Structure Optimizations for Excited States with Correlated Second-Order
+Methods: CC2 and ADC(2). Advances in Quantum Chemistry 2005, 50, 37–60.
+(96) Dunning, T. H., Jr. Gaussian basis sets for use in correlated molecular calculations.
+I. The atoms boron through neon and hydrogen. The Journal of Chemical Physics
+1989, 90, 1007–1023.
+(97) Kendall, R. A.; Dunning, T. H., Jr.; Harrison, R. J. Electron affinities of the first-row
+atoms revisited. Systematic basis sets and wave functions. The Journal of Chemical
+Physics 1992, 96, 6796–6806.
+40
+
+
+(98) Weigend, F.; K¨ohn, A.; H¨attig, C. Efficient use of the correlation consistent basis sets
+in resolution of the identity MP2 calculations. The Journal of Chemical Physics 2002,
+116, 3175–3183.
+(99) Grimme, S. Exploration of Chemical Compound, Conformer, and Reaction Space
+with Meta-Dynamics Simulations Based on Tight-Binding Quantum Chemical Calcu-
+lations. Journal of Chemical Theory and Computation 2019, 15, 2847–2862.
+(100) Dewar, M. J. S.; Zoebisch, E. G.; Healy, E. F.; Stewart, J. J. P. Development and use
+of quantum mechanical molecular models. 76. AM1: a new general purpose quantum
+mechanical molecular model. Journal of the American Chemical Society 1985, 107,
+3902–3909.
+(101) Thiel, W. MNDO2020: a semiempirical quantum chemistry program. Max-Planck-
+Institut f¨ur Kohlenforschung, 2020; With contributions from M. Beck, S. Billeter, R.
+Kevorkiants, M. Kolb, A. Koslowski, S. Patchkovskii, A. Turner, E.-U. Wallenborn,
+W. Weber, L. Sp¨orkel, and P. O. Dral.
+(102) Nakata, M.; Shimazaki, T. PubChemQC Project: A Large-Scale First-Principles Elec-
+tronic Structure Database for Data-Driven Chemistry. Journal of Chemical Informa-
+tion and Modeling 2017, 57, 1300–1308.
+(103) Wang, L.-P.; Song, C. Geometry optimization made simple with translation and rota-
+tion coordinates. The Journal of Chemical Physics 2016, 144, 214108.
+(104) Sun, Q. et al. Recent developments in the PySCF program package. The Journal of
+Chemical Physics 2020, 153, 024109.
+(105) Liu, L.; Jiang, H.; He, P.; Chen, W.; Liu, X.; Gao, J.; Han, J. On the Variance
+of the Adaptive Learning Rate and Beyond. International Conference on Learning
+Representations. 2020.
+(106) Protomia: An Autonomous Research Agent for Computational Chemistry. https:
+//aitomistic.com/protomia, 2026.
+(107) Hu, J.; Nawaz, H.; Hou, Y.-F.; Chi, L.; Tong, X.-Y.; Rui, Y.; Chen, Y.; Ullah, A.;
+Dral, P. O. Aitomia: An Agentic Framework for AI-Driven Atomistic and Quantum
+Chemical Simulations. J. Chem. Theory Comput. 2026, 22, 6557–6571.
+(108) Aitomistic Hub: On-Demand Online Platform for Aitomistic Simulations. https:
+//www.aitomistic.xyz, 2025–2026; Accessed: 2026-11-24.
+(109) Aitomistic Lab@XMU: A Platform for Aitomistic Simulations at Xiamen University.
+https://atom.xmu.edu.cn, 2025–2026; Accessed: 2026-11-24.
+(110) Dral, P. O. MLatom Skills. https://github.com/dralgroup/mlatom-skills, 2026.
+41
+
+
+TOC Graphic
+42

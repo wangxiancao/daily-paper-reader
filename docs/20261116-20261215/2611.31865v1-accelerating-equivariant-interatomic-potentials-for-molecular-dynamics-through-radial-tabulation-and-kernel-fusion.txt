@@ -1,0 +1,4901 @@
+Accelerating Equivariant Interatomic Potentials
+for Molecular Dynamics through
+Radial Tabulation and Kernel Fusion
+Jaekyun Yoo and Suyeon Ju
+Independent Researcher
+E-mail: worbs3237@gmail.com; suyeonju224@gmail.com
+Abstract
+Equivariant machine-learned interatomic potentials (MLIPs) achieve near-quantum-chemical
+accuracy, but their computational cost and GPU memory footprint restrict molecular dynamics
+(MD) at extended length and time scales. Even when the tensor product (TP) is accelerated, both
+bottlenecks remain governed by evaluating and storing per-edge radial weights in the NequIP con-
+volution. We introduce JET-MLIPs (Joint-Kernel Equivariant Convolution with Tabulated Radial
+Weights for MLIP simulation), a GPU backend applicable to pretrained NequIP-family potentials
+without retraining. JET-MLIPs replaces the radial multilayer perceptron (MLP) with a piecewise
+cubic Hermite table and fuses table lookup, spherical harmonics, TP and neighbor aggregation into
+a single kernel, eliminating per-edge radial-weight and MLP-intermediate storage during force eval-
+uation. Across 15 released potentials from SevenNet, MACE, NequIP-OAM, Nequix and EquFlash
+on a 5632-atom liquid electrolyte, LAMMPS MD attains 1.5–5.9× step-time speed-ups and 2.4–24×
+peak memory reductions relative to each family’s existing TP-accelerated backend on a single H200
+GPU while preserving single-precision (fp32) accuracy and dynamical stability. These reductions
+enable multi-nanosecond transport-property simulations of roughly 104-atom systems on a single
+GPU and broaden access to large-scale equivariant MLIP MD on widely available GPUs.
+1
+arXiv:2611.31865v1  [cond-mat.mtrl-sci]  24 Nov 2026
+
+
+1
+Introduction
+Machine-learned interatomic potentials (MLIPs) have extended atomistic simulations to
+length and time scales far beyond the reach of quantum-chemical calculations.1–4 Building
+on graph neural networks (GNNs), which learn atomistic representations through message
+passing over the atomic graph,5,6 the field has increasingly shifted toward universal MLIPs ca-
+pable of driving production molecular dynamics (MD) directly without task-specific training
+data.7–10 Central to this progress is equivariant message passing, pioneered by NequIP,11 in
+which internal features carry directional information that rotates coherently with the atomic
+structure. Many modern architectures and universal potentials now adopt this design to
+achieve near-quantum-chemical accuracy.12,13
+Despite these advances, MLIP-based MD remains constrained for many practically impor-
+tant materials properties that require extended length and time scales. Predicting transport
+properties such as diffusion coeﬀicients, ionic conductivities and viscosities requires trajecto-
+ries of several to tens of nanoseconds,14 corresponding to 105–108 model evaluations. Both
+the runtime and GPU memory of each evaluation scale with atom count, so device mem-
+ory limits the largest simulation cell that a single GPU can hold. This ceiling is especially
+restrictive for systems requiring large simulation cells, including polycrystalline solids with
+grain boundaries,15 solid–solid interfaces16 and liquid electrolytes.14 Reaching such extended
+scales with MLIP-based MD has consequently required thousands to tens of thousands of
+GPUs,17–19 resources unavailable to most researchers.20 In practice, MLIP studies therefore
+often remain limited to static property calculations or short trajectories,21,22 whereas large-
+scale, long-timescale classical MD still relies largely on empirical interatomic potentials.
+Optimizing the GPU execution of equivariant MLIPs to reduce both runtime and mem-
+ory consumption offers a direct route to extending accessible MD scales without retraining or
+compromising accuracy. In NequIP-family architectures such as SevenNet,23 MACE13 and
+NequIP-OAM,24 achieving these reductions depends primarily on accelerating the shared
+convolution operation, which dominates both evaluation time and memory usage as each
+2
+
+
+atom aggregates information from its neighbors. Within this convolution, a small neural
+network called the radial multilayer perceptron (MLP) maps each interatomic distance to
+radial weights, and a tensor product (TP) then combines these weights with neighbor fea-
+tures and bond directions. In e3nn,25 the PyTorch library underlying these MLIPs, the
+TP dominates convolution runtime, accounting for 89% of the inference time of 7net-l3i5.26
+In our measurements, replacing the e3nn TP and neighbor aggregation with cuEquivari-
+ance likewise removes 89–91% of the convolution time of 7net-nano-5.527 and 7net-0 (SI
+Fig. S9a). Recent acceleration efforts have therefore focused on the TP, with cuEquivari-
+ance,28 FlashTP26 and OpenEquivariance29 providing specialized GPU kernels that serve as
+the existing TP-accelerated backends of these MLIPs.
+While the TP has thus been accelerated, the radial MLP, which is the other part of the
+convolution, has received little acceleration. cuEquivariance, FlashTP and OpenEquivari-
+ance all read the radial weights as an input that is computed outside their kernels. By our
+count, however, the radial MLP rather than the TP carries most of the arithmetic compu-
+tation for each pair of atoms (Sec. 2.2, SI Table S1). Once the force calculation is taken
+into account, the radial MLP is also memory-demanding, because the radial weights and in-
+termediates of every pair must stay in memory until the forces are computed (SI Fig. S9b).
+Fusing the radial MLP into the kernel removes most of this memory, but it does not reduce
+step time by itself, because the arithmetic of the MLP remains. Reducing step time as well
+as memory thus requires a cheaper way to obtain the radial weights.
+Tabulation offers such a way. The radial weights of a trained model are a fixed function
+of the interatomic distance and can therefore be precomputed once, stored in a table and
+read by interpolation during MD. DP Compress30 applied this idea to the invariant Deep
+Potential model, typically accelerating MD by an order of magnitude while raising the largest
+system one GPU can hold by a similar factor. However, its property accuracy was confirmed
+only in double precision (fp64). In single precision (fp32), the errors did not decrease with a
+finer table, which the authors attributed to the limited significant digits. Recently, DPA4C31
+3
+
+
+extended radial tabulation to an equivariant MLIP, but only for models trained in its own
+architecture, which was designed together with its GPU kernels. Whether the combination of
+radial tabulation and kernel fusion extends to existing equivariant MLIPs, including released
+NequIP-family models, has not been verified.
+Here, we present JET-MLIPs (Joint-Kernel Equivariant Convolution with Tabulated Ra-
+dial Weights for MLIP simulation), a GPU backend for MLIP inference that accelerates MD
+with released checkpoints of NequIP-family MLIPs without retraining. It supports Seven-
+Net, MACE, NequIP-OAM, Nequix32 and EquFlash33 in fp32 precision, both in LAMMPS34
+and through the Atomic Simulation Environment (ASE) calculator interface.35 Instead of
+evaluating the radial MLP on the fly, JET-MLIPs looks up precomputed radial weights from
+a table using cubic Hermite interpolation inside a single fused kernel that also computes the
+spherical harmonics, TP and neighbor aggregation. A table lookup produces no MLP in-
+termediates, so the force backward pass needs to retain neither radial weights nor hidden
+activations in global memory.
+We evaluated JET-MLIPs across 15 released models spanning these five families. We first
+assessed numerical accuracy because acceleration is meaningful only when it preserves the
+predictions of the original potential. Specifically, we verified that JET-MLIPs reproduces
+the original models within the intrinsic limits of fp32 arithmetic, judged against a precision
+budget set by the numerical variations of existing fp32 backends (Sec. 2.4). Across single-
+point fp64 reference checks for the five families, isolated fp64 table evaluations and MD
+validation on representative models, radial tabulation added negligible force error relative
+to fp32 rounding while preserving energy conservation and MD observables within the run-
+to-run spread of existing backends (Sec. 3.1). With accuracy preserved, LAMMPS MD of a
+5632-atom electrolyte (without the D3 dispersion correction36,37) ran every model 1.5–5.9×
+faster on a single NVIDIA H200 GPU than each family’s existing TP-accelerated backend
+(Table 2 and Sec. 3.2) while reducing whole-run peak GPU memory by 2.4–24× across
+all models (Sec. 3.5).
+We further decomposed these speed-ups into the contributions of
+4
+
+
+tabulation, kernel fusion and LAMMPS integration (Sec. 3.3) and characterized their scaling
+with system size across three dense solids as well as the liquid electrolyte (Sec. 3.4). Finally,
+we demonstrate the practical impact of this acceleration by computing the Green–Kubo
+shear viscosity of liquid LiPF6 carbonate electrolytes and the Li self-diffusion and ionic
+conductivity of Cl/S-disordered argyrodite Li6PS5Cl over multi-nanosecond trajectories of
+roughly 104 atoms on a single GPU (Sec. 3.6).
+Together, these reductions in step time
+and memory footprint lower trajectory cost and relax hardware constraints on both system
+size and GPU selection. Such backend-level acceleration is expected to make large-scale,
+long-timescale MLIP simulations routine, opening access to transport and microstructural
+phenomena that were previously out of reach.
+2
+Theory and Methods
+2.1
+NequIP convolution and force evaluation
+The five MLIP families studied in this work, namely SevenNet,23 MACE,13 NequIP-
+OAM,24 Nequix32 and EquFlash,33 all build on the equivariant message-passing architecture
+of NequIP11 (Fig. 1). In this architecture, the network embeds the atomic species Zi of
+each atom i, updates the atomic representations through T interaction layers and sums the
+readout atomic energies Ei to obtain the total potential energy E (Fig. 1a). Within the
+network, each atom i carries equivariant features xi organized into ml channels (indexed by
+u) for each rotation degree l ≤lmax (SI Tables S1 and S2). Each channel represents a single
+degree-l feature of 2l + 1 components with definite parity under spatial inversion, analogous
+to one hidden unit of a standard neural network.25,38 Under rotation, scalar features (l = 0)
+remain invariant, whereas higher-degree features (l > 0) rotate coherently with the atomic
+structure.
+In each interaction layer t, a pre-convolution block (such as Linearpre,t in Fig. 1a) maps
+5
+
+
+a NequIP-type model
+NequIP-OAM, SevenNet
+embedding
+Linearembed(onehot(Zi))
+interaction layer
+t = 1, … , T
+Linearpre,t
+convolution Convt
+fused JET-MLIPs
+kernel (b, c)
+self-connection
+SCt(x(t–1)
+i
+, Zi)
+Linearpost,t
+Gate
+rij
+x(0)
+i
+yj
+x(t–1)
+i
+hi
++
+zi
+si
+x(t)
+i
+readout: Linear
+σZi, μZi
+∑i
+E
+x(T)
+i
+Ei
+b edge-length radial weights, Eq. (3a)
+SevenNet, NequIP-OAM, Nequix, EquFlash, MACE-MP-0
+rij
+radial basis
+B(r)
+Bessel × cutoff
+radial MLP
+spherical harmonics
+Yl2(^rij)
+TP
+Wp,u [yj ⊗Yl2]l3
+aggregation 1
+ν ∑j
+yj
+hi
+W(r)
+Y
+one table lookup W(r)
+in JET-MLIPs kernel + table
+r = |rij|
+c element-pair radial weights, Eq. (3b)
+MACE-MPA-0, MACE-OMAT-0
+rij
+radial basis
+˜B(r)
+Bessel × cutoff
+radial MLP
+spherical harmonics
+Yl2(^rij)
+TP
+Wp,u [yj ⊗Yl2]l3
+aggregation 1
+ν ∑j
+yj
+hi
+WZiZj(r)
+Y
+one table per element pair, WZiZj(r)
+pair transform
+˜r = T(r; Zi, Zj)
+covalent radii
+Zi, Zj
+r
+Figure 1: Interaction layer of a NequIP-type model and the convolution replaced
+by JET-MLIPs. (a) Embedding, interaction layer and atomic-energy readout, illustrated
+for NequIP-OAM and SevenNet.
+Details outside the convolution differ between the two
+models. NequIP-OAM omits the self-connection in its first layer, uses a single linear readout
+layer and adds a Ziegler–Biersack–Littmark (ZBL) pair term to the atomic energies. (b)
+Convolution with edge-length radial weights. (c) Convolution with element-pair-dependent
+radial weights, using one table per element pair. The radial multilayer perceptron (MLP,
+dashed outline) produces W, and the tensor product (TP, double outline) couples features
+with spherical harmonics. Blue shading denotes the fused forward and force-backward kernel,
+and a single table lookup replaces the operations inside the green dashed frame.
+6
+
+
+the layer-t input features x(t−1)
+j
+of each neighbor j to yj. The NequIP convolution (Fig. 1b,c),
+hi = Convt
+(
+{yj, rij}j∈N(i)
+)
+,
+(1)
+then combines the features yj of neighboring atoms j ∈N(i) within the cutoff radius rc with
+the interatomic vectors rij to produce the convolved features hi. Although the operations
+before and after Convt differ across the five families, they all share the architecture of this
+convolution. Figure 1a shows the NequIP-type layer of NequIP-OAM and SevenNet, and
+the layer equations are given in SI S2.1.
+For each directed edge j →i with interatomic vector rij and distance r = |rij|, the
+convolution Convt of Eq. (1) evaluates
+Bn(r) = 2
+rc
+sin(cnr)
+r
+fcut(r),
+n = 1, . . . , NB,
+(2)
+W(r) = MLP
+(
+B(r)
+)
+∈RNW ,
+NB →H →· · · →H →NW, SiLU,
+(3a)
+W(r) = MLP
+( ˜B(r)
+)
+,
+˜Bn(r) = 2
+rc
+sin(cn˜r)
+˜r
+fcut(r),
+˜r = T(r; Zi, Zj),
+(3b)
+m(p,u)
+ij
+= Wp,u(r)
+[
+y(l1,u)
+j
+⊗Y l2(ˆrij)
+]l3,
+(4)
+hi = 1
+ν
+∑
+j∈N(i)
+mij.
+(5)
+Equation (2) expands the interatomic distance r in a radial basis B(r) = (B1, . . . , BNB) of
+NB Bessel functions with frequencies cn, multiplied by a smooth cutoff envelope fcut(r) that
+vanishes at rc. A radial MLP (Eqs. (3a) and (3b)) then maps the basis vector through nh
+hidden layers of H units with sigmoid linear unit (SiLU) activations to the NW radial weights
+W(r) ∈RNW of the edge. In SevenNet, NequIP-OAM, Nequix, EquFlash and MACE-MP-0,
+the MLP takes B(r) directly so that W(r) depends on the edge length r alone (Eq. (3a),
+Fig. 1b). In MACE-MPA-0 and MACE-OMAT-0, by contrast, a distance transform T first
+rescales the Bessel argument to ˜r based on the covalent radii of (Zi, Zj) while leaving fcut(r)
+evaluated at r, yielding the modified basis ˜B(r) and element-pair-dependent radial weights
+7
+
+
+(Eq. (3b), Fig. 1c).
+Equation (4) introduces angular dependence into the edge message m(p,u)
+ij
+through a tensor
+product (TP) that couples the degree-l1 input feature y(l1,u)
+j
+of neighbor j in channel u with
+the real spherical harmonic Y l2 of the unit edge vector ˆrij = rij/r. The bracket [ · ]l3 projects
+their tensor product ⊗onto an output degree l3 that satisfies |l1 −l2| ≤l3 ≤l1 + l2 and
+conserves parity under spatial inversion (SI Fig. S1a). Each valid degree triple p = (l1, l2, l3)
+defines one path of the TP.25 Whereas the linear layers before and after the convolution mix
+channels of the same degree, the TP itself acts on each channel u independently. Each path
+p thus uses one scalar radial weight Wp,u(r) per channel u, giving NW = ∑
+p ml1(p) radial
+weights per edge. Finally, Eq. (5) collects m(p,u)
+ij
+across all paths and channels into the edge
+message mij, sums over all neighbors j ∈N(i) within rc and divides by the normalization
+constant ν stored in the checkpoint to yield the convolution output hi of Eq. (1).
+Each MD step requires one forward pass to evaluate E followed by one backward pass
+to compute the atomic forces F = −∂E/∂r, because the forces are the negative gradient of
+the total energy with respect to the atomic positions. The kernels presented in this work
+replace both the forward and force-backward passes of Eqs. (2)–(5), encompassing the edge
+embedding (defined as the evaluation of Bn, fcut and Y l2 from rij) and the convolution of
+each interaction layer. By contrast, model training requires differentiating through the force
+backward pass with respect to the network parameters and lies outside the scope of this
+work.
+2.2
+Computational bottlenecks in equivariant MLIPs
+Within the convolution, the radial MLP and the TP account for most of the per-edge
+work, with the radial MLP generating the radial weights W(r) and the TP consuming
+them.
+On modern GPUs, the execution time of these stages depends not only on their
+arithmetic operation counts but also on the volume of per-edge intermediate data read from
+and written to global memory. In unfused implementations such as e3nn,25 evaluating the
+8
+
+
+a TP accelerators (FlashTP, cuEquivariance, OpenEquivariance)
+forward kernels
+(on chip)
+global memory
+(HBM)
+force backward
+(on chip)
+edge embedding
+B(r), Y(^r)
+radial MLP
+8 →64 →64 →NW
+TP + aggregation
+B, Y, 18.4 MiB
+a1, a2, 691 MiB
+W, 3765 MiB
+∂E/∂B, ∂E/∂Y
+∂E/∂W, 3765 MiB
+embedding backward
+→∂E/∂rij
+MLP backward
+(GEMMs)
+TP backward
+b JET-MLIPs kernel only
+forward kernels
+(on chip)
+global memory
+(HBM)
+force backward
+(on chip)
+B(r), Y(^r)
+radial MLP
+TP
+aggregation
+forward writes no per-edge tensor
+one fused backward kernel
+recompute
+B, Y, MLP
+TP backward
+∂E/∂yj
+(atomic)
+MLP backward
+→∂E/∂rij
+∂E/∂a2, 345 MiB
+c
+JET-MLIPs kernel + table
+forward kernels
+(on chip)
+global memory
+(HBM)
+force backward
+(on chip)
+Y(^r)
+lookup W(r)
+TP
+aggregation
+tables W(r), W′(r), N′ = 2041 rows, 108.6 MiB
+(N = 2048 requested), independent of the edge count
+per-edge gY, gr buffers
+5 × 40 B per edge = 54.0 MiB
+harmonics Jacobian
+→∂E/∂rij
+one fused backward kernel
+lookup W, W′
+TP backward
+accumulate gY, gr
+∂E/∂yj
+(atomic)
+Figure 2: Data flow of one 7net-0 interaction layer with TP accelerators and with
+JET-MLIPs. (a) TP accelerators fuse the TP with gather and aggregation (blue boxes) but
+write the radial weights W, their gradient ∂E/∂W, the radial basis B, spherical harmonics
+Y and the MLP activations a1, a2 to global memory. (b) The fused kernel-only mode keeps
+W and ∂E/∂W in registers. Only ∂E/∂a2 crosses global memory to a second kernel that
+completes the MLP backward pass. (c) The default table replaces the MLP with a cubic
+Hermite lookup, and a short second kernel converts the buffered gradients with respect to
+the harmonics and edge length, gY and gr, into ∂E/∂rij. Tensor sizes are summed over the
+five interaction layers of 7net-0 on 5632 atoms, with B and Y computed once. Gray boxes
+denote per-edge tensors in global memory (HBM, high-bandwidth memory), dashed outlines
+denote the MLP, double outlines denote the TP and the force backward pass proceeds from
+right to left. GEMM denotes a dense matrix product.
+9
+
+
+neighbor gather, TP and scatter as separate operations39 materializes per-edge feature and
+message tensors in global memory, and the TP stage consumes over 80% of the model-
+call time26 (SI S4.3).
+Existing TP accelerators, including FlashTP, cuEquivariance and
+OpenEquivariance, exploit the sparse Clebsch–Gordan coeﬀicients and eliminate this TP
+memory traﬀic by fusing the gather, TP and scatter steps into a single kernel (Fig. 2a).
+Even after the TP is fused, however, the radial weights remain a major bottleneck because
+the radial MLP dominates the per-edge arithmetic while W(r) dominates the remaining per-
+edge memory. To quantify the arithmetic cost, we count the number of fused multiply–add
+(FMA) operations (a · b + c, evaluated as a single instruction) per edge. Although the radial
+MLP of Eq. (3a,b) takes only a scalar pair distance r (expanded into NB basis values) as
+input, it must generate a separate weight Wp,u(r) for every TP path and channel, producing
+a wide output vector of length NW. Mapping the NB basis values through nh hidden layers
+of H units to these NW radial weights requires one matrix–vector product per layer, with
+one FMA per matrix entry, corresponding to NBH FMA in the input layer, H2 in each of the
+nh−1 hidden-to-hidden layers and HNW in the output layer. The radial MLP thus performs
+NBH + (nh −1)H2 + HNW FMA per edge (8 · 64 + 1 · 642 + 64 · 960 = 66,048 for 7net-0),
+most of them in the output layer due to the large NW. Specifically, the output layer alone
+requires H FMA (64 in 7net-0) to evaluate each scalar weight Wp,u(r). By contrast, the TP
+of Eq. (4) requires only a few FMA to evaluate the product [y(l1,u)
+j
+⊗Y l2]l3 weighted by each
+Wp,u(r) (such as 6 FMA for the (1, 1, 1) path), because most Clebsch–Gordan coeﬀicients
+vanish by symmetry (SI Fig. S1b,c). Summed over all paths and channels of an interaction
+layer in 7net-0, the TP performs only 6848 FMA per edge, approximately one-tenth of the
+radial MLP, and the radial MLP similarly dominates across the other models (SI Table S1).
+In memory, each radial weight vector W(r) contains NW fp32 values, occupying 4NW
+bytes per edge in each layer (3840 bytes for 7net-0). When the radial MLP is evaluated as a
+separate step, the forward pass must write W(r) and the MLP hidden activations to global
+memory for every edge, and the force backward pass must read them back while producing
+10
+
+
+the gradient ∂E/∂W of the same size. The total footprint of these tensors scales with the
+number of edges times NW, because they are stored for every directed edge rather than per
+atom and each atom in condensed-phase MD typically has dozens of neighbors within rc.
+This per-edge scaling both slows execution through memory traﬀic and limits the maximum
+system size that fits on a single GPU. For 7net-0 on the 5632-atom electrolyte (Fig. 2a),
+the radial weights W alone occupy 3765 MiB across the five interaction layers and up to
+1036 MiB in a single layer.
+Existing TP accelerators keep the radial MLP outside the fused kernel and accept W(r) as
+a precomputed input from global memory, which we attribute to two practical considerations.
+First, decoupling the TP from W(r) keeps the TP kernel independent of each model’s radial
+basis and MLP architecture, delegating radial-weight evaluation to standard dense kernels
+and automatic differentiation. Second, fusing a multi-layer MLP directly into an already
+register-pressured TP kernel requires holding the MLP hidden activations and evaluating
+their force backward pass on-chip, which easily induces severe register spilling while still
+leaving the heavy per-edge MLP arithmetic intact. To eliminate both the memory traﬀic of
+W(r) and the arithmetic cost of the radial MLP, JET-MLIPs combines fused convolution
+kernels with radial-weight tabulation (Sec. 2.3).
+2.3
+JET-MLIPs convolution kernels
+Similarly to existing TP accelerators,26,28,29 JET-MLIPs fuses the neighbor gather, TP
+and scatter into a single kernel. Its kernel loops over the incident edges j ∈N(i) of each
+destination atom i while accumulating the output features hi in registers. Each kernel is
+compiled for the dimensions of the layer, and wide layers are partitioned into path groups
+when needed to fit the register budget (SI S2.3). Unlike existing TP kernels, which take
+precomputed spherical harmonics Y l2 and radial weights W(r) from global memory (Fig. 2a),
+JET-MLIPs fuses the entire per-edge pipeline of Eqs. (2)–(5) into the kernel (Fig. 2b, SI
+Algorithm S1). When the radial MLP is evaluated directly inside the kernel (the kernel-
+11
+
+
+only mode, implemented for SevenNet in both fp32 and fp64 in SI S3.1), the forward pass
+computes the edge distance r, the spherical harmonics Y l2(ˆrij), the radial basis B(r) and
+the radial MLP for W(r) on the fly, accumulating the TP contributions directly in registers
+without writing W(r) or any other per-edge tensor to global memory.
+In the force backward pass, whereas existing TP accelerators return ∂E/∂W and
+∂E/∂Y l2 to global memory for external backward steps, the fused backward kernel of
+JET-MLIPs reloads yj, recomputes Y l2(ˆrij) and keeps W(r) and ∂E/∂W in registers (SI
+Algorithm S2).
+Across path groups, the kernel accumulates ∂E/∂yj and, after applying
+the spherical-harmonics Jacobian in the kernel, the edge-vector gradient ∂E/∂rij via GPU
+atomic additions. Propagating ∂E/∂W through the radial MLP (NB = 8, two hidden layers
+of H = 64 units in SevenNet) can be performed in two ways (SI S2.2 and SI S4.7). In the
+split-kernel scheme used here (Fig. 2b), the first kernel buffers the second hidden-layer gra-
+dient ∂E/∂a2 per edge in global memory and a second kernel completes the MLP backward
+pass, whereas an alternative recomputation scheme avoids this buffer by repeating the MLP
+evaluation and backward pass in each path group. Although fusing the MLP eliminates
+W(r) and ∂E/∂W from global memory, both schemes still incur the full arithmetic cost
+of the radial MLP and must either buffer or recompute its hidden activations during the
+backward pass.
+To eliminate both the radial-MLP arithmetic and the backward-pass overhead of the
+kernel-only mode, JET-MLIPs replaces the in-kernel radial basis and MLP of Eqs. (2)
+and (3a,b) with a cubic Hermite spline lookup in its kernel + table mode (Fig. 2c). This
+replacement is possible because the radial weights W(r) of a trained model are a fixed func-
+tion of the edge length r alone in Eq. (3a) or of r for each element pair (Zi, Zj) in Eq. (3b),
+building on radial tabulation in invariant potentials30,40 and in the co-designed architecture
+of DPA4C.31 On each edge, the fused forward kernel looks up W(r) directly from the table,
+while the fused backward kernel evaluates both W(r) and its radial derivative W′(r) from
+the same piecewise cubic polynomial to obtain the radial gradient gr. Across path groups,
+12
+
+
+this kernel sums gr and the per-edge gradient with respect to the spherical harmonics, gY ,
+into a buffer (gY , gr) of (lmax + 1)2 + 1 values per edge, which a second kernel converts once
+per edge into ∂E/∂rij via the spherical-harmonics Jacobian. This buffer is the sole per-edge
+global-memory intermediate of the tabulated convolution (Fig. 2c). Evaluating W(r) and
+W′(r) from the same polynomial also ensures that the evaluated forces remain the exact
+negative gradient of the tabulated energy, avoiding the systematic energy drift caused by
+non-conservative force errors (Sec. 2.4).
+At deployment, JET-MLIPs constructs one table per layer by evaluating W(r) and W′(r)
+in fp64 on N ′ uniform grid nodes of spacing h = rc/(N ′ −1) over [0, rc] and storing the
+resulting table in fp32, occupying only N ′ × 4NW fp32 values per layer in global memory
+regardless of system size. For models with element-pair-dependent radial weights (Eq. (3b),
+such as MACE-MPA-0 and MACE-OMAT-0), one table is built per element pair in each
+layer and selected via a per-edge pair index, with table memory scaling with the number of
+element pairs present in the system (SI S6). Inside the kernels, loading four fp32 values for
+each edge and weight index c supplies the cubic Hermite interpolant of Wc(r) in the forward
+pass and its radial derivative W ′
+c(r) in the backward pass, with interpolation errors scaling as
+O(h4) in Wc(r) and O(h3) in W ′
+c(r).41 To reach the fp32 rounding floor within the precision
+budget of Sec. 2.4, the table construction precomputes adjacent-node differences of Wc in
+fp64 before casting to fp32 to avoid cancellation error, aligns a grid node with the cutoff onset
+radius ron in SevenNet and EquFlash (N ′ ≤N) so that the second-derivative discontinuity
+of fcut(r) falls on a node boundary, and represents the inverse grid spacing 1/h = (N ′ −1)/rc
+as the sum of two fp32 numbers to prevent systematic edge-length rescaling (SI S2.4).
+2.4
+Precision budget
+Kernel fusion evaluates the exact expressions of the model and alters only floating-point
+rounding and summation order, whereas radial tabulation approximates the radial MLP with
+a piecewise cubic polynomial. We judge both modifications against the intrinsic numerical
+13
+
+
+variations of the unmodified existing fp32 backends, defining these baseline variations as
+the precision budget. An accelerated backend meets this budget when its deviations remain
+comparable to those of the existing fp32 backend itself. At the single-call level, the primary
+scale is the fp32 rounding error relative to an fp64 evaluation with the same parameters,
+where the fp32 total energy is also bounded by the finite resolution of fp32 numbers.42 A
+second static scale is the spread between repeated fp32 calls on the same configuration,
+caused by non-associative GPU floating-point addition across varying thread summation
+orders.43,44 Evaluating the radial table alone in fp64 further tests whether its isolated inter-
+polation error lies below both fp32 scales. Over an MD trajectory, chaotic dynamics amplifies
+single-step differences exponentially,45–47 causing trajectories started from the same initial
+state to diverge for every backend alike. Trajectory-level agreement is therefore assessed
+through energy conservation in constant-energy (NVE) runs48 and through thermodynamic
+and structural observables, which must differ between backends by amounts comparable
+to repeated runs of the existing fp32 backend. This budget serves as an empirical accep-
+tance scale on the tested configurations rather than a test of statistical equivalence (SI S3.1
+and S3.2).
+2.5
+Model adapters and MD integration
+To run the kernels of Sec. 2.3 in pretrained models without retraining, JET-MLIPs pro-
+vides model adapters for each of the five families (SI S2.5). For a given checkpoint, the
+adapter replaces the edge embedding, radial MLP, TP and neighbor aggregation of each in-
+teraction layer with the fused convolution while leaving the remaining modules unchanged,
+including the species embedding, linear projections and energy readout.
+The converted
+model runs directly through each family’s ASE calculator35 for single-point and relaxation
+workflows, and through LAMMPS34 interfaces for MD simulations. In LAMMPS, SevenNet
+runs through either its native e3gnn pair style or the machine-learning interatomic potential
+(ML-IAP) interface, whereas the other four families run through ML-IAP. To reduce per-step
+14
+
+
+data-transfer and kernel-launch overhead during MD, the integration uploads the LAMMPS
+neighbor list to the GPU only on rebuild steps and selects the current in-cutoff edges on
+the GPU at each timestep. It then replays the model evaluation as a single CUDA graph,
+launching the recorded sequence of GPU operations as a unit. A GPU pair style jet/d3
+(JET-D3) is also provided to evaluate the D3 dispersion correction in LAMMPS alongside
+any of the model pair styles (SI S4.2), although all main-text timings exclude D3 unless
+noted.
+2.6
+Computational details
+To compare kernels and MD integration on a common workload, we benchmark the
+models on a 5632-atom liquid electrolyte of LiPF6 in ethylene carbonate (EC) and ethyl
+methyl carbonate (EMC), with cell construction and hardware specifications given in SI S1.
+The cubic simulation cell (L = 38.74 Å) contains 64 LiPF6, 128 EC and 256 EMC for-
+mula units, corresponding to an EC:EMC mass ratio of 30:70 and a salt concentration of
+1.83 mol L−1 at its equilibrated density of 1.361 g cm−3. The cell was equilibrated once by
+200 ps of isothermal–isobaric MD with 7net-0 and the D3(BJ) dispersion correction, and the
+same configuration is used for every model and backend (SI S1.1). Although this concen-
+tration exceeds the approximately 1 mol L−1 of typical Li-ion electrolytes, the configuration
+(atom and edge counts in SI Table S2) serves here as a common test system for the accuracy
+evaluations of Sec. 3.1 and the 15-model performance comparison of Sec. 3.2, whereas the
+transport calculations of Sec. 3.6 use separate cells at the compositions described below.
+Across the 15-model comparisons, we group the models by the trainable-parameter count of
+the pretrained checkpoint into small (< 106), medium (106–107) and large (> 107) models
+(SI Table S2).
+Throughout Sec. 3, “JET-MLIPs kernel only” denotes the fused kernels that evaluate
+the radial MLP on the fly, and “JET-MLIPs kernel + table” denotes the fused kernels
+with the radial table (N = 2048, or N = 4096 for MACE). In the cross-family compar-
+15
+
+
+isons (Table 2), we compare JET-MLIPs kernel + table against each family’s unaccelerated
+“upstream model” (e3nn for SevenNet, and the unconverted models for MACE and NequIP-
+OAM) and the “existing TP-accelerated backend” released by its developers. Specifically,
+this existing TP-accelerated backend is cuEquivariance through the Kokkos ML-IAP inter-
+face for SevenNet and MACE,49 OpenEquivariance through ML-IAP for NequIP-OAM, and
+the GGNN ML-IAP wrapper with cuEquivariance for EquFlash.33 For Nequix, the exist-
+ing TP-accelerated backend denotes the nequix PyTorch model with the OpenEquivariance
+kernels of its package, which we ran in the JET-MLIPs CUDA-graph wrapper without the
+JET-MLIPs kernels. In these LAMMPS runs, JET-MLIPs executes through e3gnn for Seven-
+Net (LAMMPS stable 2Aug2023 update 3) and through its ML-IAP wrapper for the other
+families (LAMMPS 22Jul2025 update 6). CUDA-graph replay is used for all models except
+EquFlash V2. All benchmarks were executed on one NVIDIA H200 NVL GPU of the same
+node within the same measurement series (hardware, software versions and run protocol in
+SI S1.2 and SI S1.3).
+As our primary timing metric, we report the rebuild-free step time (Table 2 and SI
+Fig. S9c), defined as the median per-step time across the 45 ten-step intervals between steps
+50 and 500. This window excludes startup and CUDA-graph capture, while the median
+across ten-step intervals is insensitive to the 9–10 intervals that contain a neighbor-list rebuild
+(SI S1.3). The mean step time including rebuilds, (t500−t50)/450 with tn denoting the elapsed
+time at step n, is reported separately in SI S4.1. Unless a caption states otherwise, each
+table entry is the median of three independent runs, whereas each point in a system-size
+scan uses the first run of its configuration, following a selection rule fixed before the results
+were inspected.
+We evaluate GPU memory consumption both over a full LAMMPS MD run (the
+whole-run peak, Table 2) and for a standalone energy-and-force evaluation outside
+LAMMPS across system sizes (the model-call peak, Sec. 3.5).
+For runs executed
+through Python and ML-IAP, we record the peak memory actively allocated by Py-
+16
+
+
+Torch (torch.cuda.max_memory_allocated). For SevenNet runs through the C++ e3gnn
+pair style, where internal PyTorch allocation counters are not exposed, we instead record
+the total GPU memory reported by nvidia-smi, which provides an upper bound on the
+model’s memory use because it also includes the CUDA runtime context and cached memory
+reserved by the allocator (SI S1.3).
+For the transport applications of Sec. 3.6, we computed the shear viscosity of three liquids
+with 7net-nano-6.0 and D3(BJ) using JET-MLIPs kernel + table and JET-D3 in LAMMPS.
+The three systems are pure EMC (670 molecules, 10,050 atoms) and two LiPF6 solutions
+in a solvent of 292 EC and 440 EMC molecules containing either 65 LiPF6 (10,040 atoms,
+0.94 mol L−1) or 148 LiPF6 (10,704 atoms, 2.02 mol L−1).
+Each cell was equilibrated at
+298.15 K for 1 ns at constant pressure (1 bar), rescaled to the mean volume of the second half
+of that run and equilibrated for a further 100 ps at constant volume. From this configuration,
+we ran three 10 ns constant-volume production replicas with independent initial velocities
+using a Nosé–Hoover thermostat at 298.15 K and a 1 fs timestep. The shear viscosity was
+obtained from the plateau of the running Green–Kubo integral of the stress autocorrelation
+function, averaged over the five independent shear components sampled every 2 fs, with
+uncertainty given by the standard error of the mean across the three replicas (SI S5).
+We also computed the Li self-diffusion coeﬀicient D of the argyrodite Li6PS5Cl with
+the same model, D3 correction and backend.
+Starting from 6 × 6 × 6 supercells of the
+ordered structure (Materials Project mp-985592, 11,232 atoms), we exchanged a fraction x
+of the Cl atoms with the free S atoms not bonded to P. We considered x = 0.25, 0.50 and
+0.615, with x = 0.615 matching the site disorder measured by neutron diffraction.50 Each
+cell was annealed for 50 ps at 600 K to redistribute Li, equilibrated for 200 ps at the target
+temperature and 1 bar with isotropic volume fluctuations and then fixed at the mean volume
+of the last 100 ps. Production runs of 4.5–20 ns at 300–400 K were performed at constant
+volume with a Nosé–Hoover thermostat and a 2 fs timestep. We obtained D from a linear fit
+to the mean square displacement (MSD) of the 5184 Li atoms between the lag time at which
+17
+
+
+the MSD reaches 14 Å
+2 and half the run length, and estimated its relative standard deviation
+following He et al.51 The ionic conductivity was then estimated from the Nernst–Einstein
+relation σ = nLie2D/(kBT) assuming a unit Haven ratio, where nLi is the Li number density,
+e is the elementary charge, kB is the Boltzmann constant and T is the temperature (SI S5).
+3
+Results and Discussion
+3.1
+Numerical accuracy and MD validation
+We first evaluated single-point energy and force errors relative to the fp64 reference for
+both JET-MLIPs kernel + table and each family’s existing fp32 TP-accelerated backend
+across ten MD frames of the 5632-atom electrolyte cell (Sec. 2.6 and SI S1.1). Three models
+whose fp64 evaluations exceed GPU memory at 5632 atoms (7net-omni,52 NequIP-OAM L
+and EquFlash V1) were tested on a 352-atom cell. EquFlash V2 exceeds GPU memory in
+fp64 even on the reduced cell and was therefore compared directly with its existing fp32
+TP-accelerated backend (SI Table S3). All JET-MLIPs kernel + table evaluations use N =
+4096 grid nodes for MACE and N = 2048 for the other four families based on the grid-
+convergence analysis that follows. Across SevenNet, NequIP-OAM and Nequix, the root-
+mean-square (rms) energy errors of both backends remain at or below 6.1 × 10−7 eV atom−1,
+about 1 × 10−7 of the per-atom energy and within twice the fp32 resolution of the total
+energy. The maximum is a constant shift of JET-MLIPs kernel + table in NequIP-OAM L,
+which vanishes when the table is evaluated in fp64 and leaves the forces unchanged. The
+SI expresses these energy errors in units in the last place (ulp) of the fp32 total energy
+(SI S3.1). In MACE and EquFlash, fp32 summation of atomic energies elevates the baseline
+energy error and JET-MLIPs kernel + table remains within 1.01 times the energy error of the
+existing TP-accelerated backend. Across the 14 models with an fp64 reference, JET-MLIPs
+kernel + table achieves 0.54–1.02 times the rms force error of the existing TP-accelerated
+backend and 0.88–1.07 times its maximum force-component error (Table 1). The rms ratio
+18
+
+
+Table 1: Force error of JET-MLIPs kernel + table relative to the existing TP-
+accelerated backend.
+For every model with an fp64 reference, the rms force error of
+JET-MLIPs kernel + table against the fp64 reference is at most 1.02 times that of the
+existing fp32 TP-accelerated backend. The rms error of a force component against the fp64
+evaluation of the same model is given in 10−6 eV Å
+−1, followed by the ratios of the rms and
+maximum errors, JET-MLIPs kernel + table divided by the existing TP-accelerated backend
+(FlashTP for SevenNet, ten electrolyte MD frames, default N, one H200). SevenNet rms
+ratios use unrounded errors and carry the 95% confidence interval over frames, while the
+other ratios use the values of SI Table S3. EquFlash V2 is omitted because its fp64 reference
+exceeds GPU memory.
+model
+atoms existing JET-MLIPs
+rms ratio
+max ratio
+7net-nano-5.5
+5632
+1.42
+1.42
+1.01 [1.00, 1.01]
+0.89
+7net-nano-6.0
+5632
+1.51
+1.48
+0.98 [0.98, 0.99]
+0.89
+7net-0
+5632
+1.29
+1.27
+0.98 [0.98, 0.99]
+1.03
+7net-omni
+352
+1.27
+1.27
+0.99 [0.96, 1.03]
+0.88
+MACE-MP-0 medium
+5632
+4.54
+4.54
+1.00
+0.96
+MACE-MPA-0 medium
+5632
+6.77
+4.80
+0.71
+1.01
+MACE-OMAT-0 medium
+5632
+8.96
+4.86
+0.54
+0.95
+MACE-MP-0 large
+5632
+4.82
+4.67
+0.97
+0.99
+NequIP-OAM S
+5632
+7.70
+5.33
+0.69
+0.99
+NequIP-OAM M
+5632
+5.54
+5.38
+0.97
+1.06
+NequIP-OAM L
+352
+3.50
+3.58
+1.02
+1.07
+nequix-mp-1
+5632
+4.64
+4.59
+0.99
+1.02
+nequix-oam-1
+5632
+4.63
+4.57
+0.99
+0.99
+EquFlash V1
+352
+1.77
+1.81
+1.02
+0.88
+lies within 0.97–1.02 for 11 of these models.
+The other three models (MACE-OMAT-0,
+NequIP-OAM S and MACE-MPA-0) exhibit lower rms force errors than their existing TP-
+accelerated backends (ratios of 0.54, 0.69 and 0.71). This improvement likely arises because
+precomputing the radial weights in fp64 avoids fp32 rounding in the radial MLP and distance
+transform (Sec. 2.3).
+JET-MLIPs kernel + table exhibits smaller run-to-run variations than the existing TP-
+accelerated backends in repeated fp32 evaluations of the same configuration (Sec. 2.4). Con-
+secutive evaluations across the 15 models differ by at most (1.1–5.5) × 10−6 eV Å
+−1 in any
+force component with JET-MLIPs kernel + table, compared with (1.4–21)×10−6 eV Å
+−1 for
+the existing fp32 TP-accelerated backends (SI Table S3). The JET-MLIPs spread is smaller
+in every model. The forward pass of the JET-MLIPs convolution requires no GPU atomic
+19
+
+
+additions and is therefore deterministic, leaving the backward pass as the sole source of this
+variation within the convolution (SI S3.1).
+The radial table is the only analytical approximation in JET-MLIPs, and its error is
+governed by the number of grid nodes N. The interpolation error of the table decreases as
+the fourth power of the grid spacing in the radial weights and as the third power in their
+derivatives (Sec. 2.3 and SI S3.1), so that a twofold increase in N reduces the error of the
+radial weights 16-fold and that of their derivatives 8-fold. The measured fp32 force error
+accordingly decreases with N until it plateaus at the fp32 rounding floor of the existing
+backend (Fig. 3a,b and SI Fig. S3). All tested models converge by N = 1024–2048 except
+MACE-MP-0 medium, which converges at N = 4096 and sets the larger table size used
+for MACE. To isolate the table error, we chose SevenNet, whose ASE interface forms the
+edge vectors in fp64 and which therefore has the lowest fp32 rounding floor in single-point
+evaluations (SI S3.1). For the other families, the table was tested through the convergence
+of the total fp32 error with N (SI Fig. S3). In SevenNet at N = 2048, the maximum force
+difference between fp32 JET-MLIPs kernel + table and kernel only is 1.0 × 10−5 eV Å
+−1
+(Fig. 3c), matching the fp32 rounding floor. Isolating the interpolation error in fp64 yields
+rms force errors 9–55 times below the fp32 rounding floor in the electrolyte (SI Fig. S2)
+and 43–188 times below it in LiCoO2, diamond Si and amorphous SiO2 (SI Table S4). The
+maximum force-component perturbation from tabulation in the electrolyte does not exceed
+1.8×10−6 eV Å
+−1, well below the (3.1–6.4)×10−6 eV Å
+−1 run-to-run spread of fp32 FlashTP
+and e3nn.
+In MD, chaotic dynamics amplifies single-step force differences exponentially over time.
+For 7net-nano-5.5 simulations started from identical initial positions and velocities, the rms
+atomic position difference between two trajectories grows by a factor of Euler’s number every
+110 fs for repeated FlashTP runs, 109 fs for repeated JET-MLIPs kernel + table runs and
+115 fs between the two backends (SI S3.2). These nearly identical timescales show that
+switching from the existing TP-accelerated backend to JET-MLIPs kernel + table causes
+20
+
+
+256
+512
+1024
+2048
+4096
+8192
+table size N (requested)
+0.5
+1
+2
+5
+10
+20
+50
+max |ΔF| / fp32 e3nn
+default
+SevenNet: max error
+256
+512
+1024
+2048
+4096
+8192
+table size N (requested)
+0.5
+1
+2
+5
+10
+20
+50
+rms |ΔF| / fp32 e3nn
+default
+SevenNet: rms error
+256
+512
+1024
+2048
+4096
+8192
+table size N (requested)
+0
+1
+2
+3
+4
+5
+kernel speed-up
+default
+SevenNet: fused kernel
+256
+512
+1024
+2048
+4096
+8192
+table size N (requested)
+10−5
+10−4
+10−3
+max |ΔF| (eV Å−1)
+default
+SevenNet: table vs kernel only
+a
+b
+c
+d
+7net-nano-5.5
+7net-0
+7net-omni
+fp32 e3nn error (= 1)
+Figure 3: Radial-table accuracy and speed versus grid size N. (a,b) Maximum
+and rms force error of fp32 JET-MLIPs kernel + table against fp64 e3nn, divided by fp32
+e3nn error. (c) Maximum force difference from JET-MLIPs kernel only (eV Å
+−1). (d) Layer-
+summed forward plus force-backward kernel speed-up (kernel-only time divided by kernel
++ table time, 5632-atom electrolyte, one H200, except 352 atoms for 7net-omni in (a,b)).
+Dashed vertical lines mark default N = 2048, and horizontal lines mark parity.
+21
+
+
+trajectories to diverge no faster than repeating the simulation with the same backend. The
+tabulated forces remain the exact negative gradient of the tabulated energy (Sec. 2.3) and
+introduce no non-conservative force error, and NVE simulations confirm energy conservation.
+The magnitude of the energy drift stays below 3 × 10−5 meV atom−1 ps−1 over 100 ps NVE
+simulations of 7net-nano-5.5 and 7net-0 across FlashTP, JET-MLIPs kernel only and JET-
+MLIPs kernel + table. Extending 7net-nano-5.5 to 2 ns in both JET-MLIPs modes introduces
+no drift above this bound (SI S3.2). Similarly, the drift ranges of JET-MLIPs kernel + table
+and the existing TP-accelerated backend overlap over three-seed 10 ps NVE simulations
+of MACE-MP-0 medium and NequIP-OAM M (SI S3.2). Thermodynamic and structural
+observables across the 100 ps SevenNet trajectories also differ between backends by amounts
+comparable to repeated-run variations, confirming that JET-MLIPs kernel + table supports
+stable MD simulations (SI Table S5). Overall, JET-MLIPs kernel + table satisfies the criteria
+of Sec. 2.4 in single-point evaluations across all 15 models and in MD across the four models
+tested against a control backend, with the negligible energy shift of NequIP-OAM L as the
+sole exception. Full details of these static and dynamical tests are provided in SI S3.1 and
+SI S3.2.
+3.2
+Step time across the 15 models
+We next compared LAMMPS MD step times across all 15 models on the 5632-atom
+electrolyte against each family’s existing TP-accelerated backend (Table 2 and Fig. 4a).
+JET-MLIPs kernel + table accelerates every model, achieving speed-ups of 3.0–5.7× in the
+small group, 3.7–5.9× in the medium group and 1.5–4.8× in the large group. In terms of
+rebuild-free throughput at a 0.5 fs timestep, this acceleration increases the number of models
+exceeding 1 ns day−1 on the 5632-atom cell from 3 to 12, reaching 12.3 ns day−1 for 7net-
+nano-5.5 and 4.0 and 4.2 ns day−1 for 7net-0 and MACE-MP-0 medium, respectively. For
+Nequix, which lacks a native LAMMPS interface, Table 2 compares JET-MLIPs kernel +
+table against the released PyTorch model running its OpenEquivariance kernels inside the
+22
+
+
+Table 2:
+LAMMPS step time and peak memory of the 15 models on one H200.
+JET-MLIPs kernel + table
+achieves the shortest step time and the lowest peak memory for every model. Speed-up divides the step time of the existing
+TP-accelerated backend by that of JET-MLIPs kernel + table, and the same-harness column reports this ratio when both
+backends execute inside the JET-MLIPs CUDA-graph ML-IAP wrapper (Sec. 3.3). Memory is the whole-run peak in GiB,
+where ≤marks a whole-GPU upper bound (Sec. 2.6). Dashes denote unavailable or unmeasured entries, and OOM denotes
+out of memory. Step times are rebuild-free medians over five runs, or three runs for the upstream model and the same-harness
+comparison (5632-atom electrolyte, NVE, 0.5 fs, no D3, backends in Sec. 2.6). At this timestep, 43.2 ms step−1 corresponds to
+1 ns day−1.
+upstream model
+existing TP-accelerated backend
+JET-MLIPs kernel + table
+same
+model
+ms step−1
+GiB
+ms step−1
+GiB
+ms step−1
+GiB
+speed-up
+harness
+SevenNet, TP accelerator cuEquivariance
+7net-nano-5.5
+112.8
+–
+19.9
+2.67
+3.5
+≤1.04
+5.7
+3.2
+7net-nano-6.0
+143.8
+–
+21.1
+3.39
+4.1
+≤1.06
+5.2
+3.4
+7net-0
+328.5
+–
+45.3
+6.34
+10.9
+≤1.34
+4.1
+2.6
+7net-omni
+OOM
+–
+187.9
+29.4
+63.4
+≤3.88
+3.0
+2.4
+MACE, TP accelerator cuEquivariance
+MACE-MP-0 medium
+318.1
+33.4
+60.3
+18.4
+10.3
+0.76
+5.9
+4.1
+MACE-MPA-0 medium
+325.0
+34.5
+64.9
+19.5
+13.0
+3.07
+5.0
+3.5
+MACE-OMAT-0 medium
+325.1
+34.5
+64.9
+19.5
+12.9
+3.07
+5.0
+3.5
+MACE-MP-0 large
+395.3
+30.5
+64.2
+14.6
+13.4
+1.49
+4.8
+3.1
+NequIP-OAM, TP accelerator OpenEquivariance
+NequIP-OAM S
+9.1
+1.01
+6.9
+0.71
+2.0
+0.29
+3.5
+1.9
+NequIP-OAM M
+145.4
+16.2
+44.8
+5.92
+11.7
+0.73
+3.8
+3.2
+NequIP-OAM L
+561.2
+57.9
+139.6
+15.3
+37.9
+1.47
+3.7
+3.3
+Nequix, PyTorch model with OpenEquivariance kernels in the CUDA-graph wrapper
+nequix-mp-1
+–
+–
+74.0
+11.8
+25.0
+1.21
+3.0
+3.0
+nequix-oam-1
+–
+–
+74.0
+11.8
+24.9
+1.21
+3.0
+3.0
+EquFlash, TP accelerator cuEquivariance in the GGNN ML-IAP wrapper
+EquFlash V1
+–
+–
+868.7
+114.7
+365.2
+10.7
+2.4
+–
+EquFlash V2
+–
+–
+1040.0
+125.2
+703.1
+33.5
+1.5
+–
+23
+
+
+same JET-MLIPs CUDA-graph wrapper. Within each parameter-size group, SevenNet and
+MACE achieve larger speed-ups than NequIP-OAM, Nequix and EquFlash. Parameter count
+measures model size rather than computational cost, which depends strongly on cutoff radius
+and neighbor count. For example, MACE-MP-0 large (15.8M parameters, 4.5 Å cutoff, 35.5
+edges per atom) runs at 13.4 ms step−1 with JET-MLIPs kernel + table, whereas NequIP-
+OAM L (9.6M parameters, 6.0 Å cutoff, 88.2 edges per atom) takes 37.9 ms step−1.
+In Table 2, SevenNet compares JET-MLIPs through the native e3gnn pair style against
+cuEquivariance through ML-IAP, so those ratios include differences between the two inter-
+faces and their LAMMPS versions (Sec. 2.6). Using ML-IAP on both sides yields comparable
+speed-ups of 5.1, 4.7, 3.8 and 2.9× over cuEquivariance for 7net-nano-5.5, 7net-nano-6.0,
+7net-0 and 7net-omni, respectively (SI Fig. S9c). In other respects, the SevenNet speed-ups
+in Table 2 are conservative. First, the table reports rebuild-free step times, whereas cuE-
+quivariance incurs substantial additional overhead during neighbor-list rebuilds (SI S4.1).
+Second, the speed-ups over cuEquivariance increase further when the D3 dispersion correc-
+tion is included (SI S4.2 and SI Fig. S9d).
+Within SevenNet and MACE, the widest model exhibits the smallest speed-up, namely
+3.0× for 7net-omni and 4.8× for MACE-MP-0 large. This trend reflects the smaller fraction
+of each step accelerated by radial tabulation and kernel fusion in wider architectures. In
+SevenNet, our operation count (Sec. 2.2) shows that the ratio of radial-MLP to TP FMA
+operations decreases from 10.2 in the middle layer of 7net-nano-5.5 to 4.1 in the widest
+layer of 7net-omni, while reaching 18–39 in the first and last layers where fewer TP paths
+contribute to gated outputs (SI Table S1 and SI S2.1). Tabulating the radial MLP therefore
+removes a smaller fraction of the per-edge arithmetic in 7net-omni. In MACE, GPU kernel
+profiling confirms a similar effect, showing that the fused convolution accounts for 44% of
+the GPU kernel time per step in MACE-MP-0 large compared with 65% in MACE-MP-0
+medium (SI S4.3), leaving a larger share of the step in operations outside the convolution.
+24
+
+
+0
+2
+4
+6
+step time
+existing TP-accelerated backend /
+JET-MLIPs kernel + table
+7net-nano-5.5
+7net-nano-6.0
+NequIP-OAM S
+nequix-mp-1
+nequix-oam-1
+7net-0
+NequIP-OAM M
+MACE-MP-0 medium
+MACE-MPA-0 medium
+MACE-OMAT-0 medium
+NequIP-OAM L
+MACE-MP-0 large
+7net-omni
+EquFlash V1
+EquFlash V2
+Small 3.0–5.7×
+5.7×
+5.2×
+3.5×
+3.0×
+3.0×
+4.1×
+Medium 3.7–5.9×
+3.8×
+5.9×
+5.0×
+5.0×
+3.7×
+Large 1.5–4.8×
+4.8×
+3.0×
+2.4×
+1.5×
+JET-MLIPs kernel + table speed-up
+0
+10
+20
+30
+peak memory over the run
+existing TP-accelerated backend /
+JET-MLIPs kernel + table
+2.4–9.8×
+≥2.6×
+≥3.2×
+2.4×
+9.8×
+9.8×
+≥4.7×
+6.4–24×
+8.1×
+24×
+6.4×
+6.4×
+10×
+3.7–11×
+9.8×
+≥7.6×
+11×
+3.7×
+peak memory reduction
+a
+b
+SevenNet (vs cuEquivariance)
+NequIP-OAM (vs OpenEquivariance)
+EquFlash (vs GGNN wrapper)
+MACE (vs cuEquivariance)
+Nequix (vs torch + OEQ kernels)
+Figure 4: Speed-up and memory reduction across the 15 models. (a) Rebuild-free
+LAMMPS step-time ratio, existing TP-accelerated backend divided by JET-MLIPs kernel +
+table. (b) Whole-run peak GPU memory ratio in the same sense, computed from unrounded
+peak PyTorch allocations (one run). Ratios for SevenNet represent lower bounds because its
+JET-MLIPs memory uses the whole-GPU peak. In (b), MACE-MPA-0 and MACE-OMAT-
+0 show lower ratios than MACE-MP-0 medium because their radial tables are stored for
+each element pair (SI S6). Both panels use the 5632-atom electrolyte on one H200 without
+D3.
+Models are ordered by parameter count into small (< 106), medium (106–107) and
+large (> 107) groups. Filled colors and markers identify families, and dotted lines mark
+parity. Labels use two significant figures. GGNN is the EquFlash package. OEQ denotes
+OpenEquivariance.
+25
+
+
+3.3
+Decomposition of the speed-up
+The end-to-end speed-ups of Sec. 3.2 combine radial tabulation, kernel fusion and
+LAMMPS integration, and we next decomposed these contributions.
+SevenNet is the
+only family with a kernel-only mode and therefore isolates the effect of radial tabulation
+directly.
+Replacing the in-kernel radial basis and MLP with the cubic Hermite table
+removes approximately 70% of the fused convolution block time, reducing it from 7.5 to
+2.3 ms in 7net-nano-5.5 and from 27.3 to 8.0 ms in 7net-0 (SI Fig. S9a). In separate timings
+at 5632 atoms, the layer-summed fused convolution kernel runs 3.4–4.7× faster with the
+table than in kernel-only mode (Fig. 3d) and shortens an entire model call by 1.7–3.2×
+(SI S4.4). Both gains are largest for 7net-omni due to its path-group count. Eliminating the
+in-kernel MLP hidden states leaves the tabulated kernel storing only interpolated weights,
+spherical harmonics and TP accumulators in registers, allowing each path group to hold
+more paths and channels within the register budget. In the widest layer of 7net-omni, the
+tabulated backward pass thus requires only 8 path groups instead of the 32 groups needed
+in kernel-only mode, each of which must re-traverse incident edges and re-evaluate the MLP
+(SI S2.3).
+In contrast, existing TP accelerators leave the radial-MLP arithmetic intact,
+consistent with the operation count of Sec. 2.2 (SI S4.3).
+Without radial tabulation, the speed-up is substantially smaller and relies strongly on
+LAMMPS integration. Through SevenNet’s native e3gnn pair style, JET-MLIPs kernel only
+runs 2.3, 2.0 and 1.5× faster than cuEquivariance for 7net-nano-5.5, 7net-nano-6.0 and 7net-
+0, respectively, but reaches only 0.9× its speed for 7net-omni (SI Fig. S9c). In standalone
+model calls outside LAMMPS, however, cuEquivariance is faster than kernel-only mode for
+7net-0 and 7net-omni, showing that the end-to-end LAMMPS advantage of kernel-only mode
+stems from the integration rather than the convolution alone. On-GPU neighbor-list filtering
+and edge construction provide the largest single share of this integration gain (SI S4.5 and
+SI Fig. S9g). For 7net-omni, where kernel-only mode trails cuEquivariance, introducing the
+radial table restores and extends the speed-up to 3.0×.
+26
+
+
+To separate kernel gains from deployment overhead across families, we ran each pretrained
+model inside the same JET-MLIPs CUDA-graph wrapper so that only the convolution back-
+end differed (same-harness column of Table 2). Under this control, JET-MLIPs kernel +
+table remains 1.9–4.1× faster across SevenNet, MACE and NequIP-OAM, compared with
+3.0–5.9× end-to-end against their existing TP-accelerated backends (while Nequix is evalu-
+ated inside the same wrapper at 3.0×). For NequIP-OAM M, the 3.8× end-to-end speed-up
+thus factorizes into 1.2× from the wrapper and 3.2× from the kernels (SI S4.5). In MACE,
+the existing TP-accelerated ML-IAP deployment executes the model eagerly operation by op-
+eration from Python, whereas the JET-MLIPs wrapper compiles the non-convolution blocks
+with torch.compile and replays the step as a CUDA graph (SI S2.5). Each end-to-end
+speed-up in Table 2 therefore reflects the product of a kernel factor (reported in the same-
+harness column) and a deployment factor. As convolution time falls, a substantial fraction of
+the remaining runtime shifts to operations outside the convolution (SI S4.3 and SI Fig. S6),
+mirroring the fixed MD-step costs reported for compressed universal MLIPs31 and indicating
+that the non-convolution modules set the next performance limit.
+3.4
+System-size scaling across materials
+To assess scaling beyond the 5632-atom cell, we scanned system size for nine models
+against their existing TP-accelerated backends across replicas of the electrolyte and three
+dense solids, namely LiCoO2, diamond Si and amorphous SiO2 (Fig. 5a–i and SI S4.6). The
+speed-up persists up to the largest cell each existing TP-accelerated backend fits, remaining
+at or above 1.4× throughout, though its scaling with system size differs across models.
+Across all four SevenNet models, the speed-up over cuEquivariance decreases with size in
+every material (Fig. 5a–d). In electrolyte replicas, it declines from 5.8, 5.2, 4.1 and 3.0×
+at 5632 atoms (with 5.8× reflecting the first-run scan convention rather than the 5.7× five-
+run median in Table 2, SI S1.3) to 3.7, 3.9, 3.0 and 2.6×, respectively, at the largest sizes
+cuEquivariance accommodates (152,064 atoms for the two nano models, 45,056 for 7net-0
+27
+
+
+and 22,528 for 7net-omni). The decrease is steeper in the three dense solids, whose smallest
+cells contain 70–360 atoms, where the speed-up of 7net-nano-5.5 drops from 11.0–14.0× to
+3.4–4.2× at the largest sizes (static accuracy in these solids is verified in Sec. 3.1). Across
+the other families (Fig. 5e–i), NequIP-OAM M and EquFlash V1 and V2 (above the smallest
+cells) show a similar decrease with size. In contrast, MACE-MP-0 medium declines only up
+to a few thousand atoms before plateauing at 5.4–6.1×, whereas nequix-mp-1 rises with size
+to 2.9–3.4× at the largest cells.
+Step-time decomposition of 7net-nano-5.5 shows that the declining speed-up with size
+arises from fixed per-step overhead in the existing cuEquivariance backend rather than a loss
+of eﬀiciency in JET-MLIPs (SI S4.5). Specifically, host-side launches of the eager model and
+the ML-IAP interface impose an atom-count-independent floor, keeping the cuEquivariance
+step time nearly constant at approximately 14 ms for both nano models in LiCoO2 cells
+below 2000 atoms. As the system grows, this fixed cost is amortized over more atoms and
+the speed-up approaches the ratio of the per-atom costs of the two backends. The same
+mechanism is expected for the other SevenNet checkpoints and NequIP-OAM M, whose
+existing TP-accelerated backends use the same interface, whereas the plateau observed for
+MACE-MP-0 medium above a few thousand atoms remains unresolved. Overall, small-cell
+speed-ups primarily reflect per-step launch overhead, whereas large-cell values reflect kernel
+throughput.
+Power-law fits of step time against atom count (t ∝N α for N ≥4000 atoms) distinguish
+these three scaling regimes quantitatively (SI Fig. S8). Across all nine models, JET-MLIPs
+kernel + table exhibits near-linear scaling with α = 0.87–0.98. Over the sizes each existing
+TP-accelerated backend accommodates, its exponent α is smaller for SevenNet and NequIP-
+OAM M (0.68–0.89), comparable for MACE-MP-0 medium and larger for nequix-mp-1,
+directly matching the decreasing, flat and rising speed-up trends.
+At the next scanned
+size beyond each limit, cuEquivariance runs out of memory in LAMMPS across all four
+SevenNet models while JET-MLIPs kernel + table continues (Sec. 3.5 and SI S4.7), shifting
+28
+
+
+102
+103
+104
+105
+1
+2
+5
+10
+20
+speed-up
+7net-nano-5.5
+vs cuEquivariance
+102
+103
+104
+105
+7net-nano-6.0
+vs cuEquivariance
+102
+103
+104
+105
+7net-0
+vs cuEquivariance
+102
+103
+104
+1
+2
+5
+10
+20
+speed-up
+7net-omni
+vs cuEquivariance
+102
+103
+104
+MACE-MP-0 medium
+vs cuEquivariance
+102
+103
+104
+105
+NequIP-OAM M
+vs OpenEquivariance
+102
+103
+104
+atoms
+1
+2
+5
+10
+20
+speed-up
+nequix-mp-1
+vs torch + OEQ kernels
+102
+103
+104
+atoms
+EquFlash V1
+vs GGNN wrapper
+102
+103
+104
+atoms
+EquFlash V2 (eager)
+vs GGNN wrapper
+a
+b
+c
+d
+e
+f
+g
+h
+i
+electrolyte replicas
+LiCoO2
+Si
+a-SiO2
+Figure 5: Speed-up versus system size across materials. (a–d) Step time of the
+existing TP-accelerated backend divided by JET-MLIPs kernel + table time for SevenNet.
+(e–i) The same ratio for MACE, NequIP-OAM, Nequix and EquFlash, with models and
+comparators labeled in each panel (default tables, one H200, rebuild-free LAMMPS steps,
+first run per point). Systems are indicated by crosses (electrolyte), plus signs (LiCoO2),
+downward triangles (Si) and hollow teal diamonds (a-SiO2). Runs use 500 steps, except
+SevenNet Si and SiO2, which use 460 rebuild-free steps. EquFlash V2 executes without graph
+replay. Static accuracy in these solids is verified for SevenNet only, and 7net-nano-6.0 omits
+the cuEquivariance Si benchmark. Curves terminate at the largest measured system size
+accommodated by each existing TP-accelerated backend. OEQ denotes OpenEquivariance.
+29
+
+
+the comparison at large scales from speed to feasibility.
+3.5
+GPU memory scaling and accessible system size
+GPU memory determines both the largest system a device can simulate and which hard-
+ware can run a given model, so we next evaluated memory consumption as the whole-run
+peak of the 15-model LAMMPS benchmarks (Sec. 3.2) and as the peak allocation of a stan-
+dalone model call. Relative to the existing TP-accelerated backends, the whole-run peak
+falls by 2.4–9.8× in the small group, 6.4–24× in the medium group and 3.7–10.7× in the
+large group (Table 2 and Fig. 4b). For SevenNet, where JET-MLIPs runs through e3gnn and
+reports total GPU memory in use (Sec. 2.6), the reductions over cuEquivariance represent
+lower bounds of at least 2.6× for 7net-nano-5.5, 3.2× for 7net-nano-6.0, 4.7× for 7net-0 and
+7.6× for 7net-omni. Across all three groups, JET-MLIPs kernel + table thus reduces both
+GPU memory and step time for every model.
+To isolate model-call allocation independently of LAMMPS across system sizes, we mea-
+sured peak PyTorch memory for a single energy-and-force evaluation across nine models
+(Fig. 6). Tabulation lowers the allocation below every upstream and existing TP-accelerated
+backend, including an order-of-magnitude reduction for SevenNet. At 5632 atoms, tabu-
+lated calls of 7net-nano-5.5, 7net-0 and 7net-omni require 0.21, 0.42 and 1.92 GiB, respec-
+tively, which is 11–14× less than FlashTP (2.22, 5.48 and 26.1 GiB) and 11–13× less than
+cuEquivariance (2.16, 5.35 and 25.3 GiB, Fig. 6a,c,d).
+Likewise, 7net-nano-6.0 requires
+0.21 GiB versus 2.75 GiB for cuEquivariance (Fig. 6b). Across the other families at 5632
+atoms (Fig. 6e–i), JET-MLIPs kernel + table uses 0.93, 1.08 and 1.04 GiB for MACE-MP-
+0 medium, NequIP-OAM M and nequix-mp-1, respectively, corresponding to 7.4, 6.8 and
+10.2× reductions relative to their existing TP-accelerated backends, while EquFlash V1 and
+V2 use 10.5 and 32.0 GiB (10.7 and 3.8× less than the GGNN wrapper). Within SevenNet,
+the recomputation scheme of JET-MLIPs kernel only uses even less memory than kernel +
+table because it stores no per-edge buffer, at the cost of repeating the radial-MLP evaluation
+30
+
+
+(SI S4.7 and SI Table S6).
+These memory savings translate directly into much larger accessible system sizes. In stan-
+dalone model-call scans on one H200, JET-MLIPs kernel + table accommodates 2,883,584
+atoms for 7net-nano-5.5 and 7net-nano-6.0, 1,441,792 for 7net-0 and 360,448 for 7net-omni.
+cuEquivariance accommodates 180,224 atoms for the two nano models, 90,112 for 7net-0
+and 22,528 for 7net-omni. For MACE-MP-0 medium, NequIP-OAM M, nequix-mp-1, Equ-
+Flash V1 and EquFlash V2, it accommodates 720,896, 360,448, 720,896, 45,056 and 22,528
+atoms, respectively, compared with 90,112 atoms for the existing TP-accelerated backends
+of MACE-MP-0 medium and NequIP-OAM M, 45,056 for the existing Nequix backend and
+5632 for the GGNN wrapper. These values represent demonstrated sizes rather than exact
+capacity limits because the scan doubles atom count between consecutive points (model-call
+timings and additional SevenNet backends are given in SI S4.4 and SI Fig. S7).
+In full
+LAMMPS size scans across MACE, NequIP-OAM, Nequix and EquFlash V1 (SI Table S7),
+the existing TP-accelerated backend runs out of memory or occupies 80–99% of total GPU
+memory at system sizes where JET-MLIPs kernel + table uses only 4–55%.
+The reduced memory footprint also makes these workloads feasible on a consumer GPU.
+On a 12 GB RTX 4070 SUPER under Windows Subsystem for Linux 2 (WSL2) (SI S4.8),
+JET-MLIPs kernel + table runs the 5632-atom electrolyte at 6.27, 1.54 and 0.185 ns day−1
+for 7net-nano-5.5, 7net-0 and 7net-omni, respectively.
+In contrast, neither FlashTP nor
+cuEquivariance fits 7net-omni, and only FlashTP fits 7net-0 (SI Fig. S9e). At the 0.5 fs
+timestep of these runs, the consumer-GPU rates (from mean step times including rebuilds)
+exceed the highest H200 rates achieved by any existing TP-accelerated backend on the same
+metric, namely 2.24, 0.86 and 0.132 ns day−1 for the three models with OpenEquivariance.
+On the same 12 GB GPU and 5632-atom cell (SI Fig. S9f), JET-MLIPs kernel + table runs
+MACE-MP-0 medium, MACE-MPA-0 medium and MACE-MP-0 large at 28.4, 41.2 and
+41.9 ms step−1, respectively, whereas cuEquivariance fits none of the three.
+31
+
+
+104
+105
+106
+atoms
+1
+10
+100
+model-call peak (GiB)
+2.9M atoms
+7net-nano-5.5
+104
+105
+106
+atoms
+2.9M atoms
+out of memory
+7net-nano-6.0
+104
+105
+106
+atoms
+1.4M atoms
+7net-0
+104
+105
+106
+atoms
+360K atoms
+7net-omni
+104
+105
+106
+atoms
+1
+10
+100
+model-call peak (GiB)
+720K atoms
+MACE-MP-0
+medium
+104
+105
+106
+atoms
+360K atoms
+NequIP-OAM
+M
+104
+105
+106
+atoms
+720K atoms
+nequix-mp-1
+104
+105
+106
+atoms
+45K atoms
+EquFlash
+V1
+104
+105
+106
+atoms
+23K atoms
+EquFlash
+V2
+a
+b
+c
+d
+e
+f
+g
+h
+i
+e3nn
+OpenEquivariance
+Nequix torch + OEQ kernels
+H200 capacity (140.4 GiB)
+FlashTP
+JET-MLIPs kernel only (split-kernel)
+EquFlash GGNN wrapper
+cuEquivariance
+JET-MLIPs kernel + table
+first size out of memory
+Figure 6: Model-call memory and accessible system size. Peak PyTorch allocation
+in GiB against atom count (5632-atom electrolyte replicas, one H200, forward plus forces).
+(a–d) SevenNet models. (e–i) MACE, NequIP-OAM, Nequix and EquFlash models, labeled
+in each panel, using native interfaces without graph replay. JET-MLIPs kernel only uses
+the split-kernel scheme (dashed), and JET-MLIPs kernel + table uses N = 4096 for MACE,
+2048 otherwise. Backend markers are defined in the legend. Crosses mark the first out-of-
+memory size at its true atom count, joined to the largest accommodated size by a dotted
+linear extrapolation, clipped at the memory-capacity line if below it. The gray band marks
+out of memory, the horizontal dotted line marks the 140.4 GiB capacity of the 141 GB H200
+and panel annotations indicate the largest system size accommodated by JET-MLIPs kernel
++ table. SevenNet TP-accelerator curves overlap within 10%, as do JET-MLIPs curves in
+(c,d). In (d), e3nn exceeds GPU memory at 5632 atoms and therefore has no curve or marker,
+and in (h,i) GGNN accommodates only 5632 atoms. OEQ denotes OpenEquivariance.
+32
+
+
+3.6
+Application to long-timescale transport properties
+To illustrate the long-timescale simulations made routine by this acceleration, we applied
+JET-MLIPs kernel + table with JET-D3 to two transport properties requiring nanosecond
+trajectories of roughly 104 atoms (computational details in Sec. 2.6, results in Tables 3
+and 4). The first is the Green–Kubo shear viscosity of three carbonate liquids, each sampled
+in three independent 10 ns NVT replicas for a total of 90 ns of production MD. Based on the
+LAMMPS step times measured with D3 on the 0.94 mol L−1 electrolyte cell (SI Fig. S9d),
+running three 10 ns viscosity replicas for a single liquid requires 129 days on one H200 with
+upstream e3nn and 76 days with FlashTP, compared with 3.9 days with JET-MLIPs kernel
++ table and JET-D3. For the three liquids together, the same step times correspond to
+more than a year of dedicated H200 time with upstream e3nn and more than seven months
+with FlashTP, compared with 12 days with JET-MLIPs kernel + table and JET-D3. In
+our production runs of the 2.02 mol L−1 solution, the three replicas shared one H200 and
+each advanced at 2.87 ns day−1, which corresponds to 3.5 days for the three 10 ns replicas.
+The corresponding speed-ups differ from those discussed above because these step times also
+include the D3 dispersion correction accelerated by JET-D3 (SI S4.2).
+The Green–Kubo shear viscosity of the liquid electrolytes at 298.15 K is 0.956(14) mPa s
+for pure EMC, 3.17(15) mPa s for the 0.94 mol L−1 LiPF6 solution and 9.27(33) mPa s for the
+2.02 mol L−1 solution. The running Green–Kubo integral reaches its plateau at 30–75 ps in
+pure EMC and 50–100 ps in the 0.94 mol L−1 solution, showing that the stress correlation
+time increases with salt concentration alongside the viscosity (SI S5). For comparison, a
+shear viscosity of 3.2 mPa s has been reported for a 1 mol L−1 LiPF6 solution in EC/EMC
+(3:7 by weight) at 25 ◦C.53
+In the argyrodite Li6PS5Cl, the Li self-diffusion coeﬀicient at 400 K is 9.17×10−7, 7.54×
+10−7 and 7.09×10−7 cm2 s−1 for x = 0.25, 0.50 and 0.615, respectively, with relative standard
+deviations of 5–7% (Table 4). Arrhenius fits between 350 and 400 K yield activation energies
+of 0.24 ± 0.02, 0.28 ± 0.02 and 0.29(2) eV for the three compositions.
+The decrease of
+33
+
+
+D from x = 0.25 to 0.615 agrees with a previous MLIP-based MD study that found the
+conductivity maximum near x = 0.25,54 whereas other simulations place the maximum near
+x = 0.5.55,56 At 300 K and x = 0.615, a 20 ns trajectory gives D = 4.33 × 10−8 cm2 s−1
+(6.7% relative standard deviation), corresponding to a Nernst–Einstein ionic conductivity
+of 6.95 mS cm−1. This value exceeds the 2–5 mS cm−1 measured for samples with x between
+0.52 and 0.62.50,54,57,58 The MSD is mildly sublinear across the fit window at all temperatures
+(log–log slope of 0.80–0.88), primarily from the cage contribution, and restricting the fit to
+the second half of the window lowers D by approximately 1%, well within the statistical
+uncertainty. As a transport-level consistency check, we repeated the 400 K calculation at
+x = 0.615 using FlashTP in place of JET-MLIPs kernel + table with the same model, D3
+implementation, initial structure and analysis. The two backends yield D = 7.07 × 10−7 and
+7.09 × 10−7 cm2 s−1, differing by 0.2% against a 5.5% relative standard deviation, while their
+equilibrium volumes agree within 0.01%.
+Table 3: Shear viscosity of carbonate liquids computed with JET-MLIPs kernel
++ table and JET-D3. Shear viscosity η at 298.15 K with the standard error over three
+replicas (7net-nano-6.0 with D3(BJ), computational details in Sec. 2.6).
+liquid
+atoms
+η (mPa s)
+EMC
+10,050
+0.956 ± 0.014
+0.94 mol L−1 LiPF6 in EC/EMC
+10,040
+3.17 ± 0.15
+2.02 mol L−1 LiPF6 in EC/EMC
+10,704
+9.27 ± 0.33
+Table 4: Li self-diffusion in Li6PS5Cl computed with JET-MLIPs kernel + table
+and JET-D3.
+Li self-diffusion coeﬀicient D at Cl/S site-exchange fraction x with the
+activation energy Ea from an Arrhenius fit between 350 and 400 K (7net-nano-6.0 with
+D3(BJ), computational details in Sec. 2.6).
+D (10−7 cm2 s−1)
+x
+350 K
+375 K
+400 K
+Ea (eV)
+0.25
+3.46
+5.88
+9.17
+0.24 ± 0.02
+0.50
+2.39
+4.54
+7.54
+0.28 ± 0.02
+0.615
+2.13
+4.17
+7.09
+0.29 ± 0.02
+34
+
+
+3.7
+Transferability and limits
+Our fp32 accuracy results (Sec. 3.1) appear to contradict DP Compress, which found that
+property errors of its compressed models in fp32 did not decrease with finer table spacing
+and therefore recommended fp64.30 An error independent of table spacing indicates that
+tabulation is not its dominant source, and our radial table exhibits the same plateau once
+it reaches the fp32 rounding floor at N = 1024–2048 (Fig. 3a,b). The difference lies in the
+evaluation criterion rather than the arithmetic. Our precision budget establishes the fp32
+rounding floor of the unmodified existing backend against the fp64 reference and isolates
+the table error in fp64, where it lies 9–55 times below fp32 rounding in the electrolyte and
+43–188 times below it in three dense solids. In comparison, DP Compress reported neither
+the uncompressed fp32 error nor the precision of its reference in the fp32 test. Its fp32 limit
+thus appears to reflect fp32 rounding amplified in derived properties rather than tabulation
+itself, whereas under the budget set by the existing fp32 backend the interpolation error lies
+well below inherent fp32 rounding.
+Beyond the five families tested, radial tabulation applies wherever the radial weights
+depend solely on interatomic distance and element pair.
+Among the leading models of
+Matbench Discovery,21 this condition holds directly for the radial MLPs of GRACE59 and
+TACE.60 In EquiformerV3,61 eSEN48 and TECE,62 only the radial functions can be tab-
+ulated because their attention or mixing depends on node features. Models whose radial
+inputs include node features directly, such as Prophet,63 fall outside this approach. The
+same condition would extend beyond interatomic potentials. TrajCast, an autoregressive
+equivariant network that predicts atomic displacements and velocities directly instead of
+forces, builds its messages through a NequIP-type convolution whose radial weights depend
+only on edge length.64 Although we have not tested TrajCast, radial tabulation and the
+fused forward kernel should carry over to its message-passing step, whereas its velocity-
+dependent update lies outside the present kernels and requires no force backward pass. Even
+where radial tabulation applies, shared equivariance alone does not guarantee compatibil-
+35
+
+
+ity with other architectures, such as the higher-degree representations of EquiformerV2.65
+Each new architecture must therefore be verified against the supported layouts (SI S6) and
+architecture-dependent compilation limits (SI S2.3) before reusing these kernels.
+Within the tested families, our accuracy validation spans three levels of evidence across
+models. SevenNet was tested against the full precision budget of rounding, run-to-run spread
+and chaotic amplification, using FlashTP as the control for trajectory divergence and JET-
+MLIPs kernel only as the control for the table. These dynamical tests cover the 5632-atom
+electrolyte cell on one H200 (Sec. 3.1), while single-point force and energy errors extend val-
+idation to LiCoO2, diamond Si and amorphous SiO2 (SI Table S4). MACE-MP-0 medium
+and NequIP-OAM M were validated by single-point errors against the fp64 reference and
+by NVE drift against the existing TP-accelerated backend.
+The remaining MACE and
+NequIP-OAM models, Nequix and EquFlash V1 were tested by single-point errors against
+the fp64 reference, while EquFlash V2 (whose fp64 model exceeds GPU memory) was com-
+pared directly with its existing fp32 TP-accelerated backend. Nequix and EquFlash V1 were
+additionally checked for NVE drift with JET-MLIPs alone without a control run of the exist-
+ing TP-accelerated backend (SI S3.2), and MD trajectory divergence was measured only for
+SevenNet, whereas the other four families were tested by repeated single-point evaluations
+(SI Table S3). The precision budget must be established per model because it is set by each
+model’s own existing fp32 backend (Sec. 3.1), making dynamical validation in dense solids
+and accuracy checks across additional electrolyte compositions the most direct extensions.
+The performance benchmarks carry several scope limitations, as the timings cover one
+electrolyte composition and three solids and must be interpreted alongside their neighbor
+counts. Multi-GPU execution lies outside the present scope (SI S6), while per-edge-type
+cutoffs, NequIP-OAM XL and the 7net-l3i5 layer configuration remain unsupported and Al-
+legro’s edge-feature tensor products remain unevaluated. No single universal speed-up applies
+across workloads because measured gains depend jointly on model architecture, simulation
+cell and MD integration. For NequIP-OAM, the comparison with OpenEquivariance inside
+36
+
+
+the same CUDA-graph wrapper illustrates this integration dependence directly (Sec. 3.3 and
+SI S4.5).
+4
+Conclusions
+By combining fused convolution kernels with cubic Hermite tabulation of the deployed
+radial MLP, JET-MLIPs accelerates MD and reduces GPU memory across 15 released check-
+points from five equivariant MLIP families without storing or recomputing per-edge MLP
+intermediates in the force backward pass. Within the precision budget set by each model’s
+existing fp32 backend, JET-MLIPs kernel + table retains single-point force accuracy across
+all models tested against the fp64 reference while keeping isolated fp64 interpolation errors
+well below fp32 rounding and run-to-run variation. In MD, it preserves NVE energy conser-
+vation and statistical observables within repeated-run spread (Sec. 3.1). The sole exception
+is a negligible energy shift of approximately 6×10−7 eV atom−1 in NequIP-OAM L that van-
+ishes in fp64 and leaves forces unchanged. On one H200, LAMMPS MD of the 5632-atom
+electrolyte without D3 runs 1.5–5.9× faster than the existing TP-accelerated backends while
+reducing whole-run peak GPU memory by 2.4–24×, with the SevenNet memory ratios repre-
+senting lower bounds (Secs. 3.2 and 3.5). Together with JET-D3, these gains enable routine
+multi-nanosecond transport calculations of roughly 104-atom liquid and solid electrolytes on
+a single GPU (Sec. 3.6).
+Within the scope outlined in Sec. 3.7, these results show that eliminating the radial
+MLP and its per-edge intermediates, rather than accelerating the TP alone, simultaneously
+relieves both the runtime and memory bottlenecks of models sharing the NequIP convolu-
+tion. The kernel-only control isolates this contribution directly for SevenNet, whereas the
+end-to-end speed-ups in the other four families combine kernel fusion, radial tabulation and
+MD integration. Whereas DPA4C addressed this radial-weight bottleneck through a co-
+designed architecture,31 JET-MLIPs resolves it for existing pretrained checkpoints without
+retraining. By lowering both trajectory cost and memory requirements, JET-MLIPs substan-
+37
+
+
+tially relieves the GPU bottleneck of equivariant MLIP simulations and extends large-scale,
+nanosecond MD to widely accessible hardware, including consumer GPUs.
+Data and Software Availability
+JET-MLIPs, which comprises the kernel library jet_mlip, the adapters for Seven-
+Net, MACE, NequIP, Nequix and EquFlash, JET-D3 and the LAMMPS build scripts, is
+available at https://github.com/yanselmo-jk/jet-mlips under the Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0). The
+files derived from LAMMPS (the JET-D3 pair style, the patches to LAMMPS ML-IAP and
+the LAMMPS pair styles changed by the SevenNet patch) remain under the GNU General
+Public License version 2 of LAMMPS. Users who publish results obtained with JET-MLIPs
+are asked to cite this article.
+The released packages are used unmodified or patched in
+place, GGNN (EquFlash) is loaded and not copied, and no model weights are redistributed.
+JET-MLIPs is developed independently of the developers of SevenNet, MACE, NequIP,
+Nequix and EquFlash.
+The benchmark inputs, measurement scripts and raw data are
+available from the authors on request.
+Supporting Information Available
+Test systems and benchmark protocol, kernel implementation and LAMMPS integration,
+accuracy tests and MD validation, details of performance, memory and MD integration,
+application examples, supported layouts and limits, Tables S1–S7 and Figures S1–S9 (PDF).
+Author Contributions
+J.Y. conceived the study and designed and implemented the fused kernels, the radial
+table, JET-D3 and the LAMMPS integration. J.Y. performed the benchmarks, the accuracy
+38
+
+
+and MD validation and the transport simulations, analyzed the data and prepared the figures.
+J.Y. and S.J. wrote the manuscript. Both authors reviewed and approved the final version.
+Notes
+The authors declare no competing financial interest.
+Acknowledgement
+This work received no external funding.
+Code development was assisted by Claude
+Fable 5.1 (Anthropic), and the writing of this manuscript was assisted by Claude Fable
+5.2 (Anthropic) and Gemini 4 Neon (Google). The authors reviewed and verified all code,
+data and text and assume full responsibility for the content.
+References
+(1) Behler, J.;
+Parrinello, M. Generalized Neural-Network Representation of High-
+Dimensional Potential-Energy Surfaces. Phys. Rev. Lett. 2007, 98, 146401.
+(2) Bartók, A. P.; Payne, M. C.; Kondor, R.; Csányi, G. Gaussian Approximation Poten-
+tials: The Accuracy of Quantum Mechanics, without the Electrons. Phys. Rev. Lett.
+2010, 104, 136403.
+(3) Behler, J. Four Generations of High-Dimensional Neural Network Potentials. Chem.
+Rev. 2021, 121, 10037–10072.
+(4) Unke, O. T.; Chmiela, S.; Sauceda, H. E.; Gastegger, M.; Poltavsky, I.; Schütt, K. T.;
+Tkatchenko, A.; Müller, K.-R. Machine Learning Force Fields. Chem. Rev. 2021, 121,
+10142–10186.
+39
+
+
+(5) Schütt, K. T.; Kindermans, P.-J.; Sauceda, H. E.; Chmiela, S.; Tkatchenko, A.;
+Müller, K.-R. SchNet: A continuous-filter convolutional neural network for modeling
+quantum interactions. Adv. Neural Inf. Process. Syst. 2017.
+(6) Xie, T.; Grossman, J. C. Crystal Graph Convolutional Neural Networks for an Accurate
+and Interpretable Prediction of Material Properties. Phys. Rev. Lett. 2018, 120, 145301.
+(7) Deng, B.; Zhong, P.; Jun, K.; Riebesell, J.; Han, K.; Bartel, C. J.; Ceder, G. CHGNet
+as a pretrained universal neural network potential for charge-informed atomistic mod-
+elling. Nat. Mach. Intell. 2023, 5, 1031–1041.
+(8) Chen, C.; Ong, S. P. A universal graph deep learning interatomic potential for the
+periodic table. Nat. Comput. Sci. 2022, 2, 718–728.
+(9) Yang, H.;
+Hu, C.;
+Zhou, Y.;
+Liu, X.;
+Shi, Y.;
+Li, J., et al. MatterSim:
+A
+Deep Learning Atomistic Model Across Elements, Temperatures and Pressures. 2024;
+arXiv:2405.04967.
+(10) Neumann, M.; Gin, J.; Rhodes, B.; Bennett, S.; Li, Z.; Choubisa, H.; Hussey, A.;
+Godwin, J. Orb: A Fast, Scalable Neural Network Potential. 2024; arXiv:2410.22570.
+(11) Batzner, S.; Musaelian, A.; Sun, L.; Geiger, M.; Mailoa, J. P.; Kornbluth, M.; Moli-
+nari, N.; Smidt, T. E.; Kozinsky, B. E(3)-equivariant graph neural networks for data-
+eﬀicient and accurate interatomic potentials. Nat. Commun. 2022, 13, 2453.
+(12) Musaelian, A.; Batzner, S.; Johansson, A.; Sun, L.; Owen, C. J.; Kornbluth, M.; Kozin-
+sky, B. Learning local equivariant representations for large-scale atomistic dynamics.
+Nat. Commun. 2023, 14, 579.
+(13) Batatia, I.; Kovács, D. P.; Simm, G. N. C.; Ortner, C.; Csányi, G. MACE: Higher Order
+Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields.
+Advances in Neural Information Processing Systems 35. 2022; pp 11423–11436.
+40
+
+
+(14) Ju, S.; You, J.; Kim, G.; Park, Y.; An, H.; Han, S. Application of pretrained uni-
+versal machine-learning interatomic potential for physicochemical simulation of liquid
+electrolytes in Li-ion batteries. Digital Discovery 2025, 4, 1544–1559.
+(15) Yoo, J. Study on the analysis and elucidation of material properties in advanced sec-
+ondary battery systems using machine learning. Ph.D. thesis, Department of Materials
+Science and Engineering, Seoul National University, 2025.
+(16) Ding, J.; Zichi, L.; Carli, M.; Wang, M.; Musaelian, A.; Xie, Y.; Kozinsky, B. Cou-
+pled reaction and diffusion governing interface evolution in solid-state batteries. 2025;
+arXiv:2506.10944.
+(17) Jia, W.; Wang, H.; Chen, M.; Lu, D.; Lin, L.; Car, R.; E, W.; Zhang, L. Pushing
+the Limit of Molecular Dynamics with Ab Initio Accuracy to 100 Million Atoms with
+Machine Learning. SC20: Int. Conf. High Perform. Comput. Netw. Storage Anal. 2020;
+pp 1–14.
+(18) Kozinsky, B.; Musaelian, A.; Johansson, A.; Batzner, S. Scaling the Leading Accuracy
+of Deep Equivariant Models to Biomolecular Simulations of Realistic Size. Proceedings
+of the International Conference for High Performance Computing, Networking, Storage
+and Analysis (SC23). 2023; pp 1–12.
+(19) Lu, D.; Wang, H.; Chen, M.; Lin, L.; Car, R.; E, W.; Jia, W.; Zhang, L. 86 PFLOPS
+Deep Potential Molecular Dynamics simulation of 100 million atoms with ab initio
+accuracy. Comput. Phys. Commun. 2021, 259, 107624.
+(20) Fan, Z.; Wang, Y.; Ying, P.; Song, K.; Wang, J.; Wang, Y., et al. GPUMD: A package
+for constructing accurate machine-learned potentials and performing highly eﬀicient
+atomistic simulations. J. Chem. Phys. 2022, 157, 114801.
+(21) Riebesell, J.; Goodall, R. E. A.; Benner, P.; Chiang, Y.; Deng, B.; Ceder, G.; Asta, M.;
+41
+
+
+Lee, A. A.; Jain, A.; Persson, K. A. A framework to evaluate machine learning crystal
+stability predictions. Nat. Mach. Intell. 2025, 7, 836–847.
+(22) Jacobs, R.; Morgan, D.; Attarian, S.; Meng, J.; Shen, C.; Wu, Z.; Xie, C. Y.; Yang, J. H.;
+Artrith, N.; Blaiszik, B.; Ceder, G.; Choudhary, K.; Csányi, G.; Cubuk, E. D.; Deng, B.;
+Drautz, R.; Fu, X.; Godwin, J.; Honavar, V.; Isayev, O.; Johansson, A.; Kozinsky, B.;
+Martiniani, S.; Ong, S. P.; Poltavsky, I.; Schmidt, K. J.; Takamoto, S.; Thompson, A.;
+Westermayr, J.; Wood, B. M. A Practical Guide to Machine Learning Interatomic
+Potentials – Status and Future. Curr. Opin. Solid State Mater. Sci. 2025, 35, 101214.
+(23) Park, Y.; Kim, J.; Hwang, S.; Han, S. Scalable Parallel Algorithm for Graph Neural
+Network Interatomic Potentials in Molecular Dynamics Simulations. J. Chem. Theory
+Comput. 2024, 20, 4857–4868.
+(24) Tan, C. W.; Descoteaux, M. L.; Kotak, M.; de Miranda Nascimento, G.; Ka-
+vanagh, S. R.; Zichi, L.; Wang, M.; Saluja, A.; Hu, Y. R.; Smidt, T.; Johansson, A.;
+Witt, W. C.; Kozinsky, B.; Musaelian, A. High-performance training and inference for
+deep equivariant interatomic potentials. Digital Discovery 2026, 5, 1558–1567.
+(25) Geiger, M.; Smidt, T. e3nn: Euclidean Neural Networks. 2022; arXiv:2207.09453.
+(26) Lee, S. Y.; Kim, H.; Park, Y.; Jeong, D.; Han, S.; Park, Y.; Lee, J. W. FlashTP: Fused,
+Sparsity-Aware Tensor Product for Machine Learning Interatomic Potentials. Proceed-
+ings of the 42nd International Conference on Machine Learning. 2025; pp 33143–33156.
+(27) Oh, S.; You, J.; Kim, J.; Lee, J.; An, H.; Han, S.; Kang, Y. A Lightweight Universal
+Machine-Learning Interatomic Potential via Knowledge Distillation for Scalable Atom-
+istic Simulations. J. Chem. Inf. Model. 2026, 66, 8875–8892.
+(28) NVIDIA, NVIDIA cuEquivariance. https://github.com/NVIDIA/cuEquivariance,
+2024; Accessed 2026-10.
+42
+
+
+(29) Bharadwaj, V.; Glover, A.; Buluç, A.; Demmel, J. An Eﬀicient Sparse Kernel Generator
+for O(3)-Equivariant Deep Networks. 2025 Proceedings of the Conference on Applied
+and Computational Discrete Algorithms (ACDA). 2025; pp 32–46.
+(30) Lu, D.; Jiang, W.; Chen, Y.; Zhang, L.; Jia, W.; Wang, H.; Chen, M. DP Compress: A
+Model Compression Scheme for Generating Eﬀicient Deep Potential Models. J. Chem.
+Theory Comput. 2022, 18, 5559–5567.
+(31) Li, T.; Xue, J.; Zhang, L.; Zhang, D.; Wang, H. Universal Machine-learning Molecular
+Dynamics at the Speed of Empirical Potentials. 2026; arXiv:2608.19041.
+(32) Koker, T.; Kotak, M.; Smidt, T. E. Training a Foundation Model for Materials on a
+Budget. arXiv:2508.16067, 2025.
+(33) SamsungDS, GGNN: EquFlash and EquFlashV2 interatomic potentials. https://
+github.com/SamsungDS/GGNN, 2026; Accessed 2026-11-01.
+(34) Thompson, A. P.; Aktulga, H. M.; Berger, R.; Bolintineanu, D. S.; Brown, W. M.;
+Crozier, P. S.; in ’t Veld, P. J.; Kohlmeyer, A.; Moore, S. G.; Nguyen, T. D.; Shan, R.;
+Stevens, M. J.; Tranchida, J.; Trott, C.; Plimpton, S. J. LAMMPS – a flexible simulation
+tool for particle-based materials modeling at the atomic, meso, and continuum scales.
+Comput. Phys. Commun. 2022, 271, 108171.
+(35) Larsen, A. H.; Mortensen, J. J.; Blomqvist, J.; Castelli, I. E.; Christensen, R.;
+Dułak, M.; Friis, J.; Groves, M. N.; Hammer, B.; Hargus, C.; Hermes, E. D.; Jen-
+nings, P. C.; Jensen, P. B.; Kermode, J.; Kitchin, J. R.; Kolsbjerg, E. L.; Kubal, J.;
+Kaasbjerg, K.; Lysgaard, S.; Maronsson, J. B.; Maxson, T.; Olsen, T.; Pastewka, L.;
+Peterson, A.; Rostgaard, C.; Schiøtz, J.; Schütt, O.; Strange, M.; Thygesen, K. S.;
+Vegge, T.; Vilhelmsen, L.; Walter, M.; Zeng, Z.; Jacobsen, K. W. The atomic sim-
+ulation environment—a Python library for working with atoms. J. Phys.: Condens.
+Matter 2017, 29, 273002.
+43
+
+
+(36) Grimme, S.; Antony, J.; Ehrlich, S.; Krieg, H. A consistent and accurate ab initio
+parametrization of density functional dispersion correction (DFT-D) for the 94 elements
+H–Pu. J. Chem. Phys. 2010, 132, 154104.
+(37) Grimme, S.; Ehrlich, S.; Goerigk, L. Effect of the damping function in dispersion cor-
+rected density functional theory. J. Comput. Chem. 2011, 32, 1456–1465.
+(38) Thomas, N.; Smidt, T.; Kearnes, S.; Yang, L.; Li, L.; Kohlhoff, K.; Riley, P. Tensor field
+networks: Rotation- and translation-equivariant neural networks for 3D point clouds.
+2018; arXiv:1802.08219.
+(39) Fey, M.; Lenssen, J. E. Fast Graph Representation Learning with PyTorch Geometric.
+2019; arXiv:1903.02428.
+(40) Lysogorskiy, Y.; van der Oord, C.; Bochkarev, A.; Menon, S.; Rinaldi, M.; Hammer-
+schmidt, T.; Mrovec, M.; Thompson, A.; Csányi, G.; Ortner, C.; Drautz, R. Performant
+implementation of the atomic cluster expansion (PACE) and application to copper and
+silicon. npj Comput. Mater. 2021, 7, 97.
+(41) Birkhoff, G.; Priver, A. Hermite Interpolation Errors for Derivatives. J. Math. Phys.
+1967, 46, 440–447.
+(42) Goldberg, D. What every computer scientist should know about floating-point arith-
+metic. ACM Comput. Surv. 1991, 23, 5–48.
+(43) Demmel, J.; Nguyen, H. D. Parallel Reproducible Summation. IEEE Trans. Comput.
+2015, 64, 2060–2070.
+(44) Shanmugavelu, S.; Taillefumier, M.; Culver, C.; Hernandez, O.; Coletti, M.; Sedova, A.
+Impacts of floating-point non-associativity on reproducibility for HPC and deep learn-
+ing applications. SC24-W: Workshops of the Int. Conf. High Perform. Comput. Netw.
+Storage Anal. 2024; pp 170–179.
+44
+
+
+(45) Allen, M. P.; Tildesley, D. J. Computer Simulation of Liquids, 2nd ed.; Oxford Univer-
+sity Press, 2017.
+(46) Stoddard, S. D.; Ford, J. Numerical Experiments on the Stochastic Behavior of a
+Lennard-Jones Gas System. Phys. Rev. A 1973, 8, 1504–1512.
+(47) Posch, H. A.; Hoover, W. G. Lyapunov instability of dense Lennard-Jones fluids. Phys.
+Rev. A 1988, 38, 473–482.
+(48) Fu, X.; Wood, B. M.; Barroso-Luque, L.; Levine, D. S.; Gao, M.; Dzamba, M.; Zit-
+nick, C. L. Learning Smooth and Expressive Interatomic Potentials for Physical Prop-
+erty Prediction. Proceedings of the 42nd International Conference on Machine Learning.
+2025; pp 17875–17893.
+(49) Johansson, A.; Weinberg, E.; Trott, C.; McCarthy, M.; Moore, S. LAMMPS-KOKKOS:
+Performance Portable Molecular Dynamics Across Exascale Architectures. Proc. SC ’25
+Workshops. 2025; pp 1217–1232.
+(50) Kraft, M. A.; Culver, S. P.; Calderon, M.; Böcher, F.; Krauskopf, T.; Senyshyn, A.;
+Dietrich, C.; Zevalkink, A.; Janek, J.; Zeier, W. G. Influence of Lattice Polarizability
+on the Ionic Conductivity in the Lithium Superionic Argyrodites Li6PS5X (X = Cl, Br,
+I). J. Am. Chem. Soc. 2017, 139, 10909–10918.
+(51) He, X.; Zhu, Y.; Epstein, A.; Mo, Y. Statistical variances of diffusional properties from
+ab initio molecular dynamics simulations. npj Comput. Mater. 2018, 4, 18.
+(52) Kim, J.; You, J.; Park, Y.; Lim, Y.; Kang, Y.; Kim, J.; Jeon, H.; Ju, S.; Hong, D.;
+Lee, S. Y.; Choi, S.; Kim, Y.; Lee, J. W.; Han, S. Optimizing Cross-Domain Transfer
+for Universal Machine Learning Interatomic Potentials. Nat. Commun. 2026, 17, 3432.
+(53) Moganty, S.; Abbate, L.; Raghunathan, A.; Sinicropi, J.; Torres, G.; Wu, Y. Phosphorus
+containing electrolytes. US Patent 10,665,899 B2, NOHMs Technologies Inc., 2020.
+45
+
+
+(54) Lee, J.; Ju, S.; Hwang, S.; You, J.; Jung, J.; Kang, Y.; Han, S. Disorder-Dependent Li
+Diffusion in Li6PS5Cl Investigated by Machine-Learning Potential. ACS Appl. Mater.
+Interfaces 2024, 16, 46442–46453.
+(55) Jeon, T.; Cha, G. H.; Jung, S. C. Understanding the Anion Disorder Governing Lithium
+Distribution and Diffusion in an Argyrodite Li6PS5Cl Solid Electrolyte. J. Mater. Chem.
+A 2024, 12, 993–1002.
+(56) Chen, J.; Fang, M.; Wu, Q.; Tang, S.; Zheng, J.; Wei, C.; Cao, X.; Shi, Y.; Xu, N.;
+He, Y. Insights into the Atomic Mechanism of Lithium-Ion Diffusion in Li6PS5Cl via a
+Machine Learning Potential. Chem. Mater. 2025, 37, 591–599.
+(57) Yu, C.; Ganapathy, S.; Hageman, J.; van Eijck, L.; van Eck, E. R. H.; Zhang, L.;
+Schwietert, T.; Basak, S.; Kelder, E. M.; Wagemaker, M. Facile Synthesis toward the
+Optimal Structure-Conductivity Characteristics of the Argyrodite Li6PS5Cl Solid-State
+Electrolyte. ACS Appl. Mater. Interfaces 2018, 10, 33296–33306.
+(58) Schlenker, R.; Hansen, A.-L.; Senyshyn, A.; Zinkevich, T.; Knapp, M.; Hupfer, T.;
+Ehrenberg, H.; Indris, S. Structure and Diffusion Pathways in Li6PS5Cl Argyrodite from
+Neutron Diffraction, Pair-Distribution Function Analysis, and NMR. Chem. Mater.
+2020, 32, 8420–8430.
+(59) Lysogorskiy, Y.; Bochkarev, A.; Drautz, R. Graph atomic cluster expansion for foun-
+dational machine learning interatomic potentials. npj Comput. Mater. 2026, 12, 114.
+(60) Xu, Z.; Xie, W.; Hu, P. Spectral/Spatial Tensor Atomic Cluster Expansion with Uni-
+versal Embeddings in Cartesian Space. 2025; arXiv:2509.14961.
+(61) Liao, Y.-L.; Hoffman, A. J.; Shen, S. C.; Duval, A.; Norwood, S. W.; Smidt, T.
+EquiformerV3: Scaling Eﬀicient, Expressive, and General SE(3)-Equivariant Graph
+Attention Transformers. 2026; arXiv:2604.09130.
+46
+
+
+(62) Xu, Z.; Xie, W.; Hu, P. Edge Cluster Expansion with Radial Rotary Attention for
+Interatomic Potentials. 2026; arXiv:2607.10664.
+(63) Kairos Materials, Prophet: Scaling Atomistic Foundation Models Across Composition,
+Configuration, and Spin. https://www.kairosmaterials.com/papers/Prophet.pdf,
+2026; Technical report; accessed 2026-11-01.
+(64) Thiemann, F. L.; Reschützegger, T.; Esposito, M.; Taddese, T.; Olarte-Plata, J. D.;
+Martelli, F. Force-free molecular dynamics through autoregressive equivariant networks.
+Nat. Mach. Intell. 2026, 8, 764–776.
+(65) Liao, Y.-L.; Wood, B.; Das, A.; Smidt, T. EquiformerV2: Improved Equivariant Trans-
+former for Scaling to Higher-Degree Representations. Int. Conf. Learn. Represent.
+(ICLR). 2024.
+47
+
+
+TOC Graphic
+0
+1
+2
+3
+ns/day at 11,264 atoms
+0.60
+2.13
+3.5×
+SevenNet
+7net-0
+0.38
+2.32
+6.1×
+MACE
+MACE-MP-0 medium
+0.55
+1.99
+3.6×
+NequIP
+NequIP-OAM M
+Faster MD
+105
+106
+largest system (atoms)
+45,056
+≥704,000
+≥15×
+22,528
+≥704,000
+≥31×
+45,056
+≥704,000
+≥15×
+Larger MD
+Equivariant-MLIP MD on one GPU
+×  existing TP-accelerated backend
+● ■ ▲  JET-MLIPs
+48
+
+
+Supporting Information
+Accelerating Equivariant Interatomic Potentials for Molecular
+Dynamics through Radial Tabulation and Kernel Fusion
+Jaekyun Yoo (worbs3237@gmail.com) and Suyeon Ju (suyeonju224@gmail.com)
+Independent Researcher
+S1
+Test systems and benchmark protocol
+This section describes the test systems and benchmark conditions of Sec. 2.6, in which one
+chemically intact 5632-atom electrolyte cell serves both the timing benchmarks and the MD vali-
+dation.
+S1.1
+Test systems
+The common workload of the MD benchmarks is a LiPF6 solution in ethylene carbonate (EC)
+and ethyl methyl carbonate (EMC), which has previously been modeled with machine-learning force
+fields [1] (main Sec. 2.6 and Table 2). Every backend receives identical atoms and edge counts.
+The primary cell contains 5632 atoms (64 LiPF6, 128 EC and 256 EMC, or Li 64, P 64, F 384, C
+1408, O 1152 and H 2560). A 352-atom cell of the same composition (4 LiPF6, 8 EC and 16 EMC,
+cubic with L = 15.37 Å) serves the accuracy tests whose fp64 reference exceeds GPU memory at
+5632 atoms. It also serves the small-cell timing of EquFlash V1 (Sec. S4.5).
+The primary cell was packed from intact molecules and equilibrated by 200 ps of NPT MD
+with 7net-0 plus D3(BJ) using Perdew–Burke–Ernzerhof (PBE) parameters [2, 3] and cutoffs of
+9000 bohr2 for the energy and 1600 bohr2 for the coordination number.
+Equilibration yields a
+density of 1.361(7) g cm−3 (L = 38.74 Å) with all 384 solvent molecules and 64 PF−
+6 anions intact.
+Timing runs start from a state reached after an additional 10 ps of NVT at 300 K with 7net-0
+(JET-MLIPs kernel only) plus D3 and a 0.5 fs step.
+To test scaling across system sizes and material classes, the size scans use periodic replicas
+of fixed cells. The electrolyte scans replicate the 5632-atom cell 2 to 512 times, from 11,264 to
+2,883,584 atoms (for example 2 × 2 × 2 copies for 45,056 and 3 × 3 × 3 for 152,064 atoms). The
+LiCoO2 cells repeat an orthogonal 24-atom cell of the layered structure 5×3×1, 6×4×2, 10×6×2
+and 13×8×2 times (360, 1152, 2880 and 4992 atoms), with a 2×2×2 replication of the 4992-atom
+cell yielding 39,936 atoms. The Si cells repeat the 8-atom cubic diamond cell n times along each
+axis for n = 3–32 (216 to 262,144 atoms). The amorphous SiO2 cells repeat a 70-atom cell (23 Si
+and 47 O in a 1 nm cube, melt-quenched with 7net-0) n = 1–10 times along each axis (70 to 70,000
+atoms).
+S1.2
+Hardware and software
+All main timings were measured on one node with three NVIDIA H200 NVL GPUs. Each GPU
+provides 141 GB of memory (143,771 MiB reported by nvidia-smi), sm_90 compute capability and
+1
+
+
+132 streaming multiprocessors (SMs), operating with driver 595.99.02 under a 600 W power limit.
+The host node is equipped with two AMD EPYC 9654 processors, 251 GiB of RAM and Ubuntu
+24.04. The transport calculations of main Sec. 3.6 were conducted on NVIDIA H200 or RTX 2080
+Ti GPUs.
+The SevenNet runs used Python 3.11, PyTorch 2.7.1+cu126 [4], CUDA 12.6, e3nn 0.6.0, Seven-
+Net 0.13.0 (patched by JET-MLIPs for the JET-MLIPs rows), cuEquivariance 0.9.1 [5], OpenEquiv-
+ariance 0.7.0 [6] and FlashTP 0.1.0 [7] built for sm_90. The other families used mace-torch 0.3.16
+with PyTorch 2.7.1 and cuEquivariance 0.9.1 (MACE), NequIP 0.19.1 with PyTorch 2.11.0 and
+OpenEquivariance 0.7.0 (NequIP-OAM), nequix 0.4.5 with its torch backend and its OpenEquiv-
+ariance kernels (Nequix) and GGNN (commit a25dfa4) with PyTorch 2.9.1 and cuEquivariance
+0.6.0 (EquFlash).
+All five families share the LAMMPS machine-learning interatomic-potential interface (ML-IAP)
+[8]. The runs through ML-IAP used LAMMPS 22Jul2025 update 6 (SevenNet documents update 4)
+compiled with Kokkos, which provides portable parallel execution and device-data management for
+this interface [9]. For the SevenNet pair style e3gnn, LAMMPS stable 2Aug2023 update 3 was
+compiled from the same source in two builds, one with the JET-MLIPs pair styles and one with
+those of upstream SevenNet 0.13.0. Across all backends, TF32 (TensorFloat-32) matrix arithmetic
+was disabled, and each run used one MPI rank and one OpenMP thread.
+S1.3
+Run protocol and backends
+This subsection provides benchmark protocol details not covered in main Sec. 2.6. Each family’s
+existing TP-accelerated backend is defined there. For MACE, this backend is the cuEquivariance
+0.9.1 model exported by MACE’s script mace_create_lammps_model, and for NequIP-OAM it is
+OpenEquivariance 0.7.0 enabled through NequIP’s modifier enable_OpenEquivariance.
+Addi-
+tional SevenNet backends are described in Sec. S4.1. Throughout this SI, upstream denotes the
+unmodified SevenNet 0.13.0 release, its backends (e3nn, FlashTP, cuEquivariance and OpenEquiv-
+ariance) and its pair_style d3. The upstream model of main Table 2, in contrast, is the unaccel-
+erated model of each family.
+Each run started only when no GPU compute process was active and GPU utilization had
+remained at or below 3% for 3 s. The other two GPUs of the node were idle during the small-cell,
+timeline, D3 and ablation series. During the other series, they ran additional benchmarks of this
+study but never upstream D3, whose host load slows neighboring runs. Runs repeated with and
+without concurrent jobs agree within 1%.
+LAMMPS timings used 500-step NVE runs at a 0.5 fs timestep from the 300 K state with
+thermodynamic output every 10 steps. In the electrolyte, 9–10 of the 45 intervals between steps 50
+and 500 contain a neighbor-list rebuild, whereas the SevenNet Si and amorphous SiO2 scans used
+460 steps without rebuilds. The H200 LAMMPS step times are medians of three runs. Five runs
+were used for the existing TP-accelerated and JET-MLIPs kernel + table columns of main Table 2,
+the cuEquivariance bars of Fig. S9c and the runs with upstream D3. Size scans report the first run
+per configuration. For 7net-nano-5.5 at 5632 atoms, the scan therefore gives a speed-up of 5.8×
+over cuEquivariance, compared with 5.7× from the five-run medians. Two additional repetitions of
+the electrolyte scans above 5632 atoms for 7net-nano-5.5 and 7net-0 confirm that rebuild-free step
+times vary by at most 1.1% (JET-MLIPs) and 0.2% (cuEquivariance) of the median, altering the
+three-run speed-ups by at most 1.0%.
+Model-call timings used CUDA events after 10 warm-up calls in one process per backend and
+system size. Each timing is the mean GPU time over the calls of that run, and the model-call
+memory is the peak PyTorch allocation of one call. The whole-GPU peak is the maximum memory
+2
+
+
+in use on the GPU reported by nvidia-smi, sampled every 200 ms during the 500-step run, minus
+the pre-run reading. It includes both the CUDA context and the allocator reserve. This measure
+is used in the size scans and for the e3gnn runs, for which no PyTorch allocation statistics were
+recorded. For the existing TP-accelerated backends, the whole-GPU reading increases progressively
+during execution owing to retained allocator cache that can be released without affecting step time.
+The comparison across families therefore uses the whole-run peak of Sec. 2.6.
+3
+
+
+S2
+Kernel implementation and LAMMPS integration
+Building on the convolution equations and cost analysis of Secs. 2.1 and 2.2, this section details
+the layer shapes, the fused kernels of Sec. 2.3, the radial table of Sec. 2.3 and the LAMMPS
+integration of Sec. 2.5.
+S2.1
+Tensor-product paths and layer shapes
+The shapes in this subsection are those of SevenNet, which is the family of the cost analysis in
+Sec. 2.2. Table S2 lists the sizes of the other families.
+SevenNet interaction layer.
+Within the SevenNet interaction layer (main Fig. 1a), the con-
+volution of main Eq. (1) is embedded as follows. A SevenNet model embeds the species Zi of each
+atom and applies T interaction layers t = 1, . . . , T (T = 3 or 5, Table S2). Denoting the features
+of atom i after layer t by x(t)
+i , the model reads out the total energy according to
+x(0)
+i
+= Linearembed
+(
+onehot(Zi)
+)
+,
+(1)
+si = SCt
+(
+x(t−1)
+i
+, Zi
+)
+,
+yi = Linearpre,t
+(
+x(t−1)
+i
+)
+,
+(2)
+hi = Convt
+(
+{yj, rij}j∈N(i)
+)
+,
+(3)
+x(t)
+i
+= Gate
+(
+zi
+)
+,
+zi = Linearpost,t(hi) + si,
+(4)
+E =
+∑
+i
+Ei,
+Ei = σZi LinearE
+(
+Linearh(x(T)
+i
+)
+)
++ µZi.
+(5)
+Each Linear is an equivariant linear map mixing channels within each degree separately, and SCt
+is a species-dependent linear self-connection. In Eq. (4), zi carries one extra gate scalar per l > 0
+channel. The Gate function applies parity-dependent activations (SiLU for even scalars, tanh for
+odd scalars) and scales each l > 0 channel by its activated gate scalar. Since the final layer outputs
+scalars only, Eq. (5) applies two linear maps followed by a species-wise scale σZi and shift µZi to
+produce the atomic energies Ei. NequIP-OAM follows the same layout (main Fig. 1a) with three
+differences. Its first layer omits SC1, and its readout uses one linear map plus a Ziegler–Biersack–
+Littmark (ZBL) pair term. It also applies the neighbor normalization 1/√Navg before the TP,
+which is equivalent to ν = √Navg in main Eq. (5).
+For the checkpoints analyzed in main Sec. 2.2, Table S1 lists the input irreps, live paths, NW
+and per-edge FMA counts of each layer. Pruning unused outputs removes 4 of the 15 paths in
+the middle layer of 7net-nano-5.5. In fp32, the radial weights occupy 4NW bytes per edge, which
+amounts to 1408, 3840 and 12,032 B in the middle layers of 7net-nano-5.5 (NW = 352), 7net-0
+(NW = 960) and 7net-omni (NW = 3008), respectively. In the 5632-atom cell, the middle-layer
+weights of 7net-nano-5.5 and 7net-0 thus total 515 MiB and 1036 MiB (383,648 and 282,982 edges,
+Table S2). The backward pass adds a ∂E/∂W tensor of equal size.
+S2.2
+Fused forward and backward kernels
+Algorithms S1 and S2 outline the default table kernels. Both the table mode and the kernel-only
+mode, which exists for SevenNet only, assign one warp per destination atom over a destination-
+sorted CSR edge index and map lane u to channel u in 32-channel units. Each warp streams the
+incident edges in tiles, stages r and Y (ˆrij) in shared memory, gathers yj and applies the nonzero
+Clebsch–Gordan fibers (Fig. S1b,c). It multiplies by the radial weight once per path-and-channel
+4
+
+
+Algorithm S1 Fused forward convolution of one layer.
+Input: destination-sorted compressed sparse row (CSR) index of edges j →i, edge vectors rij,
+features yj and radial table T (Sec. 2.3)
+Output: convolution output hi for each destination atom i
+1: for each path group (SI S2.3) and destination atom i do
+2:
+Initialize accp,u ←0
+▷output accumulators, registers
+3:
+for each edge j →i in row i of the CSR do
+4:
+Load rij
+▷global memory to registers
+5:
+Compute r ←|rij|
+▷shared memory
+6:
+Compute Y (ˆrij)
+▷shared memory
+7:
+Load yj
+▷global memory to registers
+8:
+Compute W(r) by Hermite lookup in T
+▷global table to registers
+9:
+Accumulate Wp,u[yj ⊗Y ]p into accp,u
+▷Eq. (4), registers
+10:
+end for
+11:
+Write hi ←acc/ν for the group’s columns
+▷global memory, one writer
+12: end for
+unit rather than once per fiber.
+The per-channel accumulators remain in registers across the
+neighbor list and are written once without atomics, which renders the forward pass deterministic.
+In kernel-only mode, the forward kernel replaces the table lookup with an in-register evaluation
+of Eqs. (2) and (3a,b). This evaluation uses accurate transcendental intrinsics (no fast-math approx-
+imations) and lane-parallel matrix–vector products against MLP weights held in shared memory.
+The backward kernel recomputes the edge embedding and forms ∂E/∂W in registers. Kernel-only
+mode propagates this gradient through the MLP to ∂E/∂rij directly with per-edge atomics. Table
+mode instead reads W′(r) from the interpolant and applies the harmonics Jacobian once per edge
+in Kernel 2 (Algorithm S2, Sec. S2.3). In both modes, ∂E/∂yj is staged per warp in shared memory
+and accumulated into global memory with coalesced atomics, which introduces the run-to-run force
+variation measured in main Sec. 3.1.
+For multi-group layers in kernel-only mode, the deployment flag --exact_backward selects
+between two variants.
+The recompute variant repeats the MLP backward in every group and
+needs no per-edge buffer. The default split variant atomically buffers ∂E/∂a2 ∈R64 at 256 B per
+edge, which amounts to 93.7 MiB for the middle layer of 7net-nano-5.5 at 5632 atoms. A second
+kernel then completes the MLP backward pass once per edge before the buffer is freed (memory
+trade-off in Sec. S4.7).
+S2.3
+Path groups and build-time specialization
+A path group is the set of channel units that one warp processes in one pass over its atom’s
+edges. Each channel unit is one TP path restricted to 32 consecutive channels with one channel
+per lane. A path with fewer than 32 channels occupies one unit and leaves the remaining lanes
+idle. Each kernel build partitions the layer shapes into groups that satisfy the shared-memory and
+register limits of the target GPU. Specialization is resolved at build time, when each layer shape
+becomes compile-time tables of paths and fibers that hold only the nonzero Clebsch–Gordan terms
+of each path. The fiber loops are then fully unrolled and the accumulators remain in registers.
+The table kernels hold no MLP state, and their groups are therefore sized by the registers
+required for interpolation, harmonics and accumulators.
+Each additional group re-streams the
+incident edges of an atom and repeats the geometry and interpolation evaluations.
+The table
+5
+
+
+Algorithm S2 Fused force backward of one layer.
+Input: inputs of Algorithm S1 and ∂E/∂hi
+Output: ∂E/∂yj and ∂E/∂rij
+1: Initialize ∂E/∂yj ←0
+▷global memory
+2: Initialize Gij ←0
+▷per-edge buffer for (gY , gr), global memory
+Kernel 1
+3: for each path group and destination atom i do
+4:
+Load ∂E/∂hi
+▷global memory to registers
+5:
+Divide the upstream gradient by ν
+▷registers
+6:
+for each edge j →i in row i of the CSR do
+7:
+Load rij
+▷global memory to registers
+8:
+Compute r ←|rij|
+▷shared memory
+9:
+Compute Y (ˆrij)
+▷shared memory
+10:
+Load yj
+▷global memory to registers
+11:
+Compute W(r) by Hermite lookup in T
+▷global table to registers
+12:
+Compute W′(r) from the same interpolant
+▷radial derivative, registers
+13:
+Compute gy by TP backward
+▷group’s feature gradient, registers
+14:
+Compute gY by TP backward
+▷group’s harmonic gradient, registers
+15:
+Compute gWp,u by TP backward
+▷group’s weight gradient, registers
+16:
+Accumulate gy into ∂E/∂yj
+▷shared staging, global atomic
+17:
+Compute gr ←∑
+p,u gWp,uW ′
+p,u
+▷group’s radial gradient, registers
+18:
+Accumulate (gY , gr) into Gij
+▷global atomic, groups add
+19:
+end for
+20: end for
+Kernel 2
+21: for each edge j →i in the CSR do
+22:
+Load rij
+▷global memory to registers
+23:
+Compute r ←|rij|
+▷registers
+24:
+Load (gY , gr) ←Gij
+▷global memory to registers
+25:
+Write ∂E/∂rij ←(∂Y/∂rij)⊤gY + grˆrij
+▷global memory, one writer
+26: end for
+backward pass therefore counts only the registers active in each group and permits a limit slightly
+above the 255-register ceiling when fewer groups outweigh the cost of register spilling. Consequently,
+every layer of 7net-nano-5.5 fits in one table group in each direction. On the H200, the widest layer
+of 7net-omni (64 paths, NW = 3008) uses 8 table backward groups against 32 in kernel-only mode
+(or 94 under kernel-only register accounting). The table backward pass offloads the harmonics
+Jacobian to Kernel 2 through a transient per-edge buffer of [(lmax +1)2 +1]×4 B, corresponding to
+68 B for lmax = 3 and 40 B for lmax = 2. This buffer is freed after the backward pass and increases
+the peak memory only in the table call of 7net-omni.
+S2.4
+Tabulated radial weights
+The table uses uniform nodes rk = kh with h = rc/(N′ −1), where N′ is the node count after
+the alignment described below. For each node and each column c, one entry stores four fp32 values,
+namely Wc(rk), W ′
+c(rk), the divided difference (Wc(rk+1) −Wc(rk))/h and W ′
+c(rk+1). The kernel
+reads an entry in one 16-byte load, and one layer occupies N′ × 4NW × 4 B.
+6
+
+
+Main Sec. 2.3 introduces three numerical safeguards. First, the divided difference (W(rk+1) −
+W(rk))/h is precomputed in fp64, which avoids a cancellation that otherwise raises the maximum
+force error to 1.4 × 10−3 eV Å
+−1 at N = 8192. Second, a node is aligned with the cutoff onset ron,
+which is 5.0, 4.5 and 5.5 Å for 7net-nano-5.5, 7net-0 and 7net-omni, respectively. For this purpose,
+N′ is set to the largest integer in (N/2, N] that places a node on ron, which reduces the requested
+N = 2048 to 2047, 2041 and 2041. Third, (N′ −1)/rc is stored as the sum of two fp32 numbers.
+This removes a relative rounding of the edge length of up to 6 × 10−8, which adds a systematic
+energy bias but leaves the forces unchanged.
+S2.5
+Integration with LAMMPS
+JET-MLIPs connects to LAMMPS [10] through one ML-IAP wrapper shared by all five families.
+For SevenNet, it also provides the pair style e3gnn, which remains the main SevenNet backend
+(main Sec. 2.5, with the two interfaces compared in Sec. S4.5). The paragraphs below describe
+graph replay, the GPU edge build and the family adapters, and Sec. S4.2 describes JET-D3.
+CUDA-graph replay.
+A CUDA graph replays a recorded sequence of GPU operations with
+one launch, which reduces the CPU launch cost [11]. The pair_style e3gnn step comprises edge
+construction, the model forward, ∂E/∂r and the force and virial reduction. It is captured once for
+each combination of local atom count and edge bucket and then replayed. Although the edge count
+is rounded up to a bucket, the destination CSR terminates at the actual edge count, preventing the
+kernels from processing padded entries. The ML-IAP wrapper described below replays its model
+call in the same way.
+GPU edge build.
+In e3gnn, LAMMPS’s full neighbor list is uploaded only on rebuilds. On each
+step, three fixed-shape kernels inside the graph select the pairs within the cutoff from the current
+positions and build the destination CSR. They use explicitly rounded fp64 squared distances without
+FMA contraction, which produces an edge set bitwise identical to that of LAMMPS’s host loop. If
+the edge count exceeds the captured capacity, the buffers are resized, the graph is recaptured and
+the step is recomputed.
+ML-IAP wrapper and family adapters.
+The table stores the whole W(r) including the cutoff
+and the basis normalization, which makes the kernel independent of how each code forms its radial
+basis. The family adapters of Sec. 2.5 patch the installed package in place (SevenNet, MACE) or
+rewrite the loaded model (NequIP, Nequix, EquFlash). The MACE blocks outside the kernels are
+compiled with the PyTorch compiler torch.compile. In contrast, MACE’s released ML-IAP model,
+which mace_create_lammps_model creates with cuEquivariance, runs eagerly without compilation
+or CUDA-graph capture. The NequIP adapter supplies raw edge vectors directly to the kernels
+rather than precomputed spherical harmonics.
+A single ML-IAP wrapper deploys every family, including SevenNet. It is a LAMMPS-side
+module separate from the adapters and requires each family to supply only its model forward, its
+cutoff and its index and vector types. On a single rank, the wrapper folds each ghost atom into
+its owner, eliminating the exchange of ghost features between layers. It masks capacity padding
+out of the convolution CSR and replays the entire model call, including input preparation, as a
+single CUDA graph. EquFlash V2 executes without graph replay, since a cuEquivariance launch
+invalidates stream capture under both cuEquivariance 0.6.0 and 0.9.1. Across multiple MPI ranks,
+every family falls back to per-layer ghost exchange without ghost folding or graph replay. This
+7
+
+
+exchange uses the released wrappers for SevenNet, MACE, NequIP-OAM and EquFlash and a
+per-layer exchange hook of JET-MLIPs for Nequix.
+8
+
+
+S3
+Accuracy and MD validation
+S3.1
+Reference tests and full accuracy tables
+This subsection details the reference tests, fp64 comparisons and repeated-call checks supporting
+main Sec. 3.1.
+Unless stated otherwise, the accuracy runs used the hardware and software of
+Sec. S1.2 with TF32 disabled. They evaluated ten frames of the 5632-atom electrolyte, taken 0.5 ps
+apart from an NVE trajectory of 7net-nano-5.5 at 300 K. For 7net-omni [12], NequIP-OAM L and
+EquFlash, whose fp64 evaluations exceed GPU memory at 5632 atoms, ten frames of the 352-atom
+cell (Sec. S1.1) were used instead. SevenNet undergoes the most comprehensive validation, as it
+provides several fp32 backends (e3nn, FlashTP, cuEquivariance and OpenEquivariance) alongside
+the kernel-only mode, and its ASE interface constructs edge vectors in fp64, yielding the lowest
+single-point fp32 rounding floor. For the remaining families, JET-MLIPs kernel + table is compared
+against the released fp32 TP-accelerated and fp64 models (Table S3).
+Reference tests.
+A pure-PyTorch implementation of Eqs. (2)–(5) matches SevenNet’s e3nn mod-
+ules to 10−10 in fp64 on every layer of 7net-nano-5.5 and 7net-0. The kernel-only CUDA kernels,
+instantiated in fp64, pass the forward test against this reference at the same tolerance. In fp64,
+the kernels reproduce the e3nn forces to 1.7 × 10−14 eV Å
+−1 for 7net-nano-5.5 and 7net-omni and
+to (1.3–2.8) × 10−8 eV Å
+−1 for 7net-0 and its multi-fidelity counterpart 7net-mf-0 [13] (evaluated in
+its PBE modality). The cause of the larger difference for the latter two models was not identified.
+Differences between fp32 implementations.
+In direct fp32 comparisons with e3nn (5632-
+atom electrolyte, 352 atoms for 7net-omni), the maximum force difference of JET-MLIPs kernel
+only is (1.00–1.18)×10−5 eV Å
+−1, which is 1.7 to 4.3 times the (2.3–6.4)×10−6 eV Å
+−1 of FlashTP,
+cuEquivariance and OpenEquivariance. Its energies agree with e3nn within 1.7 × 10−8 eV atom−1
+and its stresses within 1.0 × 10−8 eV Å
+−3. Against fp64, however, JET-MLIPs is as accurate as
+e3nn (Table S3). The fp32 rounding of e3nn itself is approximately 10−5 eV Å
+−1 in the maximum,
+comparable to the JET-MLIPs–e3nn difference, so that direct fp32 differences reflect rounding in
+both implementations and cannot identify which is more accurate.
+Single-point accuracy against fp64.
+Table S3 lists the rms and maximum force-component
+errors and the per-atom energy errors underlying main Sec. 3.1 and main Table 1, and Fig. S2a,b
+shows the force-error distributions for 7net-nano-5.5 and 7net-omni. At the total energy of the
+5632-atom cell (−3.2 × 104 eV), one fp32 unit in the last place (ulp) [14] is 1.95 × 10−3 eV or
+3.5 × 10−7 eV atom−1. Across SevenNet, NequIP-OAM and Nequix, the rms energy errors remain
+near this resolution limit. In SevenNet, they are (1.0–3.4) × 10−7 eV atom−1 for JET-MLIPs kernel
++ table and (0.93–3.3) × 10−7 eV atom−1 for fp32 e3nn. The sole deviation is a nearly constant
+offset of approximately −6 × 10−7 eV atom−1 (1.7 ulp) for JET-MLIPs kernel + table in NequIP-
+OAM L. This offset vanishes when the table is evaluated in fp64 and leaves the forces unchanged.
+In MACE and EquFlash, fp32 summation of atomic energies elevates the baseline energy errors to
+80–800 ulp and 5 ulp, respectively, while JET-MLIPs remains within 1.01 times the error of the
+existing backend.
+For the forces of SevenNet, FlashTP matches fp32 e3nn in rms error and agrees within 8% in
+maximum error. The LAMMPS runs with D3 use fp64 e3nn plus fp64 s-dftd3 [15] as reference
+(Fig. S2a,b). Against this reference, both JET-MLIPs kernel + table with JET-D3 and upstream
+e3nn with upstream D3 remain within 0.99–1.05 times the rms error of fp32 e3nn, and both D3
+9
+
+
+implementations alone differ from s-dftd3 by 4.4×10−8 eV Å
+−1 rms. EquFlash V2 lacks an fp64 ref-
+erence even at 352 atoms and was therefore compared directly with its existing fp32 TP-accelerated
+backend. The rms and maximum force differences are 1.49 × 10−6 eV Å
+−1 and 1.13 × 10−5 eV Å
+−1,
+and the rms energy difference is 1.49 × 10−6 eV atom−1, which is comparable to the fp32 rounding
+error of EquFlash V1.
+In the remaining families, single-point maximum force errors are larger (1.1×10−4 eV Å
+−1 in the
+5632-atom cell against (1.2–1.5) × 10−5 eV Å
+−1 in SevenNet). They originate from each family’s
+ASE interface, which constructs edge vectors from fp32 positions. Across a periodic boundary,
+subtracting coordinates of magnitude L rounds an edge vector by half an ulp of L (1.9 × 10−6 Å at
+L = 38.7 Å and 4.8 × 10−7 Å at L = 15.4 Å). In MACE, NequIP-OAM and Nequix, this rounding
+concentrates the maximum error on atoms possessing a bond shorter than 1.75 Å across a periodic
+boundary. In the 5632-atom cell, the maximum occurs on such an atom in all ten frames, whereas
+the largest error among the remaining atoms is 2 to 4 times smaller. JET-MLIPs receives identical
+edge vectors and exhibits the same maxima. In contrast, the LAMMPS interfaces construct edge
+vectors from fp64 positions, so this artifact does not arise in MD.
+Table error against size N.
+For a cubic Hermite table, the interpolation error is bounded
+by h4 max |W (4)
+c
+|/384 in Wc(r) and by
+√
+3 h3 max |W (4)
+c
+|/216 in W ′
+c(r). These bounds fall 16-fold
+and 8-fold per doubling of N, and the measured force error falls accordingly until it reaches the
+fp32 rounding floor (main Fig. 3a,b and Fig. S3a,b). SevenNet and the other families converge to
+their fp32 floors by N = 1024–2048. In SevenNet, the errors over N = 2048–8192 remain within
+0.94–1.06 times the rms error and 0.85–1.22 times the maximum error of fp32 e3nn. The exception
+is MACE-MP-0 medium, whose rms error is 1.21 times the floor at N = 2048 and converges at
+N = 4096 (Table S3). The tabulated convolution time increases by 6–15% from N = 256 to 8192.
+Since the compiled table kernel supports fp32 only, isolated table accuracy was evaluated in
+fp64 by applying the same cubic Hermite formula in PyTorch to an fp64 table in place of the radial
+MLP. On the onset-aligned grid, the isolated table force error decreases eightfold per doubling of N
+(Fig. S2c–e). At N = 2048, it reaches (0.23–1.6)×10−7 eV Å
+−1 in rms and (0.23–1.8)×10−6 eV Å
+−1
+in maximum across the four SevenNet models, lying 9–55 and 9–38 times below the fp32 floor,
+respectively. In fp32, JET-MLIPs kernel + table differs from JET-MLIPs kernel only by at most
+(6.9–10) × 10−6 eV Å
+−1 in a force component and by (0.7–2.1) × 10−8 eV atom−1 in energy at
+N = 2048 (main Fig. 3c). Across ten MD frames each of LiCoO2 (360 atoms), diamond Si (216
+atoms) and amorphous SiO2 (560 atoms), both JET-MLIPs modes remain within 0.93–1.07 times
+the rms error and 1.6 times the maximum error of fp32 e3nn, while the isolated fp64 table error
+lies 43–188 times below the fp32 floor (Table S4).
+Determinism.
+The forward pass of the JET-MLIPs convolution accumulates without floating-
+point atomics and is deterministic across all five families, whereas atomic additions in the backward
+pass render the forces nondeterministic. On the ten 5632-atom electrolyte frames, repeated evalua-
+tions of JET-MLIPs kernel + table differ by at most (1.7–2.4)×10−6 eV Å
+−1 in any force component,
+or by up to 2.6 × 10−6 eV Å
+−1 when the kernel-only variants are included. The corresponding dif-
+ferences are (3.1–5.9) × 10−6 eV Å
+−1 for fp32 e3nn (7net-nano-5.5, 7net-nano-6.0 and 7net-0) and
+(3.6–6.4) × 10−6 eV Å
+−1 for FlashTP (all four models). Repeated e3nn and FlashTP evaluations
+can also vary by one ulp in total energy. Across the remaining eleven models, JET-MLIPs kernel
++ table likewise exhibits smaller run-to-run force differences than the existing fp32 TP-accelerated
+backends ((1.1–5.5)×10−6 eV Å
+−1 against (1.4–21)×10−6 eV Å
+−1, Table S3). Residual energy vari-
+10
+
+
+ations of up to 13 ulp in MACE originate from nondeterministic GPU scatter_add summation
+of atomic energies within MACE rather than from the convolution. Overall, JET-MLIPs satisfies
+the single-call precision budget of main Sec. 2.4 across all 15 models, with the energy offset of
+NequIP-OAM L as the sole exception.
+S3.2
+MD validation
+Run-to-run divergence.
+For 7net-nano-5.5, we ran three 10-ps NVE trajectories with upstream
+FlashTP and three with JET-MLIPs kernel + table from the identical equilibrated 300 K state
+(positions and velocities) of the 5632-atom electrolyte (Table S5b). The runs used a 0.5 fs timestep
+without D3 and saved thermodynamic output every 10 steps and positions every 100 steps. Mixed
+backend pairs diverge at the same rate as same-backend pairs, with RMSD e-fold times of 109–
+115 fs. Over 2–10 ps (eight 1-ps blocks), the temperatures span 302.57–303.13 K for FlashTP and
+302.67–303.25 K for JET-MLIPs, with standard errors of 0.12–0.26 K. Over the same interval, the
+potential energies agree within 8.9 × 10−5 eV atom−1, the pressures span 12,521–12,703 bar and the
+energy drift remains within 1.0 × 10−4 meV atom−1 ps−1.
+Energy conservation over 100 ps and 2 ns.
+For 7net-nano-5.5 and 7net-0, each model was ini-
+tialized on the intact 5632-atom cell by minimization and 10 ps of NVT at 300 K. We then ran 100 ps
+of NVE at 0.5 fs without D3 with upstream FlashTP, JET-MLIPs kernel only and JET-MLIPs ker-
+nel + table (Table S5a and Fig. S4). Every run drifts by at most 3×10−5 meV atom−1 ps−1, or less
+than 3×10−6 eV atom−1 over 100 ps, with no systematic sign. Extending the 7net-nano-5.5 runs to
+2 ns with both JET-MLIPs modes (Fig. S5) completes without atom loss and exhibits the same tem-
+perature increase of 3–4 K attributable to continued structural relaxation at constant total energy.
+Over 2 ns, the total-energy drift is 1.7 × 10−7 (kernel + table) and −1.7 × 10−6 meV atom−1 ps−1
+(kernel only). The accumulated change of the latter (3.4 µeV atom−1) remains comparable to the
+rms fluctuation of 2.7 µeV atom−1 about the linear fit.
+Thermodynamic and structural properties.
+Over the second half of the 100-ps runs (Ta-
+ble S5a), the three backends agree within 1.5 × 10−4 eV atom−1 in potential energy, 1.1 K in tem-
+perature and 0.4% in pressure. The largest discrepancy reflects the exchange between potential
+and kinetic energy at constant total energy (2∆Epot/3kB ≈1.2 K). A repeated run of JET-MLIPs
+kernel + table from the same state differs by up to 5×10−5 eV atom−1, 0.4 K and 0.9% in pressure.
+Kernel only and kernel + table differ by at most 6 × 10−5 eV atom−1, 0.5 K and 0.4%, indicating
+no tabulation bias above the run-to-run divergence. The first Li–O and Li–F RDF peaks agree
+within one bin of 0.025 Å, and the coordination numbers integrated to 2.7 Å agree within 0.06
+(Fig. S4c,d,g,h). The large positive pressures (12500 and 8400 bar) result from omitting D3 at
+the volume equilibrated with 7net-0 plus D3. The sublinear Li MSD over 100 ps (Fig. S4b,f) is
+dominated by individual hops and is not used as an equivalence metric.
+NVE drift of the other families.
+We also measured the NVE energy drift of the other families
+on the intact 5632-atom cell (Sec. S1.1). Each trajectory was equilibrated by 10 ps of NVT at 300 K
+(Nosé–Hoover thermostat, 0.05 ps damping) using one of three initial velocity seeds. Velocities
+were then reinitialized at 300 K with a fixed seed prior to NVE integration, using a 0.5 fs timestep
+throughout. The mean temperature of the NVE runs is 295–306 K.
+In the 10 ps runs, MACE-MP-0 medium drifts by −1.4 × 10−4 to 2.7 × 10−4 meV atom−1 ps−1
+with JET-MLIPs kernel + table and by −1.6 × 10−4 to 2.4 × 10−4 meV atom−1 ps−1 with cuEquiv-
+ariance. NequIP-OAM M drifts by 3.4 × 10−5 to 1.5 × 10−4 meV atom−1 ps−1 with JET-MLIPs
+11
+
+
+kernel + table and by −3.7 × 10−5 to 1.9 × 10−4 meV atom−1 ps−1 with OpenEquivariance. The
+seed-to-seed ranges of these 10 ps runs are 1.2 × 10−4 to 4.1 × 10−4 meV atom−1 ps−1 wide and
+set the resolution of the comparison. This resolution is approximately ten times coarser than the
+bound of the 100 ps SevenNet runs (Sec. S3.2).
+With JET-MLIPs kernel + table, 10 ps runs of nequix-mp-1 and EquFlash V1 with three seeds
+drift by −1.2× 10−4 to 1.2× 10−4 and by −1.4× 10−4 to 6.3× 10−6 meV atom−1 ps−1, respectively.
+The 100 ps runs (one seed) drift by −7.1×10−5, −1.5×10−5 and −1.2×10−5 meV atom−1 ps−1 for
+MACE-MP-0 medium, NequIP-OAM M and nequix-mp-1, respectively. The standard deviation of
+the total energy is (2.3–3.7) × 10−3 meV atom−1 in every run.
+12
+
+
+S4
+Performance, memory and MD integration
+This section supports the performance results of Secs. 3.2–3.5. It covers additional SevenNet
+backends and neighbor-list rebuilds, JET-D3, step timelines, model-call scaling, MD integration,
+larger cells and dense solids, memory behavior and consumer-GPU benchmarks. The run protocol
+and memory definitions are given in Secs. 2.6 and S1.3.
+S4.1
+Additional SevenNet backends and neighbor-list rebuilds
+Main Table 2 compares each model with its upstream model and its existing TP-accelerated
+backend, and Fig. S9c presents the additional SevenNet backends. The unaccelerated e3nn back-
+end executes on the GPU without specialized TP kernels, and FlashTP uses the pair style of up-
+stream SevenNet. The cuEquivariance and OpenEquivariance backends use ML-IAP with Kokkos,
+upstream SevenNet 0.13.0 and upstream D3, a combination referred to below as the upstream
+ML-IAP deployment. Both JET-MLIPs modes execute through e3gnn or through the JET-MLIPs
+ML-IAP wrapper (Sec. S2.5, hollow bars in Fig. S9c).
+Against upstream FlashTP without D3, JET-MLIPs kernel + table is 6.3–12.1× faster and JET-
+MLIPs kernel only through e3gnn is 1.9–4.6× faster across the four SevenNet models (Fig. S9c).
+Among the upstream backends, cuEquivariance is the fastest except for 7net-nano-5.5, where
+OpenEquivariance is slightly faster (19.16 against 19.94 ms). Across the repeated runs of main
+Table 2 and Fig. S9c, the max–min spread of the rebuild-free step time remains at most 3.4% of
+the median for SevenNet. The exceptions are cuEquivariance for 7net-nano-5.5 (10%, with runs
+clustered near 18.1 and 20.0 ms) and for 7net-nano-6.0 (5.2%). For the other four families, the
+spread is at most 0.9% for JET-MLIPs and 0.6% for the existing TP-accelerated backends, except
+7.2% for the existing TP-accelerated backend of NequIP-OAM S.
+Neighbor-list rebuilds.
+The rebuild penalty of upstream cuEquivariance (Sec. 3.2) appears in
+the mean step time including rebuilds. Without D3, including the 9–10 rebuilds of the electrolyte
+in the 450 timed steps raises its mean step time from 19.94, 21.11, 45.30 and 187.9 ms step−1 to
+33.33, 36.35, 62.27 and 397.3 ms step−1 for 7net-nano-5.5, 7net-nano-6.0, 7net-0 and 7net-omni,
+respectively. The other backends of Fig. S9c remain within 0.7 ms of their rebuild-free values.
+MACE’s existing TP-accelerated backend uses the same cuEquivariance library and shows no such
+penalty, as its mean step time including rebuilds remains within 0.6 ms of the rebuild-free time for
+the four MACE models. Given this contrast, the penalty appears specific to the upstream SevenNet
+integration, and including rebuilds would further increase the speed-ups reported in Table 2.
+This penalty grows with system size. In the size scans, which use the first run per size, the cost
+per rebuild is (tall −tpure) × 450/Nrebuild, where tall is the mean step time including rebuilds, tpure
+is the rebuild-free step time and Nrebuild is the number of rebuilds in the 450 timed steps. At 5632
+atoms, each rebuild costs 0.61, 0.75, 0.86 and 9.5 s for 7net-nano-5.5, 7net-nano-6.0, 7net-0 and
+7net-omni, respectively. At 45,056 atoms, it reaches 4.0 s for 7net-nano-5.5, 4.5 s for 7net-0 and
+4.7 s for 7net-nano-6.0. For 7net-omni, it reaches 16.1 and 27.5 s at 11,264 and 22,528 atoms. The
+solid scans involve no neighbor-list rebuilds.
+S4.2
+JET-D3, a GPU dispersion correction
+JET-D3 (pair_style jet/d3) implements the D3(BJ) dispersion correction as a LAMMPS
+pair style in JET-MLIPs and prevents dispersion evaluation from dominating the MD step once
+13
+
+
+the MLIP is accelerated. It is independent of the model family, although all D3 timings below use
+the SevenNet models, and upstream D3 denotes SevenNet’s pair_style d3.
+Method.
+Atom pairs are processed in 32 × 32 tiles with one warp per tile, and each unordered
+pair is visited once. In simulation cells that are at least 1.5 cutoffs long in every periodic direction,
+the atoms are sorted into spatial bins, and tiles whose atom pairs cannot lie within the cutoff are
+skipped. The coordination-number-dependent C6 interpolation is factorized per atom and partner
+type, which reduces a pair to approximately 10 FMA instead of a 5×5 reference loop with a division.
+Buffers are ordinary device allocations, whereas the upstream code uses unified memory per atom.
+D3 executes on an independent CUDA stream. When combined with e3gnn, it is launched prior
+to edge construction, enabling concurrent execution so that dispersion evaluation does not serialize
+with the convolution.
+Agreement with upstream D3.
+JET-D3 agrees with upstream D3 at 5632, 11,264 and 22,528
+atoms within |∆E|/N ≤1.4×10−9 eV atom−1, |∆P| ≤8.9×10−4 bar and |∆F| ≤1.2×10−7 eV Å
+−1.
+The force difference lies an order of magnitude below the fp32 force spread. Both implementations
+differ from the fp64 reference s-dftd3 by 4.4 × 10−8 eV Å
+−1 rms (Sec. S3.1).
+Step time with D3.
+Including D3 increases the speed-ups of JET-MLIPs kernel + table over
+the upstream SevenNet backends. They reach 22.4, 21.0, 12.5 and 4.8× against cuEquivariance
+and 26.2, 26.1, 14.9 and 8.8× against FlashTP for 7net-nano-5.5, 7net-nano-6.0, 7net-0 and 7net-
+omni, respectively (Fig. S9d). JET-D3 adds only 2.6–2.7 ms step−1, whereas upstream D3 adds
+119–130 ms step−1 to cuEquivariance and 123–186 ms step−1 to FlashTP. Consequently, upstream
+FlashTP with D3 spends 76% of its 7net-nano-5.5 step time in dispersion evaluation.
+Standalone scaling.
+In standalone D3 benchmarks on electrolyte replicas (first run per size, D3
+settings of Sec. S1.1), JET-D3 takes 3.16, 7.24 and 18.8 ms step−1 at 5632, 11,264 and 22,528 atoms,
+respectively. Upstream D3 takes 92.2, 145 and 926 ms step−1, which corresponds to speed-ups of
+29, 20 and 49×. Over these three sizes, the device memory of JET-D3 remains nearly constant at
+533–545 MiB, whereas upstream D3 requires 783, 1295 and 3471 MiB. At 45,056 atoms, upstream
+D3 terminates with cudaErrorInvalidAddressSpace, whereas JET-D3 scales to 360,448 atoms in
+499 ms step−1 and 797 MiB.
+S4.3
+Step timeline and convolution blocks
+Figure S6a,b presents Nsight Systems timelines over the last 50 of 60 NVE steps with D3.
+Upstream FlashTP uses 52 and 91 ms of GPU kernel time per step for 7net-nano-5.5 and 7net-0,
+of which D3 accounts for 31 and 30 ms and the TP kernels for 12.5 and 44 ms. The host issues
+500 and 825 launches per step, accounting for the remainder of the wall-clock steps of 149.5 and
+197.7 ms. These wall-clock times are five-run medians of the mean step time including rebuilds
+with spreads of 13–15%, while the rebuild-free medians of the same runs are 162.2 and 203.6 ms.
+With JET-MLIPs (Fig. S6c,d), the host issues one CUDA-graph launch and four kernel launches
+per step, rendering the step GPU-bound with 0.8–1.0 ms of idle time. GPU kernel time is 10.4 and
+32.0 ms in kernel-only mode and 4.9 and 12.4 ms with the table, of which the convolution takes
+1.9 and 7.3 ms with the table. D3 accounts for 1.6–1.9 ms, the GPU edge build for 0.06 ms and
+the remaining 290 and 530 PyTorch and cuBLAS kernels for 1.3 and 3.5 ms. After tabulation,
+14
+
+
+the remaining modules of 7net-nano-5.5 excluding D3 (1.4 ms) thus approach three quarters of its
+convolution time (1.9 ms).
+Figure S9a,b reports the execution time and peak allocation of the convolution blocks. The e3nn,
+FlashTP, cuEquivariance and OpenEquivariance blocks operate on precomputed edge embeddings,
+whose evaluation requires 1.0–2.6 ms once per model call and is excluded. The JET-MLIPs blocks
+evaluate the edge geometry inside the kernel (using split in kernel-only mode).
+With e3nn,
+FlashTP, cuEquivariance and OpenEquivariance, the convolution blocks account for 73–98% of a
+model call for 7net-nano-5.5 and 7net-0 when the edge embedding is counted once (call times in
+Fig. S7). With JET-MLIPs, this fraction decreases to 67–85% (kernel only) and 36–53% (kernel
++ table). After tabulation, the remaining modules thus account for 47–64% of the model call,
+consistent with the shift noted in Sec. 3.3. Replacing only the e3nn TP with FlashTP reduces the
+convolution time of 7net-nano-5.5 from 82.8 to 18.7 ms. The unfused TP and aggregation therefore
+account for at least three quarters of that time despite representing the smaller share of arithmetic
+(Sec. 2.2), indicating that their cost is governed by memory traﬀic rather than arithmetic.
+For MACE, Nsight Systems profiles of the 5632-atom electrolyte on the H200 with N = 4096
+show that the fused convolution takes 65% of GPU kernel time per step for MACE-MP-0 medium
+(6.4 of 9.7 ms) and 44% for MACE-MP-0 large (5.7 of 13.0 ms). In these profiles, the species-
+grouped self-connection kernel of Sec. 2.5 was enabled.
+S4.4
+Model-call scaling
+The model-call scan of Sec. 3.5 replicates the 5632-atom cell until each backend exceeds GPU
+memory, establishing the capacity limits of the remaining SevenNet backends (Fig. 6a–d). For 7net-
+nano-5.5, FlashTP and OpenEquivariance accommodate 180,224 atoms and e3nn 45,056 atoms. For
+7net-0, FlashTP and OpenEquivariance accommodate 90,112 atoms, matching cuEquivariance,
+while e3nn reaches 22,528 atoms. For 7net-omni, the TP accelerators accommodate 22,528 atoms,
+whereas e3nn exceeds GPU memory at 5632 atoms. All these capacities remain below those achieved
+by JET-MLIPs kernel + table in Sec. 3.5.
+In the model-call timings from the same scan, JET-MLIPs kernel + table achieves the shortest
+model-call time at every size across all four SevenNet models, including 7net-nano-6.0 with its
+longer cutoff (Fig. S7). At 5632 atoms, it requires 6.4, 14.9 and 67.7 ms for 7net-nano-5.5, 7net-
+0 and 7net-omni, respectively. JET-MLIPs kernel only outperforms FlashTP throughout but is
+slower than cuEquivariance for 7net-0 (32.1 against 30.0 ms) and 7net-omni (215 against 148 ms).
+Against JET-MLIPs kernel only, the table shortens the call at 5632 atoms by 3.2× for 7net-omni,
+2.2× for 7net-0 and 1.7× for 7net-nano-5.5, which is the range quoted in Sec. 3.3.
+S4.5
+MD integration: ablation and share of the step
+Ablation.
+In the ablation study, graph replay, GPU edge construction and D3 overlap were
+disabled individually in e3gnn with D3 enabled (Fig. S9g, medians of three runs). Benchmarks
+used a timing-only input with a 0.1 fs timestep and fix nve/limit 0.01 to suppress neighbor-list
+rebuilds. GPU edge construction provides the largest speed-up, as disabling it increases the 7net-
+nano-5.5 table step from 6.24 to 11.07 ms. Graph replay reduces step time by 2.7–8.7% with the
+table and by 2.6–3.5% with kernel only for the three smaller models, while D3 overlap reduces step
+time by 1.7–6.8% with the table for the three smaller models. Outside SevenNet, enabling graph
+replay in the JET-MLIPs ML-IAP wrapper reduces the 352-atom EquFlash V1 step time by 20%
+(from 74.0 to 59.0 ms step−1) and lowers whole-GPU memory from 4155 to 3347 MiB.
+15
+
+
+Kernel-attributable speed-up.
+To separate kernel performance from MD integration, we ex-
+ecuted JET-MLIPs kernel only inside the upstream SevenNet ML-IAP deployment (Sec. S4.1). It
+requires 14.04, 15.99, 44.93 and 243.5 ms step−1 for 7net-nano-5.5, 7net-nano-6.0, 7net-0 and 7net-
+omni, respectively, corresponding to 1.42, 1.32, 1.01 and 0.77 times the speed of cuEquivariance
+and 1.36, 1.41, 1.12 and 1.34 times that of OpenEquivariance. For 7net-omni, this deployment
+incurs a 34.0 ms overhead relative to e3gnn (209.5 ms step−1), of which Nsight Systems attributes
+26.1 ms (77%) to Kokkos kernels that pack and unpack ghost-atom data.
+Small-cell floor of the upstream step.
+Profiling 7net-nano-5.5 at 360 atoms (LiCoO2) and
+5632 atoms (electrolyte) isolates two fixed costs behind the small-cell floor of main Sec. 3.4. First,
+the upstream ML-IAP deployment exchanges ghost-atom features in every layer without graph
+replay. Relative to e3gnn, this exchange adds 5.4–6.9 ms per step at 360 atoms and 5.4–5.5 ms at
+5632 atoms, of which approximately 3.7 ms arises from 60 Kokkos ghost-exchange kernels. Second,
+the eager cuEquivariance model is host-bound. At 360 atoms, its 13.7–13.8 ms step occupies the
+GPU for only 6.1 ms while the host issues 587 model kernels, and step time remains near 14 ms up
+to 1152 atoms for both nano models. Through e3gnn, JET-MLIPs kernel + table eliminates both
+overheads and requires 1.25 and 3.49 ms step−1 at the two sizes. The JET-MLIPs ML-IAP wrapper
+likewise avoids them by folding ghost atoms into their owners and replaying the call as a single
+graph, leaving a residual overhead of 0.4–1.1 ms step−1 over e3gnn due to host synchronizations
+and ML-IAP input preparation.
+NequIP-OAM GPU time and wrapper control.
+In Nsight Systems traces of the 5632-atom
+electrolyte (last 60 of 160 steps), JET-MLIPs kernel + table lowers GPU busy time relative to
+OpenEquivariance from 5.47 to 1.60 ms for NequIP-OAM S (3.4×) and from 43.4 to 11.4 ms for
+M (3.8×). Dense matrix products, which include the radial MLP, account for 25% (1.36 ms) and
+36% (15.6 ms) of the OpenEquivariance GPU time for S and M, respectively. To isolate kernel
+performance from MD integration, OpenEquivariance was also evaluated inside the same JET-
+MLIPs CUDA-graph wrapper, requiring 3.8, 37.7 and 125.7 ms step−1 for NequIP-OAM S, M and
+L compared with 2.0, 11.7 and 37.9 ms step−1 for JET-MLIPs kernel + table (rebuild-free medians
+of three runs, same-harness column of main Table 2).
+S4.6
+System size and dense solids
+To test scaling across materials (main Sec. 3.4 and main Fig. 5), we compared the electrolyte
+with LiCoO2, diamond Si and amorphous SiO2. Their atomic densities are 0.097, 0.124, 0.050 and
+0.070 atom Å
+−3, respectively. The scans use the cells of Sec. S1.1 and rebuild-free timings of the
+first run (Sec. S1.3). The static accuracy of SevenNet in these solids is given in Table S4.
+The power-law fits log t = α log N + c (Fig. S8) use ordinary least squares over the points with
+N ≥4000 atoms and require at least three such points. LiCoO2, which has only two, and the other
+scans below this threshold receive no fit. Standard errors are estimated from residuals with n −2
+degrees of freedom and exclude run-to-run variation. Including the cells below 4000 atoms lowers α
+to 0.28–1.00 because of the fixed per-step overhead. In contrast, the slope between the two largest
+sizes approaches linearity (for example, 0.95 for 7net-nano-5.5 with cuEquivariance in Si between
+125,000 and 262,144 atoms).
+16
+
+
+S4.7
+Memory:
+backward variants and limits of the existing TP-accelerated
+backends
+Table S6 compares the kernel-only backward variants of SevenNet (recompute and the default
+split, Sec. S2.2) with JET-MLIPs kernel + table. Relative to recompute, split reduces MD step
+time by 7.5% for 7net-omni and 3.8% for 7net-0 while producing no measurable change for the two
+nano models. Its 256 B-per-edge buffer increases model-call memory for 7net-nano-5.5 by 36% at
+5632 atoms and 55% at 360,448 atoms (12.2 against 7.9 GiB, main Fig. 6a). For 7net-nano-6.0,
+this buffer halves the largest accommodated system size from 2,883,584 to 1,441,792 atoms. The
+table needs neither per-edge MLP storage nor MLP recomputation. It adds only the table itself
+(17–227 MiB per model) and a transient harmonics-gradient buffer (Sec. S2.3). It fits the same
+largest systems as recompute and runs MD 2.5–3.3× faster than split.
+In the SevenNet LAMMPS scans, cuEquivariance encounters an out-of-memory failure at
+360,448 atoms for the two nano models, 152,064 for 7net-0 and 45,056 for 7net-omni. Its largest
+accommodated LAMMPS sizes (152,064, 45,056 and 22,528 atoms) remain at or below those of
+the model-call scan (180,224, 90,112 and 22,528 atoms, Sec. S4.4), consistent with the additional
+memory required for ghost atoms and ML-IAP buffers. For the other four families, Table S7 lists
+the OOM limits and the whole-GPU memory shares behind the 4–55% range of main Sec. 3.5. In
+the 5632-atom cell, the existing TP-accelerated backend of EquFlash V1 already consumes 94% of
+the H200 memory (whole-GPU peak, not listed in Table S7).
+S4.8
+Consumer GPU
+On the 12 GB RTX 4070 SUPER under WSL2, we benchmarked SevenNet (Fig. S9e), MACE
+and NequIP-OAM (Fig. S9f) on the 5632-atom electrolyte, whereas Nequix and EquFlash were not
+evaluated on this GPU. Reported step times are means including rebuilds, taken as medians over
+three runs (seven for NequIP-OAM).
+The SevenNet benchmarks underlie the consumer-GPU throughput rates of main Sec. 3.5. A
+run is classified as out of memory when whole-GPU usage exceeds 11,800 MiB of 12,282 MiB, prior
+to WSL2 spilling to host memory. Both JET-MLIPs modes execute 7net-nano-5.5 and 7net-0 up to
+the largest system tested (45,056 atoms), and accommodate 7net-omni up to 11,264 atoms before
+failing at 22,528 atoms. Among upstream backends, only FlashTP accommodates 7net-0 at 5632
+atoms, while neither FlashTP nor cuEquivariance accommodates 7net-omni. OpenEquivariance,
+which already exceeds memory for 7net-0, was not evaluated for 7net-omni. All upstream backends
+accommodate 7net-nano-5.5 at 11,264 atoms and fail at 22,528 atoms, while FlashTP fails for
+7net-0 at 11,264 atoms. With JET-D3, the 5632-atom kernel + table step requires 13.62, 34.92
+and 240.5 ms step−1 for 7net-nano-5.5, 7net-0 and 7net-omni, representing an increment of 6.7–
+6.9 ms step−1 over the D3-free runs. Upstream pair_style d3 was not benchmarked on this GPU
+because it required several seconds per step under WSL2 compared with 0.12–0.19 s on the H200.
+For MACE and NequIP-OAM, both backends execute through ML-IAP, with N = 4096 for
+MACE. The existing TP-accelerated backend cannot accommodate any of the three MACE models
+or NequIP-OAM L, whereas JET-MLIPs kernel + table is 3.3 and 3.8× faster for NequIP-OAM
+S and M. On the 352-atom cell, JET-MLIPs kernel + table reproduces the forces of the exist-
+ing fp32 backend of NequIP-OAM within (1.15–1.30) × 10−5 eV Å
+−1. Whole-run peak PyTorch
+allocations of JET-MLIPs kernel + table are 735, 3094 and 1480 MiB for MACE-MP-0 medium,
+MACE-MPA-0 medium and MACE-MP-0 large and 202, 656 and 1413 MiB for NequIP-OAM S,
+M and L, compared with 677 and 6015 MiB for OpenEquivariance on NequIP-OAM S and M. The
+OpenEquivariance step time for NequIP-OAM M was measured under the default allocator and
+17
+
+
+decreases to 121.9 ms step−1 when the PyTorch allocator is capped at 80% of GPU memory.
+18
+
+
+S5
+Application examples
+This section provides simulation and analysis details for the two transport applications of main
+Sec. 3.6 and main Tables 3 and 4. Experimental values serve only for comparison and were used
+neither to fit nor to select inputs.
+Shear viscosity of carbonate liquids.
+The three simulation cells contain pure EMC (670
+molecules, 10,050 atoms), a solution of 65 LiPF6 in 292 EC and 440 EMC (10,040 atoms) and
+a solution of 148 LiPF6 in the same solvent (10,704 atoms). The solvent has an EC:EMC ratio
+of 3:7 by volume, corresponding to 36 wt% EC compared with 30 wt% in the measured 1 M
+electrolyte used for comparison [16]. At the mean NPT volumes, the salt concentrations are 0.94
+and 2.02 mol L−1 and the densities are 1.179 and 1.280 g cm−3. Simulations were performed with
+7net-nano-6.0 plus D3 (e3gnn, kernel + table, JET-D3) at 298.15 K with a 1 fs timestep. Each liquid
+was equilibrated for 1 ns in NPT and subsequently sampled in three NVT production replicas of
+10 ns.
+The shear viscosity was evaluated from the Green–Kubo integral over five shear-stress compo-
+nents sampled every 2 fs and averaged over six blocks of 1667 ps in each replica. Viscosity values
+were extracted at integration cutoffs of 50 ps for pure EMC, 100 ps for the 0.94 mol L−1 solution
+and 150 ps for the 2.02 mol L−1 solution, with uncertainties reported as standard errors over the
+three replicas. All 148 PF−
+6 anions in the 2.02 mol L−1 cell remained intact during production. In
+a 50 ps NVE verification at 1 fs with D3 on the 0.94 mol L−1 cell (mean temperature 300.7 K), the
+energy drift remained at 2.8 × 10−4 meV atom−1 ps−1.
+Li diffusion analysis in Li6PS5Cl.
+For the Li diffusion coeﬀicients of main Sec. 3.6, the MSD
+was evaluated from unwrapped Li coordinates saved every 1 ps, with every frame used as a time
+origin. The displacement of the Li center of mass was subtracted prior to MSD evaluation. A
+trajectory was accepted when the lag time to reach 14 Å
+2 did not exceed one quarter of the run
+length. The relative standard deviations follow He et al. (cited in the main text) as 3.43/√Neff +
+0.04. Here Neff is the maximum MSD in the fit window multiplied by the number of Li atoms and
+divided by a2, where a is the nearest-neighbor distance of the Li 24g sites (3.13–3.14 Å). Across
+the ten trajectories (T = 300–400 K, x = 0.25–0.615), the lattice parameter of the fixed production
+cell spans 9.751–9.779 Å and the production runs last 4.5–20.0 ns. The MSD fit windows range
+from 161–2622 ps at 400 K to 3796–10000 ps at 300 K, and the relative standard deviations are
+5.2–6.7%. A consistency check at 400 K and x = 0.615 repeated the run with FlashTP using the
+same model, JET-D3, initial structure and analysis. Its mean NPT volume is 201,592 Å
+3, compared
+with 201,604 Å
+3 for JET-MLIPs.
+Application-cell timing and memory.
+Step times on both application cells are shown in
+Fig. S9d and were measured with the constant-volume production inputs (1 fs for the electrolyte
+and 2 fs for Li6PS5Cl) as medians over three runs. Peak GPU memory is 82.9, 12.8 and 1.3 GiB
+with e3nn, FlashTP and JET-MLIPs kernel + table for the electrolyte and 37.4, 5.4 and 1.2 GiB
+for Li6PS5Cl.
+S6
+Supported layouts and limits
+The kernels support path-and-channel TPs with lmax ≤4 and channel multiplicities in multiples
+of 8 up to 128 per layer, including both parities of a degree in 7net-omni. Wider layers require
+19
+
+
+adapter splits (two 128-channel halves for 256-channel MACE-MP-0 large and 32-channel slices for
+256-channel EquFlash). The kernel-only mode supports SevenNet’s Bessel(8) basis and two hidden
+layers of 64 units, whereas the table kernel accepts radial functions of edge length and element pair.
+Execution is restricted to precompiled layer shapes. The released shapes of the five families are
+compiled ahead of time for the shared-memory and register limits of the build GPU (Sec. S2.3),
+and supporting a new shape requires rebuilding the library. Graph replay is restricted to a single
+MPI rank, and multi-GPU execution was not benchmarked.
+For MACE-MPA-0 and MACE-OMAT-0, whose radial transform depends on the element pair,
+the table kernel stores one table per unordered pair of the elements present. These tables occupy
+112 MiB per pair across the two layers at N = 4096 (4NW fp32 values per node, NW = 512 and
+1280). The six elements of the electrolyte yield 21 unordered pairs and 2352 MiB, accounting for
+most of the difference between the 3.07 GiB whole-run peak of these models and the 0.76 GiB of
+MACE-MP-0 medium, which requires a single table set (main Table 2). This memory scales as
+s(s + 1)/2 with the number s of elements present.
+20
+
+
+Supplementary tables
+Table S1: Per-edge arithmetic of the deployed models. Layer-wise input irreducible repre-
+sentations (irreps), live tensor-product (TP) paths retained by the gate, radial-MLP output widths
+NW and per-edge fused multiply-add (FMA) counts of the radial MLP and TP for three SevenNet
+checkpoints. For comparison, all convolution paths are listed for MACE-MP-0 medium (NB = 10,
+three hidden layers of 64 units) and NequIP-OAM M (NB = 8, one hidden layer of 128 units). The
+radial-MLP count is NBH +(nh −1)H2 +HNW (main Sec. 2.2), and the TP count is ∑
+p fp ml1(p),
+where fp is the number of nonzero Clebsch–Gordan coeﬀicients (termed fibers, Fig. S1b,c) of path
+p, each requiring one FMA per channel. Consequently, the radial MLP dominates whenever a path
+averages fewer than H fibers. Irreps are denoted m × lp for m channels of degree l and parity p (e
+even, o odd). The SO(3) model 7net-0 assigns even parity (e) to all irreps without inversion parity.
+Overall model attributes are summarized in Table S2.
+model
+layer
+input irreps
+paths
+NW
+MLP FMA
+TP FMA
+7net-nano-5.5 [17]
+L0
+32 × 0e
+3
+96
+10,752
+288
+L1
+32 × (0e + 1o + 2e)
+11
+352
+27,136
+2656
+L2
+32 × (0e + 1o + 2e)
+3
+96
+10,752
+288
+7net-0 [18]
+L0
+128 × 0e
+3
+384
+29,184
+1152
+L1–L3
+128 × 0e + 64 × 1e + 32 × 2e
+15
+960
+66,048
+6848
+L4
+128 × 0e + 64 × 1e + 32 × 2e
+3
+224
+18,944
+480
+7net-omni [12]
+L0
+128 × 0e
+4
+512
+37,376
+2048
+L1
+128 × 0e + 64 × 1o + 32 × 2e + 32 × 3o
+34
+1760
+117,248
+24,864
+L2
+128 × 0e + 64 × (1o + 1e) + 32 × (2o + 2e + 3o + 3e)
+64
+3008
+197,120
+47,680
+L3
+128 × (0o + 0e) + 64 × (1o + 1e) + 32 × (2o + 2e + 3o + 3e)
+34 of 68
+1760
+117,248
+24,864
+L4
+128 × 0e + 64 × 1o + 32 × 2e + 32 × 3o
+4
+256
+20,992
+704
+MACE-MP-0 medium
+L0
+128 × 0e
+4
+512
+41,600
+2048
+L1
+128 × (0e + 1o)
+10
+1280
+90,752
+11,008
+NequIP-OAM M
+L0
+32 × 0e
+3
+96
+13,312
+288
+L1–L2
+128 × 0e + 64 × 1o + 32 × 2e
+11
+768
+99,328
+4416
+L3
+128 × 0e + 64 × 1o + 32 × 2e
+3
+224
+29,696
+480
+21
+
+
+Table S2: Architectural specifications and size groups of the 15 released models. To-
+tal parameter counts and radial-MLP parameter fractions (percentage of parameters residing in
+the radial MLPs) refer to the released, unconverted checkpoints, and lmax denotes the highest
+spherical-harmonic degree in the convolution. Edge counts per atom are evaluated on the 5632-
+atom electrolyte cell. Models are grouped by parameter count into small (< 106), medium (106–107)
+and large (> 107) categories. MACE-OMAT-0 was trained on OMat24 [19].
+group
+model
+parameters
+(M)
+radial
+MLP (%)
+layers lmax
+cutoff
+(Å)
+edges
+per atom
+small
+7net-nano-5.5
+0.10
+55.0
+3
+2
+5.5
+68.1
+7net-nano-6.0
+0.10
+55.0
+3
+2
+6.0
+88.2
+NequIP-OAM S
+0.62
+5.6
+2
+1
+4.5
+35.5
+nequix-mp-1
+0.71
+31.9
+4
+3
+6.0
+88.2
+nequix-oam-1
+0.71
+31.9
+4
+3
+6.0
+88.2
+7net-0
+0.84
+29.2
+5
+2
+5.0
+50.2
+medium NequIP-OAM M
+3.19
+7.6
+4
+2
+6.0
+88.2
+MACE-MP-0 medium
+4.69
+2.8
+2
+3
+6.0
+88.2
+MACE-MPA-0 medium
+9.06
+1.5
+2
+3
+6.0
+88.2
+MACE-OMAT-0 medium
+9.06
+1.5
+2
+3
+6.0
+88.2
+NequIP-OAM L
+9.61
+7.7
+6
+3
+6.0
+88.2
+large
+MACE-MP-0 large
+15.8
+1.6
+2
+3
+4.5
+35.5
+7net-omni
+25.8
+2.3
+5
+3
+6.0
+88.2
+EquFlash V1
+28.7
+11.1
+10
+3
+6.0
+88.2
+EquFlash V2
+44.9
+6.4
+10
+4
+6.0
+88.2
+22
+
+
+Table S3: Single-point force and energy errors relative to fp64 and repeated-call force
+differences. Force-component errors (eV Å
+−1) and rms per-atom energy errors (eV atom−1) of
+each fp32 backend relative to the fp64 reference of the same model across ten electrolyte MD
+frames (5632 atoms, or 352 atoms for 7net-omni, NequIP-OAM L and EquFlash, on one H200).
+The fp64 reference is fp64 e3nn for SevenNet and each released fp64 model for the other families.
+For the non-SevenNet families, all evaluations, including the fp64 reference, receive identical fp32-
+rounded positions and cell vectors while constructing edge vectors in their native precision (fp32
+or fp64). Maximum force errors are therefore comparable only within each family, whereas rms
+errors are less sensitive to this effect.
+JET-MLIPs kernel + table uses N = 4096 for MACE
+and N = 2048 for all other families, with an additional MACE-MP-0 medium entry at N = 2048.
+SevenNet evaluations return fp32 total energies, and MACE’s fp32 atomic-energy summation affects
+all backends equally. For EquFlash, force accuracy serves as the primary validation metric and the
+fp64 reference accumulates atomic energies in fp64. The final two columns report the maximum
+and rms force-component differences (eV Å
+−1) between two consecutive fp32 evaluations on the
+same frame. For SevenNet, the reported maxima span all ten frames at 5632 atoms across all four
+models, while rms repeated-call differences were not recorded.
+error against fp64
+repeated call, |∆F|
+model
+backend
+rms |∆F|
+max |∆F|
+rms |∆E|/N
+max
+rms
+7net-nano-5.5
+e3nn
+1.42 × 10−6
+1.56 × 10−5
+1.52 × 10−7
+5.48 × 10−6
+–
+FlashTP
+1.42 × 10−6
+1.44 × 10−5
+1.26 × 10−7
+6.44 × 10−6
+–
+JET-MLIPs kernel only
+1.36 × 10−6
+1.30 × 10−5
+1.73 × 10−7
+2.15 × 10−6
+–
+JET-MLIPs kernel + table
+1.42 × 10−6
+1.28 × 10−5
+1.26 × 10−7
+2.38 × 10−6
+–
+7net-nano-6.0
+e3nn
+1.51 × 10−6
+1.51 × 10−5
+9.26 × 10−8
+5.90 × 10−6
+–
+FlashTP
+1.51 × 10−6
+1.46 × 10−5
+1.20 × 10−7
+6.20 × 10−6
+–
+JET-MLIPs kernel only
+1.47 × 10−6
+1.12 × 10−5
+1.72 × 10−7
+2.62 × 10−6
+–
+JET-MLIPs kernel + table
+1.48 × 10−6
+1.30 × 10−5
+1.04 × 10−7
+2.38 × 10−6
+–
+7net-0
+e3nn
+1.29 × 10−6
+1.21 × 10−5
+1.68 × 10−7
+3.13 × 10−6
+–
+FlashTP
+1.29 × 10−6
+1.21 × 10−5
+1.82 × 10−7
+3.58 × 10−6
+–
+JET-MLIPs kernel only
+1.18 × 10−6
+1.12 × 10−5
+2.08 × 10−7
+1.91 × 10−6
+–
+JET-MLIPs kernel + table
+1.27 × 10−6
+1.25 × 10−5
+1.74 × 10−7
+1.67 × 10−6
+–
+7net-omni (352)
+e3nn
+1.27 × 10−6
+8.72 × 10−6
+3.29 × 10−7
+–
+–
+FlashTP
+1.27 × 10−6
+8.63 × 10−6
+3.42 × 10−7
+4.17 × 10−6
+–
+JET-MLIPs kernel only
+1.24 × 10−6
+8.70 × 10−6
+2.72 × 10−7
+2.15 × 10−6
+–
+JET-MLIPs kernel + table
+1.27 × 10−6
+7.61 × 10−6
+3.43 × 10−7
+1.79 × 10−6
+–
+MACE-MP-0 medium
+existing TP-accelerated fp32
+4.54 × 10−6
+1.14 × 10−4
+2.73 × 10−4
+4.0 × 10−6
+4.7 × 10−7
+JET-MLIPs kernel + table
+4.54 × 10−6
+1.10 × 10−4
+2.72 × 10−4
+1.5 × 10−6
+2.3 × 10−7
+JET-MLIPs kernel + table, 2048 nodes
+5.50 × 10−6
+1.28 × 10−4
+2.67 × 10−4
+–
+–
+MACE-MP-0 large
+existing TP-accelerated fp32
+4.82 × 10−6
+1.14 × 10−4
+1.45 × 10−4
+3.6 × 10−6
+5.4 × 10−7
+JET-MLIPs kernel + table
+4.67 × 10−6
+1.13 × 10−4
+1.46 × 10−4
+1.2 × 10−6
+2.0 × 10−7
+MACE-MPA-0 medium
+existing TP-accelerated fp32
+6.77 × 10−6
+1.12 × 10−4
+2.87 × 10−5
+7.2 × 10−6
+1.3 × 10−6
+JET-MLIPs kernel + table
+4.80 × 10−6
+1.13 × 10−4
+2.66 × 10−5
+2.4 × 10−6
+3.4 × 10−7
+MACE-OMAT-0 medium
+existing TP-accelerated fp32
+8.96 × 10−6
+1.12 × 10−4
+3.24 × 10−5
+1.8 × 10−5
+2.1 × 10−6
+JET-MLIPs kernel + table
+4.86 × 10−6
+1.06 × 10−4
+2.99 × 10−5
+3.3 × 10−6
+4.7 × 10−7
+NequIP-OAM S
+existing TP-accelerated fp32
+7.70 × 10−6
+1.06 × 10−4
+3.21 × 10−7
+2.1 × 10−5
+2.0 × 10−6
+JET-MLIPs kernel + table
+5.33 × 10−6
+1.05 × 10−4
+2.35 × 10−7
+5.5 × 10−6
+6.7 × 10−7
+NequIP-OAM M
+existing TP-accelerated fp32
+5.54 × 10−6
+1.08 × 10−4
+5.51 × 10−7
+5.5 × 10−6
+7.3 × 10−7
+JET-MLIPs kernel + table
+5.38 × 10−6
+1.15 × 10−4
+2.77 × 10−7
+3.6 × 10−6
+5.2 × 10−7
+NequIP-OAM L
+existing TP-accelerated fp32
+3.50 × 10−6
+2.68 × 10−5
+1.78 × 10−7
+5.4 × 10−6
+1.1 × 10−6
+JET-MLIPs kernel + table
+3.58 × 10−6
+2.86 × 10−5
+6.05 × 10−7
+2.5 × 10−6
+5.1 × 10−7
+nequix-mp-1
+existing TP-accelerated fp32
+4.64 × 10−6
+1.11 × 10−4
+1.42 × 10−7
+1.9 × 10−6
+3.0 × 10−7
+JET-MLIPs kernel + table
+4.59 × 10−6
+1.13 × 10−4
+1.11 × 10−7
+1.5 × 10−6
+2.2 × 10−7
+nequix-oam-1
+existing TP-accelerated fp32
+4.63 × 10−6
+1.10 × 10−4
+2.45 × 10−7
+2.8 × 10−6
+3.8 × 10−7
+JET-MLIPs kernel + table
+4.57 × 10−6
+1.09 × 10−4
+2.45 × 10−7
+2.1 × 10−6
+2.8 × 10−7
+EquFlash V1
+existing TP-accelerated fp32
+1.77 × 10−6
+2.55 × 10−5
+1.65 × 10−6
+1.4 × 10−6
+3.0 × 10−7
+JET-MLIPs kernel + table
+1.81 × 10−6
+2.24 × 10−5
+1.30 × 10−6
+1.2 × 10−6
+2.1 × 10−7
+EquFlash V2
+existing TP-accelerated fp32
+reference (fp64 does not fit)
+2.3 × 10−6
+3.7 × 10−7
+JET-MLIPs kernel + table
+1.49 × 10−6
+1.13 × 10−5
+1.49 × 10−6
+1.1 × 10−6
+2.1 × 10−7
+23
+
+
+Table S4: Single-point accuracy relative to fp64 in dense solids. Rms and maximum force-
+component errors (eV Å
+−1) and rms per-atom energy errors (eV atom−1) of fp32 e3nn, JET-MLIPs
+kernel only (k.o.) and JET-MLIPs kernel + table (k.+t.) are evaluated relative to fp64 e3nn in
+the units indicated in the column headers. The isolated fp64 table rms force error is evaluated
+relative to the fp64 radial MLP, and the ratio denotes the fp32 e3nn rms force error divided by this
+isolated table error (N = 2048, ten frames per system and model, one H200). Configurations were
+sampled every 0.5 ps from 300 K NVT trajectories with a 0.5 fs timestep using JET-MLIPs kernel
++ table and reinitialized velocities after supercell replication. Parentheses indicate atom counts for
+LiCoO2, diamond Si (3 × 3 × 3 supercell of the 8-atom cubic cell) and amorphous SiO2 (2 × 2 × 2
+supercell of the 70-atom cell).
+rms |∆F| (10−7)
+max |∆F| (10−6)
+rms |∆E|/N (10−7) table alone, fp64
+system
+model
+e3nn
+k.o. k.+t. e3nn
+k.o. k.+t. e3nn
+k.o.
+k.+t. rms (10−8) ratio
+LiCoO2 (360) 7net-nano-5.5
+6.47 6.73
+6.04
+3.59 3.63
+2.91
+3.17 2.46
+2.97
+1.40
+46
+7net-0
+5.71 5.61
+5.94
+3.49 3.10
+3.17
+2.60 2.69
+2.73
+0.784
+73
+7net-omni
+7.60 7.50
+7.20
+3.92 3.86
+3.39
+3.39 3.07
+2.95
+0.693
+110
+Si (216)
+7net-nano-5.5
+8.81 8.45
+8.19
+3.10 3.14
+2.87
+2.12 1.70
+1.95
+0.934
+94
+7net-0
+7.25 7.17
+7.20
+3.53 2.57
+3.28
+2.01 2.17
+2.17
+0.385
+188
+7net-omni
+8.05 7.53
+8.38
+3.24 3.09
+3.13
+2.46 2.66
+2.66
+0.765
+105
+a-SiO2 (560)
+7net-nano-5.5
+17.9 17.7
+19.2
+9.67 14.6
+10.9
+3.74 3.74
+4.21
+4.17
+43
+7net-0
+15.7 15.7
+16.5
+9.23 10.1
+8.85
+3.69 3.69
+3.69
+2.04
+77
+7net-omni
+18.1 18.4
+17.7
+10.3 13.2
+9.47
+5.49 6.13
+4.88
+2.22
+82
+24
+
+
+Table S5: Thermodynamic averages and NVE trajectory divergence. (a) Averages over
+the second half (50–100 ps) of 100-ps NVE runs with upstream FlashTP, JET-MLIPs kernel only
+and JET-MLIPs kernel + table, where PE denotes potential energy. (b) Trajectory divergence
+across pairs of 10-ps 7net-nano-5.5 NVE runs initialized from an identical state, where JET-MLIPs
+denotes kernel + table (intact 5632-atom electrolyte, one H200, 0.5 fs timestep, no D3). RMSD is
+the root-mean-square atomic position difference between trajectories, and the rms force magnitude
+is 1.41 eV Å
+−1. The |∆T| columns report first-passage times above the indicated thresholds. Step-0
+force differences in (b) are evaluated within LAMMPS MD runs and therefore differ slightly from
+the standalone model-call spreads in Sec. S3.1.
+(a) Thermodynamic averages and energy drift
+model
+backend
+drift (meV atom−1 ps−1) T (K) PE (eV atom−1) P (bar)
+7net-nano-5.5 FlashTP (upstream)
+−6.8 × 10−6
+305.8
+−5.74572
+12,477
+JET-MLIPs kernel only
+−2.2 × 10−5
+304.7
+−5.74557
+12,452
+JET-MLIPs kernel + table
+−1.5 × 10−5
+304.9
+−5.74560
+12,494
+7net-0
+FlashTP (upstream)
+1.4 × 10−5
+300.9
+−5.74597
+8375
+JET-MLIPs kernel only
+1.4 × 10−5
+301.5
+−5.74606
+8373
+JET-MLIPs kernel + table
+1.2 × 10−5
+301.1
+−5.74600
+8348
+(b) Divergence of repeated runs
+step-0 |∆F| (eV Å
+−1) first |∆T| above (ps)
+RMSD
+RMSD
+pair of runs
+max
+rms
+10−3 K
+1 K
+e-fold (fs) 1 ps (mÅ) 10 ps (Å)
+FlashTP vs FlashTP (3 pairs)
+6.7 × 10−6 1.2 × 10−6 0.74–0.79 1.77–1.89
+110
+0.9–1.1
+2.07–2.09
+JET-MLIPs vs JET-MLIPs (3 pairs) 2.4 × 10−6 4.9 × 10−7 0.68–0.74 1.82–1.95
+109
+1.0–1.4
+2.02–2.08
+FlashTP vs JET-MLIPs (9 pairs)
+1.8 × 10−5 2.8 × 10−6 0.68–0.76 1.60–1.85
+115
+1.0–2.0
+1.98–2.09
+25
+
+
+Table S6: Comparison of kernel-only backward variants and radial tabulation in Seven-
+Net. Columns report rebuild-free LAMMPS step time, peak PyTorch allocation of a single model
+call in GiB and the largest accommodated system size in atoms (5632-atom electrolyte for step
+time and peak allocation, one H200, NVE, no D3). JET-MLIPs kernel only uses recompute or the
+default split variant, and JET-MLIPs kernel + table uses default N.
+model
+variant
+ms step−1
+peak (GiB)
+largest run (atoms)
+7net-nano-5.5
+kernel only, recompute
+8.60
+0.187
+2,883,584
+kernel only, split
+8.62
+0.254
+2,883,584
+kernel + table
+3.49
+0.205
+2,883,584
+7net-nano-6.0
+kernel only, recompute
+10.68
+0.196
+2,883,584
+kernel only, split
+10.69
+0.292
+1,441,792
+kernel + table
+4.09
+0.213
+2,883,584
+7net-0
+kernel only, recompute
+31.51
+0.312
+1,441,792
+kernel only, split
+30.31
+0.327
+1,441,792
+kernel + table
+10.94
+0.419
+1,441,792
+7net-omni
+kernel only, recompute
+226.4
+1.665
+360,448
+kernel only, split
+209.5
+1.784
+360,448
+kernel + table
+63.43
+1.918
+360,448
+26
+
+
+Table S7:
+GPU memory consumption of the existing TP-accelerated backends at
+their system-size limits. Whole-GPU memory shares of the existing TP-accelerated backends
+and JET-MLIPs kernel + table are compared at identical system sizes on one H200 (nvidia-smi,
+143,771 MiB total capacity).
+Listed atom counts correspond to the first CUDA out-of-memory
+(OOM) failure of the existing backend, except for NequIP-OAM M and nequix-mp-1 in LiCoO2 and
+amorphous SiO2, which complete the largest scanned size. The existing TP-accelerated backends
+are cuEquivariance for MACE, OpenEquivariance for NequIP-OAM, the PyTorch backend with
+OpenEquivariance kernels for nequix-mp-1 and GGNN for EquFlash V1. EquFlash V2 is omitted
+from this comparison.
+existing TP-accel.
+JET-MLIPs kernel + table
+model
+system
+atoms
+share (%)
+MiB
+share (%)
+MACE-MP-0 medium electrolyte
+45,056
+OOM
+6353
+4.4
+LiCoO2
+39,936
+OOM
+6043
+4.2
+Si
+64,000
+OOM
+8539
+5.9
+a-SiO2
+70,000
+OOM
+8675
+6.0
+NequIP-OAM M
+electrolyte
+152,064
+OOM 20,957
+14.6
+LiCoO2
+39,936
+96
+6193
+4.3
+Si
+262,144
+OOM 31,459
+21.9
+a-SiO2
+70,000
+99
+9397
+6.5
+nequix-mp-1
+electrolyte
+152,064
+OOM 34,051
+23.7
+LiCoO2
+39,936
+80
+9997
+7.0
+Si
+125,000
+OOM 28,309
+19.7
+a-SiO2
+70,000
+84
+16,779
+11.7
+EquFlash V1
+electrolyte
+11,264
+OOM 22,817
+15.9
+LiCoO2
+39,936
+OOM 79,593
+55.4
+Si
+17,576
+OOM 33,891
+23.6
+a-SiO2
+15,120
+OOM 29,747
+20.7
+27
+
+
+Supplementary figures
+a One edge j →i, one channel u: path p = (1, 1, 1)
+⊗
+y(1,u)
+j
+, l1 = 1
+neighbor feature
+Y1(^rij), l2 = 1
+edge direction
+y1
+Y1
+y1Y1
+y1Y2
+y1Y3
+y2
+Y2
+y2Y1
+y2Y2
+y2Y3
+y3
+Y3
+y3Y1
+y3Y2
+y3Y3
+9 products ym1Ym2
+regroup
+9 = 1 + 3 + 5
+path (l1, l2, l3)
+(1, 1, 0)
+(1, 1, 1)
+(1, 1, 2)
+scalar, ∝y · Y
+vector, c (y × Y)
+symmetric traceless part
+b Clebsch–Gordan table of path (1, 1, 1): 3 × 3 × 3 entries, 6 nonzero
+m3 = 1
+Y1
+y1
+Y2
+y2
+Y3
+y3
+m3 = 2
+Y1
+y1
+Y2
+y2
+Y3
+y3
+m3 = 3
+Y1
+y1
+Y2
+y2
+Y3
+y3
++
+–
++
+–
++
+–
+z1 = c (y2Y3 – y3Y2)
+z2 = c (y3Y1 – y1Y3)
+z3 = c (y1Y2 – y2Y1)
+c = 1/
+√
+6 ≃0.408, blank cells are zero
+z
+z1
+z2
+z3
+c(y × Y)
+×
+Wp,u(r) ap
+radial weight
+m(p,u)
+ij
+path (1, 1, 1)
+c FMA per radial weight Wp,u (SevenNet)
+TP: 6 fibers
+6
+radial-MLP output layer
+H = 64
+1 nonzero table entry = 1 fiber = 1 FMA per channel
+Figure S1: A tensor-product path as a sparse coeﬀicient table. a, For one edge j →i and
+one channel u, the degree-1 neighbor feature y(1,u)
+j
+and edge harmonic Y 1(ˆrij) yield nine products
+ym1Ym2. These regroup into degrees 0, 1 and 2 with one, three and five components (one path for
+each output degree l3), and the path p = (l1, l2, l3) = (1, 1, 1) retains the highlighted blue branch.
+b, The Clebsch–Gordan table of this path comprises one 3×3 slice for each output component zm3,
+with rows ym1 and columns Ym2 in the component order of e3nn. Each cell stores the coeﬀicient of
+its product. Six of the 27 cells are nonzero and hold +c or −c with c = 1/
+√
+6 ≃0.408 prior to the
+fixed path normalization ap. The radial weight Wp,u(r) scales the three components of z = c(y ×Y )
+into the edge message m(p,u)
+ij
+. c, Each nonzero cell corresponds to one fiber and requires one fused
+multiply–add (FMA) per channel. The path thus requires six FMAs per radial weight, compared
+with H = 64 FMAs to produce that weight in the output layer of SevenNet’s radial MLP.
+28
+
+
+10−8
+10−6
+10−4
+|ΔF| (eV Å−1)
+10−6
+10−5
+10−4
+10−3
+10−2
+10−1
+100
+fraction with
+error > |ΔF|
+7net-nano-5.5
+10−8
+10−6
+10−4
+|ΔF| (eV Å−1)
+10−6
+10−5
+10−4
+10−3
+10−2
+10−1
+1007net-omni
+256
+1024
+4096
+table size N (requested)
+10−8
+10−7
+10−6
+10−5
+10−4
+10−3
+max |ΔF|
+(eV Å−1)
+default
+256
+1024
+4096
+table size N (requested)
+10−9
+10−8
+10−7
+10−6
+10−5
+10−4
+rms |ΔF|
+(eV Å−1)
+default
+256
+1024
+4096
+table size N (requested)
+10−14
+10−13
+10−12
+10−11
+10−10
+10−9
+10−8
+10−7
+10−6
+rms |ΔE|/N
+(eV atom−1)
+default
+a
+b
+c
+d
+e
+e3nn
+JET-MLIPs kernel only
+LAMMPS e3nn + D3 (coincident)
+FlashTP
+JET-MLIPs kernel + table
+LAMMPS JET-MLIPs kernel + table + JET-D3 (coincident)
+7net-nano-5.5
+7net-nano-6.0
+7net-0
+7net-omni
+fp32 e3nn vs fp64 (4 models)
+Figure S2: Force-error distributions against fp64. (a,b) Fraction of force components ex-
+ceeding |∆F| for 7net-nano-5.5 and 7net-omni (ten electrolyte MD frames, 5632 and 352 atoms,
+respectively, one H200). D3 deployments use fp64 e3nn + s-dftd3 as reference. (c–e) Maximum
+and rms force error (eV Å
+−1) and rms per-atom energy error (eV atom−1) of the fp64 table against
+the fp64 radial MLP versus requested nodes N on the aligned grid, using the same frames. The
+light blue band spans four models’ fp32 e3nn errors against fp64, and the dashed line marks default
+N. Model and backend encodings are defined in the legends.
+29
+
+
+256
+1024
+4096
+table size N (requested)
+0.5
+1
+10
+100
+max |ΔF| vs fp64
+÷ existing fp32 backend
+default
+MACE
+max error
+256
+1024
+4096
+table size N (requested)
+0.5
+1
+10
+100
+rms |ΔF| vs fp64
+÷ existing fp32 backend
+default
+MACE
+rms error
+256
+1024
+4096
+table size N (requested)
+10−5
+10−4
+10−3
+10−2
+max |ΔF| vs fp32
+backend (eV Å−1)
+default
+MACE
+vs fp32 backend
+a
+b
+c
+MACE-MP-0 medium
+MACE-OMAT-0 medium
+NequIP-OAM S
+NequIP-OAM L (352 atoms)
+nequix-oam-1
+EquFlash V2 (352 atoms), panel c only
+MACE-MPA-0 medium
+MACE-MP-0 large
+NequIP-OAM M
+nequix-mp-1
+EquFlash V1 (352 atoms)
+existing TP-accelerated fp32 error (= 1)
+Figure S3: Radial table accuracy in the other families. (a,b) Maximum and rms force
+errors of fp32 JET-MLIPs kernel + table against fp64 at table size N, divided by the fp32 errors
+of the existing TP-accelerated backend (5632-atom electrolyte, 352 atoms for NequIP-OAM L and
+EquFlash, one H200). (c) Maximum force difference between fp32 JET-MLIPs kernel + table and
+the existing fp32 TP-accelerated backend of the same model. EquFlash V2 (dashed) appears in
+(c) only because its fp64 reference exceeds GPU memory. Vertical dashed and dotted lines mark
+defaults 2048 and MACE 4096.
+30
+
+
+0
+50
+100
+−5.0
+−2.5
+0.0
+ΔE/N
+(10−6 eV atom−1)
+total-energy change
+0
+50
+100
+0
+1
+2
+3
+Li MSD (Å2)
+Li diffusion
+2
+4
+0
+5
+10
+g(r)
+Li–O partial RDF
+2
+4
+0
+5
+10
+g(r)
+Li–F partial RDF
+0
+50
+100
+time (ps)
+−2
+0
+2
+ΔE/N
+(10−6 eV atom−1)
+0
+50
+100
+time (ps)
+0
+2
+4
+Li MSD (Å2)
+2
+4
+r (Å)
+0
+5
+10
+g(r)
+2
+4
+r (Å)
+0
+5
+10
+g(r)
+7net-nano-5.5
+7net-0
+a
+b
+c
+d
+e
+f
+g
+h
+FlashTP (upstream)
+JET-MLIPs kernel only
+JET-MLIPs kernel + table
+Figure S4: Energy conservation and Li coordination in NVE MD. (a–d) 7net-nano-5.5.
+(e–h) 7net-0 (intact 5632-atom electrolyte, one H200, 100 ps NVE, 0.5 fs step, no D3). Columns
+give total-energy change from its initial value per atom (10−6 eV atom−1, 1-ps running mean), Li
+mean square displacement (MSD, Å2), and dimensionless Li–O and Li–F partial radial distribution
+functions (RDFs) versus distance (Å). Backend encodings are defined in the legend.
+0
+500
+1000
+1500
+2000
+time (ps)
+−20
+−10
+0
+10
+20
+ΔE/N
+(10−6 eV atom−1)
+total-energy change
+0
+500
+1000
+1500
+2000
+time (ps)
+302
+304
+306
+308
+temperature (K)
+temperature
+a
+b
+JET-MLIPs kernel only
+JET-MLIPs kernel + table
+rms fluctuation of the total energy (±2.7)
+Figure S5: Two-nanosecond NVE simulation with 7net-nano-5.5. (a) Total-energy change
+from its initial value per atom (10−6 eV atom−1). The gray band marks ±2.7 × 10−6 eV atom−1
+about zero, which is the root-mean-square fluctuation of the unsmoothed total energy about its
+linear fit. (b) Temperature. Both are 1-ps running means (intact 5632-atom electrolyte, one H200,
+2 ns NVE, 0.5 fs step, no D3, same initial positions and velocities for both backends).
+31
+
+
+0
+50
+100
+150
+wall-clock step (ms step−1)
+FlashTP (upstream)
+JET-MLIPs kernel only
+JET-MLIPs kernel + table
+149.5
+10.4
+5.4
+7net-nano-5.5
+0
+50
+100
+150
+200
+wall-clock step (ms step−1)
+197.7
+32.1
+12.7
+7net-0
+0
+2
+4
+6
+8
+10
+12
+wall-clock step (ms step−1)
+JET-MLIPs kernel only
+JET-MLIPs kernel + table
+10.4
+5.4
+7net-nano-5.5, JET-MLIPs rows enlarged
+0
+10
+20
+30
+wall-clock step (ms step−1)
+32.1
+12.7
+7net-0, JET-MLIPs rows enlarged
+a
+b
+c
+d
+D3
+other PyTorch / cuBLAS
+TP / fused convolution
+rest of wall-clock step (residual)
+Figure S6: GPU timeline of one MD step. (a,b) GPU kernel time by category and residual
+wall-clock time for 7net-nano-5.5 and 7net-0 (5632-atom electrolyte, one H200, NVE with D3,
+Nsight Systems, last 50 of 60 steps). (c,d) Expanded view of the JET-MLIPs rows. Residuals
+subtract summed profiled kernel time from unprofiled mean step time including rebuilds and include
+host overhead rather than measured idle time. Bar-end labels give wall-clock time, and the legend
+defines categories.
+No residual is drawn for 7net-0 JET-MLIPs kernel only, whose kernel sum
+equals its step time, or below 0.3 ms, including 7net-nano-5.5 kernel only at 0.1 ms. The upstream
+residuals are approximate because the upstream wall-clock time varies between runs (Sec. S4.3).
+The 0.06 ms step−1 GPU edge build is a gray hairline in (c).
+32
+
+
+104
+105
+106
+atoms
+10
+100
+1000
+model-call time (ms)
+7net-nano-5.5
+104
+105
+106
+atoms
+10
+100
+1000
+7net-nano-6.0
+104
+105
+106
+atoms
+100
+1000
+7net-0
+104
+105
+atoms
+100
+1000
+10000
+7net-omni
+a
+b
+c
+d
+e3nn
+OpenEquivariance
+first size out of memory
+FlashTP
+JET-MLIPs kernel only (split)
+cuEquivariance
+JET-MLIPs kernel + table
+Figure S7:
+Model-call time against system size.
+Mean forward-plus-force CUDA-event
+time in ms versus atom count (5632-atom electrolyte replicas, one H200, first benchmark run
+per configuration). (a–d) SevenNet models labeled in each panel, with JET-MLIPs kernel only
+using default split and JET-MLIPs kernel + table using default N. Crosses mark first out-of-
+memory sizes at times extrapolated linearly from the last fit, joined by thin dotted lines without
+measurements. In (d), e3nn exceeds GPU memory already at 5632 atoms and has no curve. Backend
+markers are defined in the legend, with kernel only dashed and other configurations solid. Timings
+measure standalone model calls excluding LAMMPS integration.
+33
+
+
+102
+103
+104
+105
+106
+100
+101
+102
+ms step−1
+7net-nano-5.5
+vs cuEquivariance
+102
+103
+104
+105
+106
+100
+101
+102
+7net-nano-6.0
+vs cuEquivariance
+102
+103
+104
+105
+106
+101
+102
+103
+7net-0
+vs cuEquivariance
+102
+103
+104
+105
+101
+102
+103
+ms step−1
+7net-omni
+vs cuEquivariance
+102
+103
+104
+105
+106
+101
+102
+103
+MACE-MP-0 medium
+vs cuEquivariance
+102
+103
+104
+105
+106
+101
+102
+103
+NequIP-OAM M
+vs OpenEquivariance
+102
+103
+104
+105
+atoms
+101
+102
+103
+ms step−1
+nequix-mp-1
+vs torch + OEQ kernels
+102
+103
+104
+atoms
+102
+103
+EquFlash V1
+vs GGNN wrapper
+102
+103
+104
+atoms
+102
+103
+104
+EquFlash V2 (eager)
+vs GGNN wrapper
+7net-
+nano-5.5
+7net-
+nano-6.0
+7net-
+0
+7net-
+omni
+MACE-MP-0
+medium
+NequIP-
+OAM M
+nequix-
+mp-1
+EquFlash
+V1
+EquFlash
+V2
+(eager)
+0.6
+0.8
+1.0
+exponent α
+t ∝Nα, fit over N ≥ 4000 atoms
+a
+b
+c
+d
+e
+f
+g
+h
+i
+j
+electrolyte replicas
+Si
+JET-MLIPs kernel + table (filled, solid fit)
+LiCoO2
+a-SiO2
+existing TP-accelerated backend (open, faded, dashed fit)
+Figure S8: Growth of the step time with system size. (a–i) Rebuild-free LAMMPS step
+time versus atom count for the labeled models with JET-MLIPs kernel + table and the existing TP-
+accelerated backends (one H200, first run, replicated electrolyte, LiCoO2, Si and a-SiO2). System
+markers and backend fill/line encodings are defined in the legend. Lines fit log t = α log N + c by
+least squares over N ≥4000 atoms, with at least three points and no LiCoO2 fit. (j) Exponents α
+of these fits with standard errors, where open markers on the left of each model denote the existing
+TP-accelerated backend and filled markers on the right JET-MLIPs kernel + table. The dotted
+line marks α = 1.
+34
+
+
+7net-nano-5.5
+7net-0
+7net-omni
+100
+101
+102
+103
+104
+ms
+82.8
+18.7
+9.0
+11.0
+7.5
+2.3
+270.4
+58.2
+23.0
+28.8
+27.3
+8.0
+OOM
+338.8
+104.5
+255.2
+185.8
+39.4
+Convolution-block time
+7net-nano-5.5
+7net-0
+7net-omni
+101
+102
+103
+104
+105
+106
+MiB
+10783
+1761
+1696
+1749
+140.7
+61.3
+12283
+2506
+2382
+2376
+151.8
+92.6
+OOM
+15137
+14351
+14321
+492.3
+403.3
+Convolution-block peak memory
+7net-nano-5.5
+7net-nano-6.0
+7net-0
+7net-omni
+100
+101
+102
+103
+104
+ms step−1
+112.8
+39.38
+19.94
+19.16
+9.06
+3.90
+8.62
+3.49
+143.8
+49.31
+21.11
+22.53
+11.12
+4.48
+10.69
+4.09
+328.5
+79.02
+45.30
+50.31
+31.41
+11.88
+30.31
+10.94
+OOM
+396.9
+187.9
+327.3
+210.6
+64.54
+209.5
+63.43
+LAMMPS step time without D3
+7net-nano-5.5
+22.4×
+7net-nano-6.0
+21.0×
+7net-0
+12.5×
+7net-omni
+4.8×
+100
+101
+102
+103
+104
+ms step−1
+250.5
+162.2
+139.1
+135.8
+11.24
+6.20
+282.0
+176.9
+142.2
+140.4
+13.31
+6.78
+459.6
+203.6
+170.8
+176.0
+33.18
+13.68
+OOM
+582.7
+317.8
+466.2
+212.4
+66.15
+LAMMPS step time with D3
+electrolyte
+10,040 atoms
+19.5×
+Li6PS5Cl
+11,232 atoms
+29.9×
+370.8
+218.1
+11.21
+486.1
+387.8
+12.97
+Application cells
+7net-nano-5.5
+≤45,056 atoms
+7net-nano-6.0
+5632 only
+7net-0
+≤45,056 atoms
+7net-omni
+≤11,264 atoms
+101
+102
+103
+104
+ms step−1
+77.6
+73.0
+52.7
+14.56
+6.89
+99.0
+86.5
+64.6
+18.33
+8.47
+174.5
+OOM
+OOM
+54.91
+28.05
+OOM
+OOM
+not run
+520.1
+233.7
+RTX 4070 SUPER (12 GB), SevenNet
+MP-0
+medium
+MPA-0
+medium
+MP-0
+large
+S
+M
+L
+101
+102
+103
+ms step−1
+OOM
+28.4
+OOM
+41.2
+OOM
+41.9
+16.7
+5.1
+130.9
+34.9
+OOM
+108.0
+MACE
+NequIP-OAM
+Same GPU, MACE and NequIP-OAM
+kernel only
+all on 11.36
+kernel + table
+all on 6.24
+kernel only
+all on 13.42
+kernel + table
+all on 6.77
+kernel only
+all on 33.20
+kernel + table
+all on 13.87
+kernel only
+all on 212.45
+kernel + table
+all on 66.19
+10−1
+100
+101
+102
+ms step−1
++0.40
++4.90
++0.54
++8.96
++0.54
++4.83
++0.31
++12.57
++0.39
++6.57
++0.46
++9.99
++0.59
++6.60
++0.46
++10.53
++0.87
++3.62
++0.38
++7.22
++0.73
++3.35
++0.24
++9.08
++1.81
++7.49
++0.43
++11.37
++1.79
++6.84
++0.40
++11.34
+7net-nano-5.5
+7net-nano-6.0
+7net-0
+7net-omni
+Ablation: step-time increase
+no graph
+host edges
+no D3 overlap
+all off
+a
+b
+c
+d
+e
+f
+g
+e3nn
+FlashTP
+cuEquivariance
+OpenEquivariance
+JET-MLIPs kernel only
+JET-MLIPs kernel + table
+hollow: JET-MLIPs through its ML-IAP wrapper
+tick in (d): step time without D3
+OOM: out of memory
+Figure S9: SevenNet backends, MD integration and consumer-GPU benchmarks. (a,b)
+Convolution-block time (forward plus backward, summed over layers) and largest per-layer peak
+allocation. (c) Rebuild-free LAMMPS step time without D3, where solid JET-MLIPs bars use
+e3gnn.
+(d) Rebuild-free step time with D3 (upstream D3 for upstream backends, JET-D3 for
+JET-MLIPs), annotated with speed-ups of JET-MLIPs kernel + table over cuEquivariance and,
+for the application cells (7net-nano-6.0), over FlashTP. (e,f) Mean step time including rebuilds on a
+12 GB RTX 4070 SUPER without D3, with the largest accommodated system size for JET-MLIPs
+annotated in (e). (g) Step-time increase relative to the all-on configuration (in ms) when individual
+e3gnn integration features or all three are disabled. Panels (a–d) and (g) use one H200, and all
+benchmarks except the application cells use the 5632-atom electrolyte.
+35
+
+
+Supplementary references
+[1] I.-B. Magdău, D. J. Arismendi-Arrieta, H. E. Smith, C. P. Grey, K. Hermansson, and
+G. Csányi. Machine learning force fields for molecular liquids: Ethylene carbonate/ethyl methyl
+carbonate binary solvent. npj Comput. Mater., 9:146, 2023. doi: 10.1038/s41524-023-01100-w.
+[2] S. Grimme, J. Antony, S. Ehrlich, and H. Krieg.
+A consistent and accurate ab initio
+parametrization of density functional dispersion correction (DFT-D) for the 94 elements H–Pu.
+J. Chem. Phys., 132:154104, 2010. doi: 10.1063/1.3382344.
+[3] S. Grimme, S. Ehrlich, and L. Goerigk. Effect of the damping function in dispersion corrected
+density functional theory. J. Comput. Chem., 32:1456–1465, 2011. doi: 10.1002/jcc.21759.
+[4] A. Paszke et al. PyTorch: An imperative style, high-performance deep learning library. In
+Advances in Neural Information Processing Systems 32, 2019.
+[5] NVIDIA.
+NVIDIA cuEquivariance.
+https://github.com/NVIDIA/cuEquivariance, 2024.
+Accessed 2026-10.
+[6] V. Bharadwaj, A. Glover, A. Buluç, and J. Demmel.
+An eﬀicient sparse kernel generator
+for O(3)-equivariant deep networks. In 2025 Proceedings of the Conference on Applied and
+Computational Discrete Algorithms (ACDA), pages 32–46. SIAM, 2025.
+[7] S. Y. Lee, H. Kim, Y. Park, D. Jeong, S. Han, Y. Park, and J. W. Lee. FlashTP: Fused,
+sparsity-aware tensor product for machine learning interatomic potentials. In Proceedings of
+the 42nd International Conference on Machine Learning, volume 267 of Proceedings of Machine
+Learning Research, pages 33143–33156, 2025.
+[8] A. Johansson, E. Weinberg, C. Trott, M. McCarthy, and S. Moore. LAMMPS-KOKKOS:
+Performance portable molecular dynamics across exascale architectures. In Proc. SC ’25 Work-
+shops, pages 1217–1232, 2025. doi: 10.1145/3731599.3767498.
+[9] C. R. Trott, D. Lebrun-Grandie, D. Arndt, J. Ciesko, V. Dang, N. Ellingwood, et al. Kokkos
+3: Programming model extensions for the exascale era. IEEE Trans. Parallel Distrib. Syst.,
+33:805–817, 2022. doi: 10.1109/TPDS.2021.3097283.
+[10] A. P. Thompson, H. M. Aktulga, R. Berger, D. S. Bolintineanu, W. M. Brown, P. S. Crozier,
+P. J. in ’t Veld, A. Kohlmeyer, S. G. Moore, T. D. Nguyen, R. Shan, M. J. Stevens, J. Tranchida,
+C. Trott, and S. J. Plimpton. LAMMPS – a flexible simulation tool for particle-based materials
+modeling at the atomic, meso, and continuum scales. Comput. Phys. Commun., 271:108171,
+2022. doi: 10.1016/j.cpc.2021.108171.
+[11] J. Ekelund, S. Markidis, and I. Peng. Boosting performance of iterative applications on GPUs:
+Kernel batching with CUDA graphs.
+In 2025 33rd Euromicro Int. Conf. Parallel Distrib.
+Netw.-Based Process. (PDP), pages 70–77, 2025. doi: 10.1109/PDP66500.2025.00019.
+[12] J. Kim, J. You, Y. Park, Y. Lim, Y. Kang, J. Kim, H. Jeon, S. Ju, D. Hong, S. Y. Lee, S. Choi,
+Y. Kim, J. W. Lee, and S. Han. Optimizing cross-domain transfer for universal machine learn-
+ing interatomic potentials. Nat. Commun., 17:3432, 2026. doi: 10.1038/s41467-026-70195-8.
+[13] J. Kim, J. Kim, J. Kim, J. Lee, Y. Park, Y. Kang, and S. Han. Data-eﬀicient multifidelity
+training for high-fidelity machine learning interatomic potentials. J. Am. Chem. Soc., 147(1):
+1042–1054, 2025. doi: 10.1021/jacs.4c14455.
+36
+
+
+[14] D. Goldberg. What every computer scientist should know about floating-point arithmetic.
+ACM Comput. Surv., 23:5–48, 1991. doi: 10.1145/103162.103163.
+[15] S. Ehlert.
+Simple DFT-D3: Library first implementation of the D3 dispersion correction.
+J. Open Source Softw., 9(103):7169, 2024. doi: 10.21105/joss.07169. s-dftd3 version 1.7.0,
+https://github.com/dftd3/simple-dftd3.
+[16] S. Moganty, L. Abbate, A. Raghunathan, J. Sinicropi, G. Torres, and Y. Wu. Phosphorus
+containing electrolytes. US Patent 10,665,899 B2, NOHMs Technologies Inc., 2020.
+[17] S. Oh, J. You, J. Kim, J. Lee, H. An, S. Han, and Y. Kang. A lightweight universal machine-
+learning interatomic potential via knowledge distillation for scalable atomistic simulations. J.
+Chem. Inf. Model., 2026. doi: 10.1021/acs.jcim.6c01103.
+[18] Y. Park, J. Kim, S. Hwang, and S. Han. Scalable parallel algorithm for graph neural network
+interatomic potentials in molecular dynamics simulations. J. Chem. Theory Comput., 20(11):
+4857–4868, 2024. doi: 10.1021/acs.jctc.4c00190.
+[19] L. Barroso-Luque, M. Shuaibi, X. Fu, B. M. Wood, M. Dzamba, M. Gao, A. Rizvi, C. L.
+Zitnick, and Z. W. Ulissi. Open materials 2024 (OMat24) inorganic materials dataset and
+models, 2024. arXiv:2410.12771.
+37

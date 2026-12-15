@@ -1,0 +1,1503 @@
+Sparse Mixture of Experts for Accelerating Machine-Learned
+Interatomic Potentials
+Nicholas Casetti1 and Connor W. Coley1,2,*
+1Department of Chemical Engineering, Massachusetts Institute of Technology, Cambridge,
+Massachusetts 02139, United States
+2Department of Electrical Engineering and Computer Science, Massachusetts Institute of
+Technology, Cambridge, Massachusetts 02139, United States
+*Email: ccoley@mit.edu
+Abstract
+Machine-learned interatomic potentials (MLIPs) enable atomistic simulations at a fraction of the
+cost of electronic structure calculations, but the growing computational demands of increasingly capable
+models limit the scale and duration of simulations. Sparse mixture-of-experts (MoE) architectures offer
+a way to increase model capacity without proportionally increasing inference cost. Here, we develop a
+sparse MoE graph-free transformer MLIP by converting the feed-forward layers of a trained dense model
+into smaller experts, routing each atom to a single expert per layer. We investigate fixed routing based
+on chemical element and learned routing with auxiliary-loss-free load balancing. Trained on the OMol25
+dataset, the element-routed model recovers 81% of the force accuracy improvement achieved by increasing
+dense model size from 218M to 1.28B parameters, while running 4.3 times faster than the larger model
+and only 3% slower than the smaller one. Element routing outperforms learned routing, particularly for
+abundant chemical elements. In molecular dynamics, the sparse model maintains stability comparable to
+the larger dense model and reproduces the thermal unfolding behavior of a gas-phase polyalanine helix.
+These results demonstrate that sparse expert routing can substantially improve the accuracy–efficiency
+tradeoff of MLIPs, enabling greater model capacity without a proportional increase in inference cost.
+Introduction
+Machine-learned interatomic potentials (MLIPs) have become an important tool for atomistic simulation
+because they reproduce energies and forces from electronic structure calculations at a small fraction of their
+cost [1]. These models have enabled simulation of a wide range of chemical systems, including biomolecules,
+electrolytes, and transition metal complexes [2–6]. Recent advances have been driven by the availability of
+increasingly large and chemically diverse training datasets. For example, OMol25 contains over 100 million
+density functional theory calculations spanning a broad range of molecular chemistries [7].
+Foundation
+models trained on these datasets have demonstrated increasingly broad applicability [8, 9], but growing
+capacity typically comes with greater inference costs, limiting the length and scale of the simulations they
+can support.
+Several strategies have been developed to reduce the inference cost of MLIPs, including removing ro-
+tational equivariance [10, 11], developing specialized GPU kernels [8, 12], and distilling large models into
+smaller ones [13]. While these approaches can accelerate inference, conventional dense architectures apply
+the same network parameters to every atom, requiring the full model to be evaluated for each prediction. In
+language modeling, sparse mixture-of-experts (MoE) architectures address this limitation by routing each
+token to a small subset of expert subnetworks, decoupling total model capacity from the computation re-
+quired for each prediction [14–16]. MoE approaches have recently been introduced to MLIPs through either
+merging experts into a single set of weights for each system [8] or assigning atoms to experts based on their
+chemical element [17, 18]. However, these approaches have not yet used sparse per-atom routing to accelerate
+1
+arXiv:2612.18623v1  [cs.LG]  11 Dec 2026
+
+
+inference, in part because most modern MLIPs use graph-based architectures that spend most of their com-
+putation propagating information between neighboring atoms through message passing (Figure 1A). Since
+these operations act on pairs of atoms, routing individual atoms to a subset of the model’s parameters will
+not accelerate them, which limits the potential for overall inference acceleration. Recently, Kreiman et al.
+introduced a graph-free transformer MLIP that replaces local message passing with global attention over
+atoms [11]. This architecture concentrates much of its computation in per-atom feed-forward layers. These
+layers can be sparsified independently for each atom, providing a promising opportunity to accelerate MLIP
+inference (Figure 1A).
+Here, we report a sparse mixture-of-experts graph-free transformer MLIP in which the feed-forward layer
+of each block is divided into experts and each atom is routed to exactly one expert per layer (Figure 1B). We
+investigate two routing strategies: a fixed assignment based on chemical element (Figure 1C) and a learned
+router with auxiliary-loss-free load balancing [19] (Figure 1D). Rather than training the sparse MoE models
+from scratch, we construct them from a trained dense transformer, initializing each expert from a subset of
+the dense model’s feed-forward hidden units with a procedure adapted from MoEfication [20]. We train dense
+models with 143M, 218M, and 1.28B parameters on the 4M subset of OMol25 and convert the largest one into
+sparse models with eight and sixteen experts, matching the active parameter counts of the two smaller dense
+models. We compare the accuracy of the sparse models against both dense models, benchmark inference
+speed at deployment scale, and evaluate their behavior in molecular dynamics, including the stability of
+simulations across OMol25 chemistry and the thermal unfolding of a gas-phase polyalanine helix. Together,
+these results demonstrate how sparse expert routing can improve the accuracy-efficiency tradeoff of MLIPs,
+enabling greater model capacity without a proportional increase in inference cost.
+Methods
+Our model builds on the graph-free transformer architecture of Kreiman et al. [11], in which each atom is
+represented as a token and self-attention spans the entire molecule. We replace the feed-forward layer of each
+transformer block with a set of expert networks, routing each atom to exactly one expert per layer. Instead
+of training the sparse model from a random initialization, we construct it from a trained dense model through
+layer-wise distillation followed by fine-tuning; training from scratch yielded empirically worse results.
+Graph-free transformer
+The graph-free transformer represents each atom using its atomic number and Cartesian coordinates relative
+to the molecular centroid. Atomic numbers are mapped to learned embeddings, and coordinates are linearly
+projected into a feature space. These representations are concatenated with a learned vector shared across
+all atoms, such that each component occupies one third of the model width [11]. No positional encoding
+is used, which preserves permutation equivariance with respect to atom ordering. Approximate rotational
+equivariance is learned through random rotations of training structures.
+Molecular charge and spin multiplicity are represented by two additional tokens, alongside seven learned
+register tokens [21]. All tokens are processed by L transformer blocks following the LLaMA 2 architecture
+[11, 22], with query-key normalization added for training stability [23, 24]. After the final block, an energy
+head predicts atomic energy contributions, which are summed to obtain the molecular energy. Following
+Kreiman et al., we train models with direct force prediction, using a separate head to predict the force on
+each atom [10, 11].
+Sparse mixture-of-experts feed-forward layer
+We replace the feed-forward layer in each transformer block with K smaller feed-forward networks, or experts,
+and route each atom through exactly one expert [14, 16]. This allows the model to store the parameters of
+all K experts while evaluating only one per atom. We refer to the parameters evaluated for each atom as
+active parameters, in contrast to the total parameters stored by the model. We investigate two strategies for
+assigning atoms to experts: fixed routing based on chemical element and learned routing based on atomic
+representations.
+2
+
+
+1
+2
+3
+4
+5
+6
+7
+8
+A Graph-free transformers concentrate compute in per-atom layers
+MLIP
+Energy E
+Forces Fi
+Graph-based equivariant MLIP
+e.g. MACE, eSEN, UMA
+rc
+Graph-free transformer
+Kreiman et al., arXiv:2510.02259
+FFN
+FFN
+FFN
+FFN
+FFN
+attention over
+all atom pairs
+Percent of inference time
+<1%
+>99%
+Percent of inference time
+89%
+11%
+per-atom (sparsifiable)
+other operations
+B Sparse activation of experts reduces necessary compute without reducing model capacity
+Dense
+Energy
+Forces
+1.28B
+Total
+1.28B
+Active
+Mixture of experts (top-3)
+Router
+0.5
+0.3
+0.2
+Energy
+Forces
+1.28B
+Total
+521M
+Active
+Sparse mixture of experts (top-1)
+Router
+1
+Energy
+Forces
+1.28B
+Total
+218M
+Active
+C Element routing assigns each atom's expert by its element
+Element lookup
+D Loss-free routing learns assignments while a bias balances load
+Linear
+gate
+score
+bias
+Load-balancing bias update
+C
+C
+O
+N
+C
+C
+C
+C
+O
+C
+C
+C
+N
+O
+C
+H
+H
+C
+O
+Cl
+Fe
+H
+C
+O
+Cl
+Fe
+H
+C
+O
+Cl
+Fe
+H
+→ 1
+C
+→ 2
+O
+→ 3
+N
+→ 4
+F Cl Br I
+→ 5
+B Si P S Se …
+→ 6
+Sc–Zn, Y–Cd, La–Hg
+→ 7
+Li Na Mg Al K …
+→ 8
+H
+C
+O
+Cl
+Fe
+Expert 1
+Expert 2
+Expert 3
+Expert 4
+Expert 5
+Expert 6
+Expert 7
+Expert 8
+H
+C
+O
+Cl
+Fe
+Expert 1
+Expert 2
+Expert 3
+Expert 4
+Expert 5
+Expert 6
+Expert 7
+Expert 8
+Figure 1: Sparse mixture-of-experts routing enables efficient inference in graph-free transformer MLIPs. A
+Comparison of graph-based equivariant MLIPs, which perform computation over neighboring atoms, and
+graph-free transformers, which use global attention and per-atom feed-forward networks. The bars show
+the fraction of inference time spent in atom-wise operations that can be sparsified and other operations
+(Section S5). B Dense, top-3 mixture-of-experts, and top-1 sparse mixture-of-experts architectures with
+approximately equal total parameter counts but different numbers of active parameters per atom; eight
+experts are shown for illustrative purposes only. C Element routing assigns atoms to experts according to
+their chemical element, resulting in uneven expert utilization due to the elemental composition of the training
+dataset. D Learned routing assigns atoms to experts using scores computed from their representations, with
+a load-balancing bias updated during training to encourage near-uniform expert utilization.
+3
+
+
+Element routing assigns each atom to an expert based solely on its chemical element. For models with
+eight experts, hydrogen, carbon, nitrogen, and oxygen are each assigned a dedicated expert, while the
+remaining elements are grouped according to their positions in the periodic table (Table S2).
+Learned
+routing assigns atoms to experts based on their learned representations, allowing expert selection to depend
+on the chemical environment. A linear layer followed by a sigmoid activation produces a routing score aik for
+atom i and expert k. Each atom is assigned to the expert with the highest score after adding a load-balancing
+bias βk:
+ei = arg max
+k
+(aik + βk) .
+(1)
+The selected expert’s output is then multiplied by its original routing score aiei [25].
+Without load balancing, routing tends to concentrate atoms in a small number of experts. To encourage
+more uniform utilization, we follow an auxiliary-loss-free balancing strategy that adjusts each expert’s bias
+after every training step [19]. The bias is increased for experts receiving fewer than 1/K of the atoms in a
+training batch and decreased otherwise.
+Dense-to-sparse conversion
+We initialize sparse models from a trained dense model with the same total parameter count using layer-wise
+distillation. Previous work demonstrated that a dense transformer’s feed-forward layers can be partitioned
+into smaller experts by grouping their hidden units [20]. However, in our model, each atom is processed
+by a single expert, and the dense layer’s activations are not strictly sparse, so retaining only a subset of its
+hidden units does not fully reproduce its output. We therefore combine hidden-unit-based initialization with
+distillation to construct each expert.
+To convert each feed-forward layer, we first assign atoms to experts according to their chemical element
+for element routing, or by k-means clustering of their input representations into K clusters, one per expert,
+for learned routing. In the latter case, a router is pretrained to reproduce the cluster assignments. Each
+expert is then initialized using the dense layer’s most active hidden units for its assigned atoms and trained
+to reproduce the original dense layer’s output by minimizing the mean-squared error (additional details in
+Section S4).
+We apply this procedure sequentially from the first to the last transformer block, using 8,192 training
+molecules to collect atomic representations from the partially converted model. This ensures that each layer
+is fit to the inputs it will receive after conversion of the preceding layers. After all layers have been converted,
+the entire sparse model is fine-tuned on the training dataset.
+Model training
+All models are trained on the 4M training split of OMol25 [7], which contains 3.96 million structures computed
+at the ωB97M-V/def2-TZVPD level of theory. Energies are referenced to per-element, charge, and spin
+contributions fitted by least squares to the training set (see Section S3). Each structure is randomly rotated
+whenever it is sampled during training.
+We train three dense models with identical architectures except for the width of their feed-forward layers:
+143M parameters with a hidden width of 2048, 218M with 4096, and 1.28B with 32768. We distill the 1.28B-
+parameter model into three sparse models. Two models use eight experts of hidden width 4096, with element
+or learned routing, giving 218M active parameters per atom. The third model has sixteen experts of hidden
+width 2048 with learned routing, resulting in 143M active parameters. Each sparse model therefore has
+approximately the total parameter count of the largest dense model.
+Models are trained by minimizing the sum of the per-atom energy mean absolute error and force L2
+error, each normalized by the corresponding standard deviation over the training set [9]. Weight matrices
+within the transformer blocks are optimized using Muon [26], with all remaining parameters optimized using
+AdamW [27]. All models are trained with a batch size of 2,048 molecules using bf16 mixed precision.
+The dense models are trained from random initialization in two stages: a cosine learning-rate schedule
+over 100 epochs, followed by continued training from the best first-stage checkpoint with a learning rate
+that is halved whenever the validation force error plateaus. Models are evaluated after each epoch on a
+4
+
+
+fixed subset of 20,000 structures from the OMol25 validation split, which is used for checkpoint selection and
+learning-rate scheduling. Final accuracies are reported on the full validation split of 2.76 million structures.
+Following dense-to-sparse conversion, the sparse models are fine-tuned using the same plateau-based
+learning-rate schedule as the second stage of dense training, but with a higher initial learning rate. Learning
+rates and other training hyperparameters are provided in Table S1.
+Results
+MoE conversion recovers most of the large model’s accuracy at the small model’s
+cost
+To assess whether sparse expert routing can improve the accuracy–efficiency tradeoff of MLIPs, we compare
+sparse models against dense baselines matched in total or active parameter count. Increasing the dense model
+size from 218M to 1.28B parameters substantially reduces force prediction errors on the OMol25 validation set
+(Table 1). Converting the larger model into an eight-expert MoE with element routing recovers 81% of this
+improvement while activating only as many parameters per atom as the smaller dense model. Learned routing
+recovers a smaller fraction of the improvement, although both the eight- and sixteen-expert configurations
+outperform their respective active-parameter-matched dense baselines. The accuracy of our largest dense
+model is comparable to the graph-free transformer of Kreiman et al. [11], although equivariant graph-based
+models remain more accurate.
+Table 1: Accuracy and inference time of models trained on the OMol25 4M split. Errors are mean absolute
+errors on the full OMol25 validation split; published values are from ref. [11]. Time per atom is measured
+on one H100 GPU over 4,096 validation molecules (Section S5). Parameters are total / active per atom, and
+K is the number of experts.
+Mean absolute error
+Model
+Parameters
+Time per atom (µs)
+Energy (meV)
+Forces (meV/Å)
+This work
+Dense
+143M / 143M
+2.76
+124.2
+25.46
+Dense
+218M / 218M
+3.66
+115.7
+24.27
+Dense
+1.28B / 1.28B
+16.20
+88.2
+18.94
+MoE, element routing, K = 8
+1.28B / 218M
+3.78
+98.7
+19.96
+MoE, learned routing, K = 8
+1.28B / 218M
+3.86
+109.4
+22.52
+MoE, learned routing, K = 16
+1.28B / 143M
+3.01
+118.7
+23.67
+Published
+Transformer [11]
+1.2B / 1.2B
+14.09
+118.0
+18.35
+eSEN-sm [7]
+6.3M / 6.3M
+46.5
+129.8
+13.01
+The reduction in active parameters translates into substantial inference acceleration. On a single H100
+GPU, the element-routed model runs 4.3 times faster than the 1.28B dense model, with only a modest
+increase in force error. Compared with the 218M dense model, it achieves an 18% reduction in force error at
+only 3% greater inference time (Figure 2A). This acceleration comes from reducing the cost of feed-forward
+operations, which account for 89% of the large dense model’s inference time, to approximately that of the
+smaller dense model (Figure 2B). Routing adds negligible overhead, less than 0.01 µs per atom, leaving
+attention and other shared operations as the primary limitation on further acceleration.
+5
+
+
+3
+5
+10
+15
+Time per atom on H100 (µs)
+15
+20
+25
+30
+Force MAE (meV/Å)
+Dense 143M
+Dense 218M
+Dense 1.28B
+Element K=8
+Learned K=8
+Learned K=16
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+15.0
+Time per atom (µs)
+Element K=8
+Dense 218M
+Dense 1.28B
+Attention
+Routing
+Feed-forward
+Other
+A MoE models approach dense 1.28B accuracy at the cost of a 218M model
+B Experts cut feed-forward time to 218M levels
+Figure 2: Sparse expert routing improves the accuracy–inference time tradeoff of graph-free transformer
+MLIPs. A Force mean absolute error on the full OMol25 validation set versus inference time per atom for
+dense and sparse models. B Breakdown of inference time into attention, feed-forward, routing, and other
+operations for the 218M and 1.28B dense models and the eight-expert element-routed model. Inference times
+were measured on a single NVIDIA H100 GPU over 4,096 OMol25 validation structures, at the fastest batch
+size for each model.
+Routing scheme governs expert specialization and per-element accuracy
+To understand the differences between routing strategies, we examine force prediction errors across chemical
+elements (Figure 3A). For hydrogen, carbon, oxygen, and nitrogen, which together account for approximately
+95% of atoms in the validation set, element routing achieves force errors within 3 meV/Å of the 1.28B dense
+model, outperforming both the smaller dense model and learned routing. However, this advantage diminishes
+for less abundant elements, particularly metals, where element routing can perform worse than the 218M
+dense model. This contrast suggests that dedicating expert capacity to individual elements is effective when
+sufficient training data are available, but can limit performance for elements represented by relatively few
+examples.
+Unlike element routing, learned routing can distribute atoms across experts independently of their chem-
+ical identity. Analysis of expert assignments reveals partial specialization by element and chemical environ-
+ment (Figure 3B). In intermediate transformer layers, carbon atoms are separated by hybridization, whereas
+hydrogen atoms are distributed across several experts regardless of their bonding environment. This spe-
+cialization varies across the network, with early layers routing atoms primarily by their position relative to
+the molecular centroid and later layers showing stronger dependence on chemical element (Figure S1). The
+lower accuracy of learned routing may reflect a tradeoff between chemical specialization and balanced expert
+utilization. Unlike fixed element routing, the learned router is encouraged to distribute atoms evenly across
+experts, potentially limiting the degree to which individual experts can specialize in abundant elements.
+Sparse expert routing preserves molecular dynamics stability and structural be-
+havior
+Accurate energies and forces on held-out structures do not guarantee stable molecular dynamics [28], an
+important property for an MLIP. We therefore performed Langevin simulations using the element-routed
+MoE, the 218M and 1.28B dense models, and eSEN-sm across diverse chemical systems from the OMol25
+validation set. Unlike our models, which were trained on the OMol25 4M subset, the eSEN-sm checkpoint
+used for dynamics was trained on the full OMol25 training dataset (over 101 million structures) and serves as a
+reference for a more extensively trained foundation MLIP. We evaluated 35 structures spanning seven dataset
+sources, conducting three 100 ps simulations per structure at both 300 and 500 K. Following established MLIP
+stability benchmarks [28, 29], simulations were considered stable if they completed without temperature
+divergence or substantial disruption of covalent bonding (Section S7). The element-routed model maintained
+6
+
+
+H
+50.5%
+C
+29.4%
+O
+9.8%
+N
+5.1%
+Halogens
+3.4%
+Other
+p-block
+1.5%
+Transition
+metals
+0.13%
+Other
+metals
+0.16%
+0
+5
+10
+15
+20
+Force MAE above dense 1.28B (meV/Å)
+Dense 218M
+Element K=8
+Learned K=8
+1
+2
+3
+4
+5
+6
+7
+8
+Expert
+H (C–H)
+H (X–H)
+C (sp³)
+C (sp²)
+C (sp)
+O
+N
+Halogens
+Other p-block
+Transition metals
+Other metals
+Expert chosen per atom type (layer 7 of 12)
+0.0
+0.5
+1.0
+Share of row's atoms
+A Element experts nearly match dense 1.28B on common elements
+B Learned experts partially split by element
+Figure 3: Element routing improves accuracy for abundant elements, while learned routing exhibits partial
+chemical specialization. A Force mean absolute error for each element group relative to the 1.28B dense
+model, comparing the 218M dense model with eight-expert MoE models using element and learned routing.
+Percentages indicate the fraction of atoms in each group in the OMol25 validation set. B Distribution of
+learned expert assignments across chemical elements and bonding environments in transformer layer 7 of 12;
+this layer showed the most specialization with respect to element identity. Each row is normalized to show
+the fraction of atoms in that category assigned to each expert.
+stability comparable to the 1.28B dense model and outperformed the 218M dense model at both temperatures
+(Figure 4A). eSEN-sm exhibited the highest overall stability, particularly at 500 K. Failures at elevated
+temperature were concentrated in electrolyte systems (Figure 4B).
+0
+50
+100
+Time (ps)
+0.6
+0.7
+0.8
+0.9
+1.0
+Fraction of runs intact
+300 K
+Dense 218M
+Dense 1.28B
+Element K=8
+eSEN-sm
+0
+50
+100
+Time (ps)
+500 K
+Dense 218M
+Dense 1.28B
+Element K=8
+eSEN-sm
+Biomolecules
+Electrolytes
+Metal complexes
+SPICE
+OrbNet Denali
+GEOM
+ANI-2x
+Dense 218M
+Dense 1.28B
+Element K=8
+eSEN-sm
+0.0
+0.5
+1.0
+Fraction stable
+A The MoE model is as stable as the dense models at 300 K and 500 K
+B At 500 K, most failures are in electrolytes
+Figure 4: Sparse expert routing preserves molecular dynamics stability across diverse chemical systems. A
+Fraction of simulations remaining stable over 100 ps at 300 and 500 K for the 218M and 1.28B dense models,
+eight-expert element-routed MoE, and eSEN-sm. Three independent Langevin simulations were performed
+for each of 35 structures sampled from seven OMol25 validation sources. Simulations were considered failed
+following criteria adapted from previous MLIP stability benchmarks [28, 29], including temperature diver-
+gence and substantial disruption of covalent bonding. B Fraction of simulations remaining stable at 500 K,
+grouped by OMol25 dataset source.
+To assess whether the force accuracy of the element-routed MoE translates into consistent predictions of
+molecular structural behavior, we investigate the thermal unfolding of gas-phase Ac-Ala15-LysH+, a helical
+peptide previously studied by experiment, density functional theory (DFT), and other MLIPs [2, 30, 31].
+Ion-mobility experiments show that the helix remains intact up to 725 K before the ions fragment, although
+the millisecond experimental timescale prevents direct comparison with molecular dynamics simulations.
+7
+
+
+Previous DFT and GEMS simulations predict substantial loss of helical structure between 600 and 800 K. We
+performed three 500 ps simulations at temperatures between 300 and 900 K, monitoring backbone hydrogen
+bonds characteristic of α- and 310-helices (Figure 5; Section S8). eSEN-sm retains more helical structure at
+all temperatures than the other models. The element-routed model closely follows the 1.28B dense model at
+lower temperatures and loses most of its helical structure between 600 and 800 K, consistent with previous
+computational studies.
+In contrast, the 218M dense model loses helical structure at substantially lower
+temperatures, indicating that sparse routing preserves much of the larger model’s structural behavior at
+nearly the inference cost of the smaller one. In both molecular dynamics case studies, the MoE model yields
+a smaller speedup than reported in Figure 2A because the systems are too small to saturate the GPU.
+Molecular dynamics throughput at various system sizes can be found in Table S5.
+300 K
+8 of 14 H-bonds
+500 K
+6 of 14 H-bonds
+700 K
+3 of 14 H-bonds
+900 K
+1 of 14 H-bonds
+300
+600
+900
+0
+4
+8
+12
+Helical H-bonds (of 14)
+experimental stability
+(725 K)
+GEMS, DFT
+melting range
+Dense 218M
+300
+600
+900
+experimental stability
+(725 K)
+GEMS, DFT
+melting range
+Dense 1.28B
+300
+600
+900
+experimental stability
+(725 K)
+GEMS, DFT
+melting range
+Element K=8
+300
+600
+900
+experimental stability
+(725 K)
+GEMS, DFT
+melting range
+eSEN-sm
+A Helical backbone H-bonds of Ac-Ala15-LysH
++ are lost as temperature rises
+B The MoE model reproduces the Ala15 helix melting of DFT and other MLIPs
+Temperature (K)
+residue in a helical H-bond
+not H-bonded
+backbone H-bond
+Figure 5: Sparse expert routing preserves the thermal unfolding behavior of a gas-phase polyalanine helix.
+A Representative structures of Ac-Ala15-LysH+ from molecular dynamics simulations with the eight-expert
+element-routed model at different temperatures. Backbone hydrogen bonds characteristic of α- and 310-
+helices are highlighted. B Average number of helical backbone hydrogen bonds as a function of temperature
+for the 218M and 1.28B dense models, eight-expert element-routed MoE, and eSEN-sm. Shaded regions
+indicate the unfolding range reported in previous DFT and GEMS simulations [2, 31], and dashed vertical
+lines mark the experimental stability limit of 725 K observed in ion-mobility measurements [30].
+Conclusion
+We developed a sparse mixture-of-experts graph-free transformer MLIP by converting the feed-forward layers
+of a trained dense model into smaller experts, with each atom routed to a single expert per layer. Element-
+based routing recovered 81% of the force accuracy improvement achieved by increasing dense model size from
+218M to 1.28B parameters, while running 4.3 times faster than the larger model and at nearly the speed of
+the smaller one. Learned routing also improved upon dense models with comparable active parameter counts.
+However, its gains were smaller, which may reflect a tradeoff between chemical specialization and balanced
+expert utilization. These improvements extended to molecular dynamics, where the sparse element-routed
+8
+
+
+model maintained stability comparable to the larger dense model and reproduced thermal unfolding behavior
+of a gas-phase polyalanine helix consistent with previous computational studies.
+Our results also highlight several opportunities for further improving the accuracy and efficiency of
+graph-free transformer MLIPs.
+Although element routing performs well for abundant elements, experts
+assigned to rare elements receive relatively little training data, suggesting that shared experts or more flexible
+routing strategies could improve their accuracy [32]. Further, although sparse routing substantially reduces
+feed-forward computation, global self-attention retains quadratic scaling with system size and becomes an
+increasingly important bottleneck for larger molecular systems. Distance-based sliding-window attention
+could reduce this scaling by restricting attention to spatially nearby atoms while retaining the benefits of
+sparse feed-forward computation. Despite these limitations, sparse expert routing offers a promising approach
+to scaling MLIPs toward greater accuracy and chemical generality without a proportional increase in the
+computational cost.
+Acknowledgments
+This work was funded by the National Science Foundation under Grant No. CHE-2202693 as part of the
+Center for Computer-Assisted Synthesis.
+This work also used DeltaAI at University of Illinois Urbana-
+Champaign’s National Center for Supercomputing Applications (NCSA) through allocation CHE-260245
+from the Advanced Cyberinfrastructure Coordination Ecosystem: Services & Support (ACCESS) program,
+which is supported by U.S. National Science Foundation grants 2138259, 2138286, 2138307, 2137603, and
+2138296.
+This work was also supported by Advanced Micro Devices, Inc.
+under the AMD University
+Program’s AI & HPC Cluster.
+Supporting Information Available
+Additional implementation details, hyperparameters, and detailed results.
+Data Availability Statement
+The code and data that support the findings of this study are openly available at https://github.com/
+ncasetti7/sparse_moe_mlip
+References
+(1)
+Behler, J.; Parrinello, M. Generalized Neural-Network Representation of High-Dimensional Potential-
+Energy Surfaces. Physical Review Letters 2007, 98, 146401.
+(2)
+Unke, O. T.; Stöhr, M.; Ganscha, S.; Unterthiner, T.; Maennel, H.; Kashubin, S.; Ahlin, D.; Gastegger,
+M.; Medrano Sandonas, L.; Berryman, J. T.; Tkatchenko, A.; Müller, K.-R. Biomolecular dynamics
+with machine-learned quantum-mechanical force fields trained on diverse chemical fragments. Science
+Advances 2024, 10, eadn4397.
+(3)
+Kovács, D. P.; Moore, J. H.; Browning, N. J.; Batatia, I.; Horton, J. T.; Pu, Y.; Kapil, V.; Witt, W. C.;
+Magdău, I.-B.; Cole, D. J.; Csányi, G. MACE-OFF: Short-Range Transferable Machine Learning Force
+Fields for Organic Molecules. Journal of the American Chemical Society 2025, 147, 17598–17611.
+(4)
+Cho, Y.; Briling, K. R.; Calvino Alonso, Y.; Laplaza, R.; Corminboeuf, C. Benchmarking physics-
+inspired machine learning models for transition metal complexes with diverse charge and spin states.
+Digital Discovery 2026, 5, 2103–2119.
+(5)
+Amin, I.; Jian, Y.; Kumar, N.; Zhang, C.; Lai, J.; Mezerkor, C. S.; Melemed, A. M.; Thurston, J. R.;
+Dasgupta, N. P.; Bazak, J. D.; Crumlin, E. J.; Blau, S.; Krishnapriyan, A. S. Distilling Large-Scale
+Machine Learning Interatomic Potentials to Predict Long-Timescale Electrolyte Transport Properties,
+arXiv:2610.39513 [physics.chem-ph], 2026.
+9
+
+
+(6)
+Manoj, N.; Pounder, A.; Ahmed, N.; Bhadauria, A. S.; Paton, R. S. Accelerating Mechanistic Un-
+derstanding and Prediction of Chemical Selectivity with Foundation Machine-Learned Interatomic
+Potentials. ChemRxiv 2026, DOI: 10.26434/chemrxiv.15010828/v1.
+(7)
+Levine, D. S. et al. The Open Molecules 2025 (OMol25) Dataset, Evaluations, and Models, arXiv:2505.08762
+[physics], 2025.
+(8)
+Wood, B. M. et al. UMA: A Family of Universal Models for Atoms, arXiv:2506.23971 [cs.LG], 2026.
+(9)
+Fu, X.; Wood, B. M.; Barroso-Luque, L.; Levine, D. S.; Gao, M.; Dzamba, M.; Zitnick, C. L. Learning
+Smooth and Expressive Interatomic Potentials for Physical Property Prediction, arXiv:2502.12147
+[physics], 2025.
+(10)
+Rhodes, B.; Vandenhaute, S.; Šimkus, V.; Gin, J.; Godwin, J.; Duignan, T.; Neumann, M. Orb-v3:
+atomistic simulation at scale, arXiv:2504.06231 [cond-mat.mtrl-sci], 2025.
+(11)
+Kreiman, T.; Bai, Y.; Atieh, F.; Weaver, E.; Qu, E.; Krishnapriyan, A. S. Transformers Discover
+Molecular Structure Without Graph Priors, arXiv:2510.02259 [cs.LG], 2026.
+(12)
+Kabylda, A.; Brünig, F. N.; Gallegos, M.; Frank, J. T.; Moerman, E.; Unke, O. T.; Chmiela, S.; Müller,
+K.-R.; Tkatchenko, A. SO3LR Tauri: Generally Applicable Force Fields for Reactive (Bio)Molecular
+Simulations Covering the Periodic Table, arXiv:2611.06237 [physics.chem-ph], 2026.
+(13)
+Amin, I.; Raja, S.; Krishnapriyan, A. Towards Fast, Specialized Machine Learning Force Fields: Dis-
+tilling Foundation Models via Energy Hessians, arXiv:2501.09009 [physics], 2025.
+(14)
+Shazeer, N.; Mirhoseini, A.; Maziarz, K.; Davis, A.; Le, Q.; Hinton, G.; Dean, J. Outrageously Large
+Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer, arXiv:1701.06538 [cs.LG], 2017.
+(15)
+Lepikhin, D.; Lee, H.; Xu, Y.; Chen, D.; Firat, O.; Huang, Y.; Krikun, M.; Shazeer, N.; Chen, Z.
+GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding, arXiv:2006.16668
+[cs.CL], 2020.
+(16)
+Fedus, W.; Zoph, B.; Shazeer, N. Switch Transformers: Scaling to Trillion Parameter Models with
+Simple and Efficient Sparsity, arXiv:2101.03961 [cs.LG], 2022.
+(17)
+Liu, Y.; Zhang, D.; Peng, A.; E, W.; Zhang, L.; Wang, H. Mixture of experts architectures for machine
+learning interatomic potentials. npj Artificial Intelligence 2026, arXiv:2603.07977 [physics.chem-ph],
+DOI: 10.1038/s44387-026-00144-9.
+(18)
+Zhou, Y.; Wang, H.; Du, Y.; Wang, Y.; Li, M.; Hu, S.; Zhang, X.; Liu, W.; Wang, C.; Guo, Z.; Wang,
+L.; Bu, J.; Lu, Y.; Tan, G.; Jia, W. Breaking the Training Barrier of Billion-Parameter Universal
+Machine Learning Interatomic Potentials, arXiv:2604.15821 [cs.DC], 2026.
+(19)
+Wang, L.; Gao, H.; Zhao, C.; Sun, X.; Dai, D. Auxiliary-Loss-Free Load Balancing Strategy for
+Mixture-of-Experts, arXiv:2408.15664 [cs.LG], 2024.
+(20)
+Zhang, Z.; Lin, Y.; Liu, Z.; Li, P.; Sun, M.; Zhou, J. MoEfication: Transformer Feed-forward Layers
+are Mixtures of Experts, arXiv:2110.01786 [cs.CL], 2022.
+(21)
+Darcet, T.; Oquab, M.; Mairal, J.; Bojanowski, P. Vision Transformers Need Registers, arXiv:2309.16588
+[cs.CV], 2024.
+(22)
+Touvron, H. et al. Llama 2: Open Foundation and Fine-Tuned Chat Models, arXiv:2307.09288 [cs.CL],
+2023.
+(23)
+Henry, A.; Dachapally, P. R.; Pawar, S.; Chen, Y. Query-Key Normalization for Transformers, arXiv:2010.04245
+[cs.CL], 2020.
+(24)
+Dehghani, M. et al. Scaling Vision Transformers to 22 Billion Parameters, arXiv:2302.05442 [cs.CV],
+2023.
+(25)
+DeepSeek-AI et al. DeepSeek-V3 Technical Report, arXiv:2412.19437 [cs.CL], 2025.
+(26)
+Jordan, K.; Jin, Y.; Boza, V.; You, J.; Cesista, F.; Newhouse, L.; Bernstein, J. Muon: An optimizer
+for hidden layers in neural networks, https://kellerjordan.github.io/posts/muon/, Accessed
+2026-12-02, 2024.
+10
+
+
+(27)
+Loshchilov, I.; Hutter, F. Decoupled Weight Decay Regularization, arXiv:1711.05101 [cs.LG], 2019.
+(28)
+Fu, X.; Wu, Z.; Wang, W.; Xie, T.; Keten, S.; Gomez-Bombarelli, R.; Jaakkola, T. Forces are not
+Enough: Benchmark and Critical Evaluation for Machine Learning Force Fields with Molecular Sim-
+ulations, arXiv:2210.07237 [physics], 2022.
+(29)
+Wehrhan, L.; Walewski, L.; Bluntzer, M.; Chomet, H.; Tilly, J.; Brunken, C.; Acosta-Gutiérrez, S.
+MLIPAudit: A benchmarking tool for Machine Learned Interatomic Potentials, arXiv:2511.20487
+[physics.chem-ph], 2025.
+(30)
+Kohtani, M.; Schneider, J. E.; Jones, T. C.; Jarrold, M. F. The Mobile Proton in Polyalanine Peptides.
+Journal of the American Chemical Society 2004, 126, 16981–16987.
+(31)
+Tkatchenko, A.; Rossi, M.; Blum, V.; Ireta, J.; Scheffler, M. Unraveling the Stability of Polypeptide
+Helices: Critical Role of van der Waals Interactions. Physical Review Letters 2011, 106, 118102.
+(32)
+Dai, D. et al. DeepSeekMoE: Towards Ultimate Expert Specialization in Mixture-of-Experts Language
+Models, arXiv:2401.06066 [cs.CL], 2024.
+11
+
+
+TOC Graphic
+Dense
+Energy
+Forces
+1.28B / 1.28B
+parameters
+Sparse MoE
+Energy
+Forces
+1.28B / 218M
+parameters
+4.3× faster
+Total / active
+H
+C
+N
+O
+H
+C
+N
+O
+12
+
+
+Supplementary Information for Sparse Mixture of Experts for
+Accelerating Machine-Learned Interatomic Potentials
+Nicholas Casetti1 and Connor W. Coley1,2,*
+1Department of Chemical Engineering, Massachusetts Institute of Technology, Cambridge,
+Massachusetts 02139, United States
+2Department of Electrical Engineering and Computer Science, Massachusetts Institute of
+Technology, Cambridge, Massachusetts 02139, United States
+*Email: ccoley@mit.edu
+1
+
+
+Contents
+S1 Default hyperparameters
+3
+S2 Element grouping in element routing MoE model
+4
+S3 Energy referencing
+5
+S4 Dense-to-MoE conversion
+6
+S5 Evaluation and inference timing
+7
+S6 Analysis of learned routing
+8
+S7 Molecular dynamics stability
+9
+S8 Ac-Ala15-LysH+ simulations
+10
+S9 Molecular dynamics throughput
+11
+2
+
+
+S1
+Default hyperparameters
+Table S1 summarizes the architecture and training hyperparameters of the models evaluated in this work. All
+models share the same attention layers, embeddings, and output heads, differing only in their feed-forward
+layers and routing mechanisms.
+Table S1: Model and training hyperparameters. Learning rates are given as AdamW / Muon; Muon updates
+the weight matrices inside the transformer blocks and AdamW updates all other parameters. Epochs refer
+to passes over the 3.96M-structure OMol25 4M training split.
+Dense
+MoE
+143M
+218M
+1.28B
+Element, K = 8
+Learned, K = 8
+Learned, K = 16
+Architecture
+Model width d
+1024
+Transformer blocks L
+12
+Attention heads
+8
+Register tokens
+7
+Feed-forward hidden width
+2048
+4096
+32768
+4096 per expert
+4096 per expert
+2048 per expert
+Total parameters
+142.9M
+218.4M
+1276.1M
+1276.1M
+1276.2M
+1276.4M
+Active parameters
+142.9M
+218.4M
+1276.1M
+218.4M
+218.5M
+143.1M
+Full-model optimization (all stages)
+Batch size (molecules)
+2048
+Weight decay
+0.1 / 0.1
+Gradient clipping (norm)
+10
+Energy : force loss weight
+1 : 1
+Training precision
+bf16 mixed precision
+Training from random initialization
+Peak learning rate
+3.13 × 10−5 / 1.25 × 10−3
+–
+Warmup
+2.5% of training
+–
+Schedule
+cosine decay to 5% of peak over 100 epochs
+–
+Dense-to-MoE conversion (Section S4)
+Calibration molecules
+–
+8,192
+Calibration atoms per element group
+–
+40,000
+Continued training (dense) and fine-tuning after conversion (MoE)
+Initialization
+best checkpoint of the stage above
+converted Dense 1.28B
+Initial learning rate
+4.88 × 10−7 / 1.95 × 10−5
+3.91 × 10−6 / 1.56 × 10−4
+Warmup (epochs)
+1.2
+1
+Halving patience (epochs)
+3
+Minimum improvement
+1% of the validation force error
+Maximum halvings
+6
+11
+3
+
+
+S2
+Element grouping in element routing MoE model
+Table S2: Assignment of elements to experts for element routing with eight experts. Elements are listed
+in order of atomic number. The charge, spin, and register tokens pass through the same layers and are
+processed by expert 1.
+Expert
+Group
+Elements
+1
+Hydrogen
+H
+2
+Carbon
+C
+3
+Oxygen
+O
+4
+Nitrogen
+N
+5
+Halogens
+F, Cl, Br, I, At
+6
+Other p-block elements and noble gases
+He, B, Ne, Si, P, S, Ar, Ge, As, Se, Kr, Sb, Te, Xe, Rn
+7
+Transition metals, lanthanides, and actinides
+Sc, Ti, V, Cr, Mn, Fe, Co, Ni, Cu, Zn, Y, Zr, Nb, Mo, Tc, Ru,
+Rh, Pd, Ag, Cd, La, Ce, Pr, Nd, Pm, Sm, Eu, Gd, Tb, Dy, Ho,
+Er, Tm, Yb, Lu, Hf, Ta, W, Re, Os, Ir, Pt, Au, Hg, Ac, Th, Pa,
+U, Np, Pu, Am, Cm, Bk, Cf, Es
+8
+Alkali, alkaline-earth, and post-transition metals
+Li, Be, Na, Mg, Al, K, Ca, Ga, Rb, Sr, In, Sn, Cs, Ba, Tl, Pb,
+Bi, Po, Fr, Ra
+4
+
+
+S3
+Energy referencing
+Total DFT energies are dominated by atomic contributions and grow with the number of atoms in the
+molecule, so models are trained on energies measured relative to a linear baseline. Subtracting fitted per-
+element reference energies in this way is common practice in training MLIPs [1, 2]. The baseline energy of
+a molecule with atomic numbers {Zi}, total charge q, and spin multiplicity M is
+Eref =
+∑︂
+i
+εZi + a q + b q2 + c (M −1),
+(S1)
+where εZ is a reference energy for each element and a, b, and c account for the shift in energy between
+charge and spin states, which the per-element terms alone cannot represent. The coefficients are fitted by
+least squares to the DFT energies of 200,000 molecules sampled at random from the training set. Models
+are trained to predict E −Eref, and Eref is added back to the prediction at evaluation. Since the baseline
+does not depend on the atomic positions, it does not change the forces.
+5
+
+
+S4
+Dense-to-MoE conversion
+Each MoE model is constructed from the trained 1.28B dense model by converting its transformer blocks
+sequentially, from first to last. We select 8,192 training molecules stratified across OMol25 sources and save
+the representations entering the first transformer block. For each block, we collect the per-atom inputs to its
+feed-forward layer after passing the saved representations through the preceding, already converted blocks.
+We retain at most 40,000 atoms per element group to prevent abundant elements from dominating the fit
+and reserve 15% of these atoms for validation. The regression targets are the outputs of the original dense
+feed-forward layer evaluated on the same inputs.
+Atoms are assigned to experts according to their element groups for element routing or by clustering their
+representations for learned routing. For the latter, we use k-means clustering with k-means++ initialization
+and 30 iterations, then train a linear router to reproduce the cluster assignments using cross-entropy loss
+(Adam, learning rate 10−2, 500 steps). Router weights are rescaled so that the median selected-expert routing
+logit is 3, corresponding to a sigmoid score of approximately 0.95, and the load-balancing biases are initialized
+to zero. Atoms are subsequently assigned to experts using the fitted router. Each expert is initialized from
+the most active hidden units of the corresponding dense layer, which uses a gated feed-forward network:
+FFN(x) = [SiLU(xWg + bg) ⊙(xWv + bv)] W2 + b2.
+(S2)
+We rank the dense layer’s hidden units by their mean absolute activation over the atoms assigned to
+that expert and copy the gate and value weights of the top 4,096 units (eight experts) or 2,048 units
+(sixteen experts).
+The expert’s output weights W2 and bias b2 are then initialized by ridge regression
+against the dense layer’s outputs.
+The regularization strength is selected by minimizing held-out error
+among {10−3, 10−2, 10−1, 1} times the mean diagonal of the Gram matrix using the held-out atoms. Finally,
+all expert weights are optimized to minimize the mean-squared error against the dense layer’s outputs,
+including multiplication by the routing score for learned routing (Adam, learning rate 10−4 with cosine
+decay, 600 steps using batches of 4,096 atoms). We retain the weights with the lowest held-out error, insert
+the converted layer into the model, and propagate the cached representations through it before converting
+the next block. After all twelve blocks are converted, the full model is fine-tuned on the training set.
+6
+
+
+S5
+Evaluation and inference timing
+Errors for our models in Table 1 are computed on the full OMol25 validation split (2,762,021 structures),
+with energy errors evaluated after restoring the reference energies (Section S3). Published errors for the
+graph-free transformer and eSEN-sm are taken from Table 1 of Kreiman et al. [3]. Both models were trained
+on the OMol25 4M subset and evaluated on the same validation split.
+Inference times are measured on a single NVIDIA H100 80GB GPU using TF32 matrix multiplication over
+4,096 validation molecules (418,043 atoms), sampled across OMol25 sources. Molecules are sorted by size and
+packed into batches with a maximum number of tokens, including atomic, charge, spin, and register tokens.
+Batches are copied to GPU memory before timing to exclude host-to-device transfer, and each measurement
+consists of one warm-up pass followed by three timed passes. This is to reflect per-step inference costs that
+could be expected during full molecular dynamics simulations that would reside entirely on GPU. We report
+the median time per atom at the fastest tested batch size for each model (Table S3). Published models
+are benchmarked using their authors’ implementations on the same molecules and GPU. The graph-free
+transformer of Kreiman et al. [3] is evaluated using its 1.2B architecture with the same batching procedure
+as our models, including only the network and its prediction heads. This benchmark was performed with
+randomized weights because its trained checkpoint was unavailable. For eSEN-sm [4], we use the released
+direct-force checkpoint trained on the full OMol25 dataset [1], since a checkpoint trained on the 4M subset
+is unavailable. eSEN-sm is evaluated using fairchem [2], including graph construction during inference.
+We decompose inference time into attention, routing, feed-forward, and other operations by recording
+CUDA events at the boundaries of each component within every transformer block (Figure 2B). Routing
+includes computing expert scores and gathering atoms by expert, while other operations include embeddings,
+normalization, residual connections, and output heads. Component timings sum to within 2% of the total
+inference time. We use the same profiling procedure for Figure 1A: feed-forward layers account for 89% of
+inference time in the 1.28B dense transformer, whereas atom-wise operations account for 0.4% of eSEN-sm
+inference time, with the remaining cost dominated by edge-wise convolutions and graph construction.
+Table S3: Inference time per atom of the models in Table 1 at the fastest of the maximum batch sizes tested.
+Batch sizes are padded tokens per batch, or atoms per batch for eSEN-sm, whose batches are graphs. The
+model from Kreiman et al. was timed with random weights.
+Model
+Batch sizes tested
+Fastest batch size
+Time per atom (µs)
+Dense 143M
+8k–256k tokens
+32k tokens
+2.76
+Dense 218M
+8k–256k tokens
+32k tokens
+3.66
+Dense 1.28B
+8k–128k tokens
+64k tokens
+16.20
+MoE, element routing, K = 8
+8k–256k tokens
+64k tokens
+3.78
+MoE, learned routing, K = 8
+8k–256k tokens
+64k tokens
+3.86
+MoE, learned routing, K = 16
+8k–256k tokens
+128k tokens
+3.01
+Kreiman et al., 1.2B
+8k–256k tokens
+16k tokens
+14.09
+eSEN-sm, 6.3M
+4k–32k atoms
+16k atoms
+46.5
+7
+
+
+S6
+Analysis of learned routing
+To characterize the properties associated with expert selection, we routed 2,048 validation molecules (212,311
+atoms), stratified across OMol25 sources, through the learned-routing model with eight experts and recorded
+the expert selected for every atom in every layer. Register, charge, and spin tokens are excluded from this
+analysis. For an atomic descriptor D, we quantified its association with expert assignment in layer l using
+the normalized mutual information I(el; D)/H(el), where el is the selected expert, H is the entropy over
+atoms, and I is the mutual information. We consider the atom’s element and its direction from the molecular
+centroid, defined as the half-axis (±x, ±y, or ±z) along which its centered position has the largest component.
+In Figure 3B, carbon atoms are divided by hybridization according to their number of neighbors within 1.2
+times the sum of covalent radii (four, sp3; three, sp2; two or fewer, sp), and hydrogen atoms by whether they
+are bonded to an atom other than carbon.
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+Layer
+0.0
+0.2
+0.4
+0.6
+0.8
+Normalized mutual information
+Element
+Direction from centroid
+1
+2
+3
+4
+5
+6
+7
+8
+H
+C
+O
+N
+Halogens
+Other p-block
+Transition metals
+Other metals
+Layer 1
+1
+2
+3
+4
+5
+6
+7
+8
+Layer 2
+1
+2
+3
+4
+5
+6
+7
+8
+Layer 3
+1
+2
+3
+4
+5
+6
+7
+8
+Layer 4
+1
+2
+3
+4
+5
+6
+7
+8
+Layer 5
+1
+2
+3
+4
+5
+6
+7
+8
+Layer 6
+1
+2
+3
+4
+5
+6
+7
+8
+Expert
+H
+C
+O
+N
+Halogens
+Other p-block
+Transition metals
+Other metals
+Layer 7
+1
+2
+3
+4
+5
+6
+7
+8
+Expert
+Layer 8
+1
+2
+3
+4
+5
+6
+7
+8
+Expert
+Layer 9
+1
+2
+3
+4
+5
+6
+7
+8
+Expert
+Layer 10
+1
+2
+3
+4
+5
+6
+7
+8
+Expert
+Layer 11
+1
+2
+3
+4
+5
+6
+7
+8
+Expert
+Layer 12
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Share of group's atoms
+A The learned router uses direction early and element late
+B Expert chosen per element group in every layer
+Figure S1: Routing decisions of the learned-routing model with eight experts. A Share of the entropy of the
+expert assignment explained by the atom’s element and by its direction from the molecular centroid in each
+layer. B Fraction of the atoms of each element group assigned to each expert in each layer. Element groups
+are defined in Table S2.
+8
+
+
+S7
+Molecular dynamics stability
+We selected five structures from each of seven sources in the OMol25 validation split: biomolecules, elec-
+trolytes, metal complexes, SPICE, OrbNet Denali, GEOM, and ANI-2x. The reactivity source was excluded
+because its structures sample bond breaking by design. For each source, structures containing 10–300 atoms
+were divided into five bins according to the quintiles of their size distribution, and one structure was ran-
+domly selected from each bin. Structures containing a hydrogen atom farther than 2.5 Å from every heavy
+atom were excluded because they would satisfy the hydrogen-detachment failure criterion before simulation.
+Each structure was first relaxed with each model with FIRE [5] for up to 300 steps or until the maximum
+force fell below 0.05 eV/Å. We then ran three Langevin simulations of 100 ps at each of 300 and 500 K with
+a BAOAB integrator [6], a time step of 0.5 fs, and a friction coefficient of 0.01 fs−1, starting from velocities
+drawn from the Maxwell–Boltzmann distribution with the center-of-mass motion removed. eSEN-sm was
+run through fairchem using the released direct-force checkpoint trained on all of OMol25.
+Simulations continued after a failure so that all criteria could be evaluated over the full trajectory. A
+simulation was counted as failed at the first time any of the following occurred: (i) the temperature exceeded
+the target temperature by more than 10,000 K or increased 100-fold between consecutive log steps (every
+50 fs) [7]; (ii) a hydrogen atom became persistently detached, remaining farther than 2.5 Å from every heavy
+atom until the end of the simulation [7]; or (iii) a covalent bond between two heavy non-metal atoms deviated
+from its reference length by more than 0.5 Å [8]. Covalent bonds were identified in the relaxed structure
+from covalent radii, and reference lengths were averaged over the first five saved frames. Bonds involving
+metal atoms were excluded because metal–ligand coordination rearranges during normal dynamics. Proton
+transfer between heavy atoms, defined as a hydrogen atom whose nearest heavy atom differs from its initial
+partner for at least 1 ps, was recorded but not counted as a failure. Table S4 gives the number of stable
+simulations for each source.
+Table S4: Stable simulations for each OMol25 source, out of three 100 ps Langevin simulations of each of
+five structures per source. Failure criteria are given in Section S7.
+300 K
+500 K
+Source
+Dense 218M
+Dense 1.28B
+MoE, element
+eSEN-sm
+Dense 218M
+Dense 1.28B
+MoE, element
+eSEN-sm
+Biomolecules
+13/15
+15/15
+15/15
+15/15
+11/15
+14/15
+13/15
+15/15
+Electrolytes
+10/15
+10/15
+13/15
+15/15
+5/15
+7/15
+8/15
+15/15
+Metal complexes
+12/15
+15/15
+14/15
+15/15
+14/15
+11/15
+14/15
+15/15
+SPICE
+14/15
+15/15
+15/15
+15/15
+11/15
+12/15
+11/15
+15/15
+OrbNet Denali
+15/15
+15/15
+15/15
+15/15
+13/15
+15/15
+14/15
+14/15
+GEOM
+15/15
+15/15
+15/15
+15/15
+15/15
+15/15
+15/15
+15/15
+ANI-2x
+15/15
+14/15
+13/15
+15/15
+15/15
+15/15
+11/15
+15/15
+All
+94/105
+99/105
+100/105
+105/105
+84/105
+89/105
+86/105
+104/105
+9
+
+
+S8
+Ac-Ala15-LysH+ simulations
+Ac-Ala15-LysH+, with an acetylated N terminus, a free C-terminal carboxylic acid, and a protonated lysine
+side chain (total charge +1), was built in RDKit [9] as an ideal α-helix with backbone dihedral angles
+ϕ = −57◦, ψ = −47◦, and ω = 180◦. The structure was relaxed with MMFF94 [10] with these dihedrals
+restrained, and then relaxed with each model as in Section S7. For each model, we ran three 500 ps Langevin
+simulations at each temperature from 300 to 900 K in steps of 100 K, with the integrator and settings of
+Section S7.
+Backbone hydrogen bonds were identified with the criteria of Baker and Hubbard [11], an H· · · O distance
+below 2.5 Å and an N–H· · · O angle above 120◦, between the carbonyl oxygen of residue i and the amide
+hydrogen of residue i + 4 (α) or i + 3 (310). For each of the 14 carbonyl acceptors that can form these
+hydrogen bonds, we counted the frames in which it forms either type, because α and 310 hydrogen bonds
+interconvert on a timescale of tens of picoseconds. The total number of helical hydrogen bonds was averaged
+over frames from 100 to 500 ps.
+10
+
+
+S9
+Molecular dynamics throughput
+The speedup is largest for systems of a few thousand atoms; beyond this, global self-attention, whose cost
+grows quadratically with the number of atoms, dominates inference time.
+Table S5: Molecular dynamics simulation speed (ns/day) of non-periodic water droplets of increasing size
+on one NVIDIA RTX PRO 6000 Blackwell GPU using the Langevin integrator and 0.5 fs time step of the
+simulations in the main text. Each value is the mean over 1,000 steps of a single simulation; all simulations
+were run on the same GPU. The last column gives the speedup of the MoE model over the 1.28B-parameter
+dense model.
+Atoms
+Dense 218M
+MoE, element routing, K = 8
+Dense 1.28B
+Speedup
+300
+5.5
+4.8
+2.7
+1.8
+999
+3.9
+3.6
+1.3
+2.7
+3,000
+1.3
+1.4
+0.48
+2.9
+9,999
+0.27
+0.27
+0.12
+2.2
+30,000
+0.036
+0.036
+0.025
+1.5
+11
+
+
+References
+(1)
+Levine, D. S. et al. The Open Molecules 2025 (OMol25) Dataset, Evaluations, and Models, arXiv:2505.08762
+[physics], 2025.
+(2)
+Wood, B. M. et al. UMA: A Family of Universal Models for Atoms, arXiv:2506.23971 [cs.LG], 2026.
+(3)
+Kreiman, T.; Bai, Y.; Atieh, F.; Weaver, E.; Qu, E.; Krishnapriyan, A. S. Transformers Discover
+Molecular Structure Without Graph Priors, arXiv:2510.02259 [cs.LG], 2026.
+(4)
+Fu, X.; Wood, B. M.; Barroso-Luque, L.; Levine, D. S.; Gao, M.; Dzamba, M.; Zitnick, C. L. Learning
+Smooth and Expressive Interatomic Potentials for Physical Property Prediction, arXiv:2502.12147
+[physics], 2025.
+(5)
+Bitzek, E.; Koskinen, P.; Gähler, F.; Moseler, M.; Gumbsch, P. Structural Relaxation Made Simple.
+Physical Review Letters 2006, 97, 170201.
+(6)
+Leimkuhler, B.; Matthews, C. Efficient molecular dynamics using geodesic integration and solvent–solute
+splitting. Proceedings of the Royal Society A: Mathematical, Physical and Engineering Sciences 2016,
+472, DOI: 10.1098/rspa.2016.0138.
+(7)
+Wehrhan, L.; Walewski, L.; Bluntzer, M.; Chomet, H.; Tilly, J.; Brunken, C.; Acosta-Gutiérrez, S.
+MLIPAudit: A benchmarking tool for Machine Learned Interatomic Potentials, arXiv:2511.20487
+[physics.chem-ph], 2025.
+(8)
+Fu, X.; Wu, Z.; Wang, W.; Xie, T.; Keten, S.; Gomez-Bombarelli, R.; Jaakkola, T. Forces are not
+Enough: Benchmark and Critical Evaluation for Machine Learning Force Fields with Molecular Sim-
+ulations, arXiv:2210.07237 [physics], 2022.
+(9)
+Landrum, G. et al. RDKit: Open-Source Cheminformatics, https : / / www . rdkit . org, Version
+2026.09.1, 2026.
+(10)
+Halgren, T. A. Merck molecular force field. I. Basis, form, scope, parameterization, and performance
+of MMFF94. Journal of Computational Chemistry 1996, 17, 490–519.
+(11)
+Baker, E. N.; Hubbard, R. E. Hydrogen bonding in globular proteins. Progress in Biophysics and
+Molecular Biology 1984, 44, 97–179.
+12

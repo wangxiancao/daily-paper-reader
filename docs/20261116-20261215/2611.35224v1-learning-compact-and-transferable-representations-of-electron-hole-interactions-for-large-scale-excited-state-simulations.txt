@@ -1,0 +1,2586 @@
+1
+Learning compact and transferable representations of electron–hole
+interactions for large-scale excited-state simulations
+Christian Venturella1*, Daniel S. King1, Ke Liao1, Jiachen Li1, Tianyu Zhu1*
+1Department of Chemistry, Yale University, New Haven, CT, USA.
+*Corresponding author(s). E-mail(s): christian.venturella@yale.edu; tianyu.zhu@yale.edu;
+Abstract
+Predicting electronic excitations in molecules and materials requires an accurate description of electron–hole interac-
+tions, whose computational cost grows steeply with system size. Here we present neural adaptive response functions
+(NARF), a machine learning framework that learns compact, atom-centered bases for electron–hole interactions,
+enabling excited-state calculations at much lower cost. By predicting these bases from local atomic environments,
+a model trained on only 706 small molecules reproduces the lowest singlet and triplet excitation energies with root-
+mean-square errors of 16–35 meV, while accelerating range-separated hybrid time-dependent density functional
+theory calculations by up to 100-fold. The same model transfers to larger systems and different density functionals
+without retraining, and to transition-metal complexes with fine-tuning. Furthermore, a model trained on mean-field
+data for small nanoclusters remains accurate in many-body GW and Bethe–Salpeter calculations of unseen nan-
+oclusters and periodic solids. This work opens up opportunities for efficient large-scale excited-state simulations, as
+illustrated by the absorption spectrum of a 2,520-atom pigment ring of a bacterial light-harvesting complex.
+Introduction
+Computational prediction of electronic excitations in
+molecules and materials is central to applications in
+energy harvesting, imaging, sensing, and photoprotec-
+tion1–3. In large-scale molecular and materials simula-
+tions, linear-response time-dependent density functional
+theory (TDDFT) has been a popular choice for sim-
+ulating excitation spectra4–9. For solid-state materials,
+many-body perturbation theory provides a more accu-
+rate description through the GW approximation for
+charged quasiparticle excitations10–12 and GW com-
+bined with the Bethe–Salpeter equation (GW +BSE)
+for neutral excitations13,14. Despite their different for-
+malisms, these approaches all center on the treatment
+of particle–hole response, which determines neutral exci-
+tations in TDDFT and BSE and electronic screening in
+GW . A shared computational challenge is thus to cap-
+ture the interactions among a rapidly growing number
+of electron–hole transitions in a compact and accu-
+rate representation. In particular, describing spatially
+delocalized and charge-transfer excitations requires a suf-
+ficiently flexible orbital basis, which limits the scale of
+accessible excited-state simulations.
+The electron–hole interaction kernel is a two-particle
+quantity whose matrix representation grows quartically
+with system size. To reduce the associated cost, one
+common approach is the resolution of the identity (RI),
+also known as density fitting, which fits orbital-pair
+densities to an auxiliary basis to obtain compact fac-
+torizations of the underlying interaction integrals15–19.
+Standard auxiliary bases, however, are not optimized
+for electron–hole interaction kernels. Approaches with
+a fixed minimal auxiliary basis, such as TDDFT-as
+and TDDFT-ris, enable low-cost TDDFT simulations of
+molecular systems20,21. Nevertheless, these approaches
+neglect the exchange–correlation kernel and rely partly
+on error cancellation, which limits their accuracy for
+triplet excitations and localized excitations in transition-
+metal complexes21. Tensor factorizations and low-rank
+representations have also gained popularity for many-
+body calculations of molecules and solids, such as ten-
+sor hypercontraction22, interpolative separable density
+fitting23, and the projective dielectric eigenpotential
+method24–26. More recently, direct low-rank compression
+of the electron–hole interaction kernel has been used to
+accelerate time-dependent GW calculations27. Although
+systematically improvable, these approaches require con-
+structing system-specific representations, introducing an
+upfront cost that grows with the size of the full basis. A
+remaining challenge is thus to combine response-adapted
+compression with the transferability of atom-centered
+basis functions across different systems and response
+theories.
+Machine learning (ML) offers a promising route to
+accurate and affordable materials modeling28–39, but
+most ML methods for electronic structure focus on the
+ground state. For excited states, ML models have been
+arXiv:2611.35224v1  [physics.chem-ph]  25 Nov 2026
+
+
+2
+developed to predict singlet and triplet excitation ener-
+gies directly from the atomic structure40–45 and to fit
+excited-state potential energy surfaces46–51. However,
+learning transferable representations of electron–hole
+interactions across diverse molecular and material sys-
+tems remains challenging for two reasons. First, these
+interactions contain long-range Coulomb and nonlo-
+cal exchange contributions that are difficult to infer
+from local atomic environments alone. Second, the
+excited-state Hamiltonian in the particle–hole basis
+grows rapidly with system size, making direct prediction
+impractical.
+Here we introduce neural adaptive response func-
+tions (NARF), an ML approach that learns compact,
+atom-centered orbital and auxiliary bases for electron–
+hole interactions across diverse systems and response
+theories. For each training system, we apply the interac-
+tion kernel to trial electron–hole amplitudes and project
+the result onto atom-centered functions to construct
+small matrices, which we call particle–hole covariates. In
+a new system, an equivariant neural network predicts
+each atom’s covariates from its local environment. For
+the atomic orbital (AO) basis, basis functions are first
+selected to represent the ground-state density. One set of
+learned covariates identifies additional functions needed
+to describe the occupied and virtual orbitals involved in
+electron–hole transitions. For the RI auxiliary basis, a
+second set of covariates identifies the functions needed
+to represent Coulomb and exchange interactions. The
+covariates also rank these basis functions by importance,
+so the basis can be systematically enlarged by lowering
+a single truncation threshold. We then perform stan-
+dard TDDFT, GW , or BSE calculations in the reduced
+bases. NARF thus gives access to most quantities the full
+calculation provides, such as excitation energies, oscil-
+lator strengths, and excited-state forces in TDDFT. In
+addition, we develop a complementary ∆-ML correction
+model to further reduce excitation-energy errors due to
+basis truncation.
+Trained on 706 small chromophores, NARF retains
+only about 60% of the AO basis and less than 20% of
+the auxiliary basis, yet reproduces the singlet and triplet
+excitation energies of unseen molecules with root-mean-
+square errors of 16–35 meV and accelerates TDDFT
+by up to 100-fold, relative to full ωB97X-D/def2-SVPD
+calculations with GPU4PySCF52,53. Without retrain-
+ing, the model transfers to much larger chromophores
+and to density functionals not used in training, and
+fine-tuning on only 208 complexes extends it to diverse
+transition metal compounds with similar accuracy. As
+a demonstration of scalability, we use NARF to calcu-
+late range-separated hybrid TDDFT absorption spectra
+of the B800 and B850 pigment rings of the bacterial
+light-harvesting complex 2 (LH2), with the larger 2,520-
+atom B850 calculation taking about twenty hours on four
+GPUs. Furthermore, a separate model trained on static
+mean-field kernels of small nanoclusters provides com-
+pact auxiliary bases for GW and GW +BSE calculations,
+reproducing full-basis band gaps and excitation energies
+to within about 30 meV in unseen nanoclusters and,
+without any periodic training data, to within 0.1 eV in
+bulk solids. These results suggest that the electron–hole
+response of small molecules and clusters already con-
+tains much of the local information needed to describe
+delocalized excitations in large molecules and molecular
+assemblies as well as many-body screening in solids.
+Results
+Learning compact response bases
+To cast electron–hole interactions into a representation
+suitable for learning, we introduce the central object of
+NARF: a particle–hole covariate M Aℓfor each atom A
+and angular momentum shell ℓ. The covariates take the
+general form (Fig. 1a)
+M Aℓ
+µν =
+X
+t
+
+P Aℓ
+µ K(t) 
+P Aℓ
+ν K(t)⊤
+(1a)
+K(t)
+ia =
+X
+jb
+⟨ia | K | jb⟩Z(t)
+jb .
+(1b)
+Here K(t)
+ia is the action of the full-space response kernel K
+on a trial electron–hole amplitude vector Z(t), where i, j
+denote occupied orbitals, a, b denote virtual orbitals, and
+t indexes the trial vectors, which can span all electron–
+hole transitions or a subspace of interest (e.g., valence
+excitations). The operator P Aℓ
+µ
+maps these actions onto
+the radial functions µ, ν of a parent orbital or auxiliary
+basis for atom A and shell ℓ, and its exact form depends
+on the basis being compacted and on the interaction
+channel. Each covariate M Aℓcan be interpreted as a
+covariance that measures how much response-kernel sig-
+nal maps onto the parent functions of one atomic shell,
+and it is positive semidefinite by construction.
+In the training stage, reference systems are labeled
+with two sets of covariates. For the AO basis, M 0 is
+obtained by direct projection of the ground-state elec-
+tron density onto the parent basis and need not be
+learned, while M h and M e capture the hole and elec-
+tron channels of the response, i.e., the occupied and
+virtual orbitals involved in the transitions. For the RI
+auxiliary basis, M J and M x capture the Coulomb and
+exchange channels. The channel-specific definitions are
+given in the Methods (Eqs. 11–15). The labels are then
+orthogonalized and trace-normalized, giving ˆ
+M Aℓ, which
+removes their arbitrary dependence on energy scales and
+local integral metrics. Finally, an E(3)-equivariant neu-
+ral network (i.e., GotenNet54) learns the four normalized
+covariates
+ˆ
+M Aℓof each atomic shell from the atomic
+structure, with an output layer that keeps the predicted
+covariates positive semidefinite.
+In the inference stage (Fig. 1a), NARF first predicts
+the normalized covariates for unseen systems from the
+atomic structure. The predicted covariates for each Aℓ
+are then diagonalized to obtain basis functions (modes)
+cα, each with an eigenvalue λα between 0 and 1 that
+gives the fraction of the particle-hole response it carries
+ˆMAℓcα = λα cα
+(2a)
+CAO/RI = {cα : ˆMAℓcα = λαcα, λα > δλ}
+(2b)
+
+
+3
+Atomic structure and
+SCF ground state
+Full-space covariate labeling
+K (t)
+ia =∑
+jb
+⟨ia∣∣jb⟩Z (t)
+jb
+M Aℓ
+μν =∑
+t (P Aℓ
+μ K (t))(P Aℓ
+ν K (t))⊤
+Equivariant covariate learninĝ
+MAℓ learned from atomic structure
+Basis set correction learning
+ΔΩn learned from
+atomic structure and Zn
+ia
+Covariate inference
+Structure →̂MAℓ
+Mode extraction̂
+MAℓcα =λα cα
+Mode selection
+AO/RI ={cα : λα >δλ}
+Truncated-basis
+response calculation
+H(AO,RI)Zn =ΩnZn
+Basis set correction
+to excitation energies
+Ωn
+corr =Ωn +ΔΩn
+pred
+trained
+model
+trained
+model
+{ΔΩn
+true, Zn
+ia}
+{Ωn, Zn
+ia}
+a
+b
+c
+Training only
+ML prediction
+non-ML
+0.0
+0.5
+1.0
+λα
+Density
+S1
+AO only
+RI only
+AO + RI
+−50
+0
+50
+100
+150
+Error (meV)
+T1
+PC 1 (81%)
+PC 2 (14%)
+Coulomb M J
+PC 1 (99%)
+PC 2 (1%)
+Exchange M x
+PC 1 (58%)
+PC 2 (29%)
+Hole M h
+PC 1 (48%)
+PC 2 (46%)
+Electron M e
+0
+0.5
+1
+λα
+sp C≡C/C≡N
+sp2 C=C/aromatic
+sp2 C=O
+sp2 C-X
+sp3 alkyl
+sp3 C-X
+Fig. 1 | NARF workflow and the NARF covariate analysis. a NARF workflow, starting from the atomic
+structure and the converged SCF ground state. An equivariant neural network predicts covariates from the atomic
+structure. Their leading modes define the AO and RI auxiliary bases for the response calculation, and a second network
+corrects the resulting excitation energies. In the mode-selection box, rings show the eight RI s modes predicted on
+one carbon, with radius giving the spatial extent and color the weight λα; only the leading mode (solid) passes the
+threshold. b Distributions of signed S1 and T1 errors from truncated-basis TDA over the 706 NARF-mol training
+molecules, with the AO basis, the RI basis or both truncated using the true covariates (δλ = 0.2, no ∆Ωcorrection),
+against full-basis TDA at the ωB97X-D/def2-SVPD level. S1/T1 RMSEs are 45/33, 35/37 and 62/69 meV, respectively.
+c Radial s functions of all 9,611 carbon atoms in the NARF-mol training set for the RI-basis (Coulomb, exchange)
+and AO-basis (hole, electron) covariates, weighted by √λα, projected onto the first two principal components of each
+covariate (percentage of variance captured by each component shown on the axes) and colored by λα. Markers give the
+mean position of the leading mode (filled), and for Mh and M e, the second mode (open) in each carbon environment.
+X denotes a heteroatom.
+Basis functions with λα above the user-defined threshold
+δλ are retained, so δλ controls the cost accuracy tradeoff
+of the truncated bases. For most of our tests, we use a sin-
+gle threshold δλ, though in select benchmarks, we instead
+retain the leading modes up to a cumulative weight θλ:
+P
+α λα < θλ.
+A standard response calculation, such as TDDFT
+within the Tamm–Dancoff approximation (TDA), then
+starts
+from
+a
+converged
+self-consistent-field
+(SCF)
+ground state and proceeds in the truncated bases:
+H
+ CAO, CRI
+Zn = Ωn Zn,
+(3)
+where the response Hamiltonian H is built from density-
+fitted integrals in the truncated bases, with the molecular
+orbitals projected onto the retained AO functions, and
+is diagonalized to obtain the excitation energies Ωn and
+amplitudes Zn. Because the covariates are predicted from
+the atomic structure, a new calculation never evaluates
+the response in the full parent basis. Moreover, shared
+local parameters permit a model trained on small sys-
+tems to be evaluated on much larger ones, while the
+local functions can still describe nonlocal excitations via
+their interaction in the global H. We note that NARF is
+also easily compatible with existing quantum chemistry
+methods and codes.
+While NARF typically yields excitation energies Ωn
+with errors of 0.1 eV or smaller, higher accuracy can be
+achieved by training a complementary ∆-ML basis set
+correction model (Fig. 1a). For each excited state n, we
+define local features that resolve the electron density and
+Coulomb potential missed by a given basis truncation.
+Then we train a second equivariant neural network to
+predict the energy error ∆Ωn as a learned linear weight-
+ing of these features. Details of the derivations and ML
+architectures are given in the Methods.
+To assess the proposed basis truncation indepen-
+dently of ML, we studied 706 small-molecule chro-
+mophores from the literature55–62, covering H, B, C, N,
+O, F, Si, P, S, Cl, As, Se, Br, Mg, Zn, Zr and Cd, at
+the ωB97X-D/def2-SVPD level9,63,64. Starting from the
+converged ground-state orbitals, we computed the covari-
+ates and full-basis TDA reference energies using our
+GPU-accelerated implementation built on PySCF65,66.
+
+
+4
+−300
+−200
+−100
+0
+100
+S1 error (meV)
+Density
+Without ΔΩ
+55 meV
+135 meV
+120 meV
+NARF (spd)
+NARF (sp)
+NARF (sp/s)
+−200
+−100
+0
+100
+S1 error (meV)
+With ΔΩ
+16 meV
+22 meV
+21 meV
+−100
+0
+100
+200
+300
+400
+500
+T1 error (meV)
+Density
+Without ΔΩ
+62 meV
+244 meV
+262 meV
+−100
+0
+100
+200
+T1 error (meV)
+With ΔΩ
+18 meV
+30 meV
+35 meV
+2
+4
+6
+8
+10
+Reference Sn energy (eV)
+−150
+−100
+−50
+0
+50
+100
+Sn energy error (meV)
+Valence (17 meV)
+CT (16 meV)
+Rydberg (22 meV)
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+Relative S1 energy (eV)
+Reference
+RI only
+AO + RI
+AO + RI (corrected)
+1.0
+1.2
+1.4
+1.6
+1.8
+2.0
+Odonor–H distance (Å)
+20
+40
+60
+Max |ΔF|
+(meV/Å)
+enol
+keto
+(zwitterion)
+−
++
+ESPT
+a
+b
+c
+d
+Fig. 2 | Accuracy of NARF-mol on unseen molecules. All errors are for truncated-basis TDA with NARF-
+mol against full-basis TDA at the ωB97X-D/def2-SVPD level. a, b Distributions of signed errors in the lowest singlet
+and triplet excitation energies of the 992 test molecules, for the NARF spd, sp and sp/s RI settings with the same
+AO truncation, without and with the ∆Ωcorrection. Numbers give the RMSE of each distribution. The correction
+is applied to each root before re-sorting, and the sp and sp/s settings use ∆Ωmodels fine-tuned for their auxiliary
+spaces. c Errors of the ten lowest singlet states of the test molecules with the spd setting and the ∆Ωcorrection,
+colored by the character of the reference state: valence, charge transfer (CT) or Rydberg (RMSEs in the legend; see
+state assignment criteria in Methods). d Excited-state proton transfer (ESPT) in 3-hydroxyflavone, from the enol to
+the zwitterionic keto form. Top: S1 energy relative to the path minimum, from the full basis (reference) and from
+NARF (spd) with RI-only truncation, AO + RI truncation, and AO + RI truncation with the ∆Ωcorrection. Bottom:
+maximum atomic force error along the path. Odonor is the proton-donating oxygen.
+Because the triplet channel of the response kernel lacks
+the Coulomb term, the singlet and triplet bases are
+selected separately. On average, truncation shrinks the
+AO basis by 1.6× and the RI basis by 5× or more.
+With these computed (true) covariates, TDA with AO-
+only or RI-only truncation gives S1/T1 RMSEs of 45/33
+or 35/37 meV, while TDA with the combined trunca-
+tion gives 62/69 meV, against full ωB97X-D/def2-SVPD
+TDA calculations (Fig. 1b). These errors are predomi-
+nantly blue shifts, which motivates us to develop the ∆Ω
+correction scheme.
+To understand which basis functions are retained
+after truncation, we mapped the radial s functions of
+all 9,611 carbon atoms in this small-molecular dataset
+by their importance-weighted shapes (Fig. 1c). Both RI
+covariates, M J and M x, are effectively rank one: each
+carbon keeps one s function carrying over 80% of the
+weight, and this function has the same shape in all
+six bonding environments. For the AO covariates, M h
+needs on average two functions per carbon, again with
+little variation between environments. By contrast, the
+two leading M e functions are nearly equally important,
+and which one dominates depends on bonding. For car-
+bon, the RI and hole functions are therefore largely
+fixed across chemical environments, while the electron
+functions carry most of the environment dependence.
+Accuracy and cost of molecular
+excitation calculations
+We trained NARF on these 706 molecules, naming
+the model NARF-mol, and tested it on 992 held-out
+molecules with the same elements (on average 20 and at
+most 25 non-hydrogen atoms). NARF-mol predicts the
+covariates, and the excited states are computed using
+TDA with the ωB97X-D functional in the predicted
+AO and auxiliary bases, with the same thresholds as in
+Fig. 1b. The AO truncation follows one rule through-
+out, while the auxiliary truncation can be tuned to trade
+accuracy for cost. We use three auxiliary-basis settings,
+named after the auxiliary shells they retain. NARF (spd)
+uses the s, p and d functions selected from the covari-
+ates, with one fixed s function on each hydrogen. NARF
+(sp) removes the hydrogen auxiliaries and the d shells of
+non-metal atoms. NARF (sp/s) uses the same auxiliary
+
+
+5
+16
+24
+42 54
+96
+150
+Number of carbon atoms
+10
+0
+10
+1
+10
+2
+10
+3
+Wall time (s)
+26×
+50×
+82×
+GPU4PySCF
+NARF (spd)
+NARF (sp)
+NARF (sp/s)
+SpiroAC-TRZ
+4CzIPN
+(H2O)80
+DNA 4-mer
+DNA 6-mer
+10
+0
+10
+2
+10
+4
+Wall time (s)
+OOM
+OOM
+18×
+18×
+24×
+31×
+33×
+52×
+38×
+38×
+101×
+(1240)
+(1496)
+(3120)
+(4132)
+(6244)
+GPU4PySCF
+NARF (spd)
+NARF (sp)
+NARF (sp/s)
+a
+b
+Fig. 3 | Speedup of molecular TDA calculations with NARF. Wall times for 10-root singlet ωB97X-D/def2-
+SVPD TDA calculations on one H200 GPU using GPU4PySCF52,53 with density fitting in the full basis and NARF-mol
+with the spd, sp and sp/s RI settings with the same AO truncation. a Hydrogen-terminated graphene flakes from
+C16H10 to C150H30. Speedups are shown for the largest flake. b Chemically diverse systems. Parentheses give the
+number of AO basis functions in the full def2-SVPD basis. OOM indicates that GPU4PySCF exhausted the available
+1.9 TB of host memory while building the three-index density-fitting integrals.
+space as NARF (sp) for the Coulomb and exchange–
+correlation kernel (fxc) terms and only s functions on
+non-metal atoms for exchange. Averaged over the 992
+test molecules, NARF keeps 63% of the def2-SVPD AO
+basis in all three settings, and 19%, 8% and 8% of the
+def2-universal-jkfit auxiliary functions with NARF (spd),
+NARF (sp) and NARF (sp/s), respectively; with NARF
+(sp/s), only 2% are kept for exchange. Each application
+below uses the setting suited to its purpose, and we state
+the retained fractions of the AO and auxiliary bases with
+each result.
+With NARF (spd), both the S1 and T1 energies
+exhibit a nearly uniform blue shift (Fig. 2a,b), with
+RMSEs of 55 and 62 meV. These errors are comparable
+to those obtained with the true covariates on the train-
+ing set (62 and 69 meV, Fig. 1b), so nearly all of the
+error comes from the basis truncation rather than from
+the covariate ML predictions (see Supplementary Note
+7). The ∆-ML correction reduces the RMSEs to 16 and
+18 meV, within chemical accuracy (i.e., 1 kcal/mol, or
+43 meV) across a wide range of excitation energies. For
+NARF (sp), the ∆Ωcorrection fine-tuned for this aux-
+iliary space reduces the S1/T1 RMSEs from 135/244 to
+22/30 meV. For NARF (sp/s), the corresponding RMSEs
+fall from 120/262 to 21/35 meV, so restricting exchange
+to s functions has little effect on the corrected S1/T1
+RMSEs relative to NARF (sp). For NARF (spd), we
+also categorized the lowest ten singlets across all 992
+molecules (9,920 excited states) by their excitation char-
+acter: Rydberg, charge-transfer, or valence (Fig. 2c). The
+corresponding error distribution shows no definitive pref-
+erence for state character or Sn energy, emphasizing the
+balanced nature of the learned basis functions.
+NARF bases also give accurate excited-state forces,
+without any training on forces or excited-state dynam-
+ics trajectories. For the excited-state proton transfer of
+3-hydroxyflavone67,68, from the enol form stable in S0
+to the keto (zwitterionic) form preferred in S1, we sam-
+pled structures along the S1 path and computed energies
+and forces with NARF-mol in the (spd) setting without
+fine-tuning, using the basis predicted at each structure
+(Fig. 2d). On average, 67% of the AO basis and 19% of
+the auxiliary basis are kept. Without the ∆Ωcorrection
+in the gradient, the maximum atomic force error stays
+below 50 meV ˚A−1 along the whole path for both the RI-
+only and the AO + RI truncation, and the ∆Ω-corrected
+relative S1 energies lie within 10 meV of the reference.
+The NARF basis functions are thus transferable across
+geometries and give smooth excited-state surfaces.
+Lastly, we compare the cost of NARF with density-
+fitted TDA in the full basis using GPU4PySCF, for a
+10-root TDA solve on one H200 GPU (Fig. 3). Across
+the systems shown, NARF (spd), NARF (sp) and NARF
+(sp/s) keep on average 61% of the AO basis and 16%,
+7% and 7% of the auxiliary basis, and all three are con-
+sistently much faster than the full-basis calculation. For
+exchange, NARF (sp/s) keeps only about 2% of the aux-
+iliary basis, against 7% in NARF (sp), which explains its
+additional speedup. On hydrogen-terminated graphene
+flakes from C16H10 to C150H30 (Fig. 3a), the speedups
+are 9–26× for NARF (spd) and 12–82× for NARF
+(sp/s), and they grow with system size. For SpiroAC-
+TRZ, 4CzIPN and (H2O)80 (Fig. 3b), the speedups range
+from 18× with NARF (spd) to 101× with NARF (sp/s).
+For the DNA 4- and 6-mers, GPU4PySCF exhausts
+the 1.9 TB of host memory, while NARF finishes in
+2.4–53 min, depending on the system and setting.
+Fine-tuning for transition-metal
+complexes
+Transition-metal (TM) complexes are a demanding test
+for basis reduction: the metal d manifold gives dense sets
+of low-lying metal-centered, ligand-centered and charge-
+transfer states, and the compact pair densities around
+the metal need auxiliary functions that organic chro-
+mophores rarely use. To extend our model to these
+systems, we fine-tuned NARF-mol on 208 complexes
+from the tmQM database69, covering 30 transition met-
+als from Sc to Hg, naming the model NARF-mol-tm. We
+
+
+6
+Fig. 4 | NARF fine-tuned for transition-metal complexes. Results for NARF-mol-tm on 150 held-out tmQM
+complexes, five per metal (ωB97X-D/def2-SVPD TDA, ten roots per spin). a RMSE of the ten lowest singlet (top)
+and triplet (bottom) excitation energies of each complex, with the spd setting (full AO basis on the metal) and the
+∆Ωcorrection. Purple bars mark the median for each metal, dashed lines the RMSE pooled over all states, and red
+stars the nine singlet outliers examined in b. b Singlet RMSE of the nine outliers with the default per-mode threshold
+(λα > 0.1) and with a rule that retains the leading auxiliary modes until their cumulative weight reaches 95%. Both
+rules apply to the metal and its coordinating atoms. Labels give the metal and the complex index. c Mo complex 065
+and its per-atom S1 force errors with the 95% rule and no ∆Ωcorrection (right). The errors on Mo and on the oxygen
+with the largest error (O5) are labeled.
+also extended the auxiliary functions on the metal to s–
+g shells and retrained the RI part of the ∆Ωcorrection
+on the same data. The metal and its coordinating atoms
+(non-hydrogen atoms within 1.3× the sum of covalent
+radii) are treated more conservatively: the metal keeps
+its full def2-SVPD AO basis, and on all of these atoms we
+keep every auxiliary mode with λα > 0.1 (default 0.2) in
+either the Coulomb or the exchange covariate. All other
+atoms use the NARF (spd) setting.
+On a held-out set of 150 TM complexes (five per
+metal), the predicted bases retain about 60% of the
+AO basis and 20% of the auxiliary basis, and the ∆Ω-
+corrected RMSE pooled over the ten lowest states of all
+complexes is 31 meV for singlets and 22 meV for triplets
+(Fig. 4a). For 19 of the 30 metals the median singlet
+RMSE is below 20 meV, comparable to organic chro-
+mophores. The largest errors occur for V, Cr, Co, Mo, Tc,
+Ru and Rh complexes with low-lying metal-centered and
+metal-to-ligand charge-transfer states (stars in Fig. 4a;
+structures in Fig. S2). These states need more radial flex-
+ibility around the metal, and the covariates offer a direct
+route to it. For these nine complexes, we keep the lead-
+ing auxiliary modes on the metal and its coordinating
+atoms up to a cumulative weight of 95% (Fig. S1). This
+adds at most 12% of the metal’s parent RI basis and less
+than 2% of that of the full system, and it reduces their
+singlet RMSEs from 62–125 meV to 3–15 meV (Fig. 4b).
+The same rule also improves excited-state forces. For
+a Mo complex of 70 atoms, the S1 force error on Mo
+without the ∆Ωcorrection drops from 89 meV ˚A−1 with
+the default threshold to 23 meV ˚A−1 with the 95% rule,
+and the largest error on any atom is then 38 meV ˚A−1,
+on a chelating oxygen (Fig. 4c).
+Transfer across system sizes and density
+functionals
+We next return to the NARF-mol model, and apply it
+without retraining to 17 large chromophores for organic
+electronics and energy applications70–72. Although most
+
+
+7
+Fig. 5 | Transfer of NARF-mol across system sizes and density functionals. All excitation energies are
+computed using TDA, with full-basis def2-SVPD calculations as the reference. The NARF-mol model was trained on
+ωB97X-D data only; CAM-B3LYP and PBE0 were not used in training. a RMSE over the ten lowest singlet (top) and
+triplet (bottom) states of 17 organic chromophores with the NARF (spd) setting, for the three density functionals. For
+ωB97X-D and CAM-B3LYP, light bars with dashed outlines show RMSEs before the ∆Ωcorrection and solid bars
+show RMSEs after correction. The green PBE0 bars show uncorrected RMSEs. The legends give the means over the
+17 molecules. b, c S1 oscillator strength f(S1) (b) and S1–T1 gap (c) from NARF-mol against the full def2-SVPD
+reference, for the same molecules and functionals (colors as in a; with ∆Ωfor ωB97X-D and CAM-B3LYP). RMSEs
+for ωB97X-D, CAM-B3LYP and PBE0 are 0.065, 0.016 and 0.008 (b) and 25, 26 and 11 meV (c). d, e ωB97X-D
+absorption spectra from the 30 lowest singlet excitations of DMAC-TRZ (d) and H2TPP (e) from NARF-mol with
+the sp and sp/s settings, starting from a def2-SVP ground state with a one-shot def2-SVPD update of the virtual
+orbitals, against the full def2-SVPD reference. The NARF spectra include the ∆Ωcorrection.
+are larger and more extensively conjugated than the
+training molecules, the truncation errors remain small.
+With NARF (spd), the model keeps on average 60% of
+the AO basis and 16% (singlets) or 22% (triplets) of the
+auxiliary basis. Over ten singlet roots, the mean RMSE
+from truncation alone is 50 meV, and the ∆Ωcorrection
+reduces it to 17 meV (Fig. 5a, top). The triplets follow
+a similar pattern, with mean RMSEs of 55 and 15 meV
+(Fig. 5a, bottom).
+NARF-mol, trained on ωB97X-D only, also transfers
+to functionals absent from training: the range-separated
+hybrid CAM-B3LYP and the global hybrid PBE0. For
+CAM-B3LYP, the mean singlet RMSE is 36 meV, or
+25 meV with the ∆Ωcorrection; for PBE0, where no
+correction is applied, it is 15 meV. The S1 oscilla-
+tor strengths (Fig. 5b) and S1–T1 gaps (Fig. 5c) are
+reproduced across functionals as well. The one visible
+outlier, CBP with ωB97X-D, arises from state mixing
+within a nearly degenerate S1/S3 pair; with the full
+AO basis and only the RI truncation, its S1 oscillator
+strength improves from 0.63 to 0.45 (reference 0.37).
+Overall, NARF’s performance across functionals suggests
+a shared rank structure among the response kernels of
+different functionals, even across families (global and
+range-separated hybrids).
+To also reduce the ground-state cost, we introduce
+a simple scheme that yields def2-SVPD spectra at the
+cost of a def2-SVP ground state. Diffuse functions may
+
+
+8
+B850
+B800
+900 850
+800
+750
+700
+650
+600
+550
+500
+Wavelength (nm)
+0
+5
+10
+Absorption intensity (arb. units)
+B850 (1.46 eV)
+B800 (1.76 eV)
+B850: 60 states, 20 h on 4 H100 GPUs
+B800: 30 states, 0.9 h on 2 H100 GPUs
+1.4
+1.6
+1.8
+2.0
+2.2
+2.4
+Excitation energy (eV)
+Local
+Mixed
+CT
+Local
+B850
+B800
+a LH2 pigment rings
+Top view
+Side view
+b
+c
+Fig. 6 | NARF-accelerated absorption spectra of the LH2 pigment rings. a The 27 bacteriochlorophyll a
+(BChl a) pigments of LH2 from Rhodoblastus acidophilus (Protein Data Bank entry 2FKW), in top and side view:
+the B850 ring (orange, 18 BChl a) and the B800 ring (blue, 9 BChl a). Black dots mark the Mg atoms. b ωB97X-D
+TDA absorption spectra of the two rings, computed separately with NARF-mol in the sp/s setting with ∆Ωexcitation
+energy correction, from a def2-SVP ground state with a one-shot update of the virtual orbitals using def2-SVPD on
+the ring and carbonyl atoms. Curves are broadened with Gaussians (FWHM 0.05 eV), and sticks mark the individual
+states by oscillator strength. The reported times are for the TDA solves. c Character of the singlet states in the 1.3–
+2.5 eV window from a transition-density analysis, classified by its charge-transfer (CT) weight: local (< 0.25, filled
+circles), mixed (0.25–0.5, diamonds) and CT (> 0.5, open squares). The B800 ring has only local states in this range.
+Twelve further B800 states at 3.1–3.3 eV, including nine local and three CT, are not shown.
+be needed to describe delocalized excited states accu-
+rately, but they make the ground-state SCF considerably
+more expensive. Because diffuse functions are expected
+to change the ground-state density much less than the
+virtual space73, we converge the ground state in the
+more compact def2-SVP basis and update only the vir-
+tual orbitals, once, in the diffuse def2-SVPD basis, before
+projecting them onto the truncated AO basis predicted
+by NARF. We pair this one-shot update with the more
+compact NARF (sp) and NARF (sp/s) settings, as we
+do below for LH2; they keep 53% of the AO basis and
+7% of the auxiliary basis (2% for exchange with NARF
+(sp/s)). For DMAC-TRZ and H2TPP, the 30 singlet
+excitation energies from this scheme deviate from the full
+def2-SVPD reference by RMSEs of 28–29 meV and 29–
+30 meV, respectively, across the two settings, and the
+brightest band shifts by at most 19 meV (Fig. 5d,e).
+Compared with calculations starting from a def2-SVPD
+ground state, the one-shot update itself adds only 6–
+14 meV to the error (Fig. S4). The scheme is described
+in detail in Supplementary Note 8.
+Large-scale application to LH2 pigment
+rings
+To demonstrate NARF on very large systems that chal-
+lenge conventional methods, we simulate the optical
+spectra of LH2 from Rhodoblastus acidophilus 45. We
+took the 27 bacteriochlorophyll a (BChl a) pigments
+embedded in the protein core of Protein Data Bank
+entry 2FKW74 as the photoactive core. They form two
+concentric rings, which we treat separately: the 9 outer
+BChl a molecules (B800) and the 18 more tightly packed
+ones (B850) (Fig. 6a). We target ωB97X-D TDA excited
+states in the def2-SVPD basis, in which NAO = 17,379
+for B800 and 34,758 for B850.
+We converge the ground state in the def2-SVP basis.
+To reduce the cost of the one-shot virtual-orbital update,
+we add diffuse functions on the pigment cores and retain
+def2-SVP on the phytyl tails. The NARF AO basis con-
+tains 34% of the full def2-SVPD basis, and TDA is solved
+in an orbital window from 90 eV below the HOMO to
+40 eV above the LUMO. For the auxiliary basis we use
+NARF (sp/s), the most compact of the three settings,
+because at this size the exchange terms dominate the
+cost and memory of the TDA solve; this combination
+was validated on DMAC-TRZ and H2TPP above. The
+RI basis retains 7% of the full auxiliary basis for the
+Coulomb and fxc terms and 2% for exchange. To further
+reduce the cost of computing and storing integral inter-
+mediates, we use a local-exchange and integral-packing
+strategy based on intrinsic atomic orbitals75 (Supple-
+mentary Note 11). The reported energies include the ∆Ω
+corrections, which account for the basis truncation but
+not for the local-exchange and local-fxc approximations.
+The B850 ring produces an intense band at 1.46 eV,
+formed by the strongly coupled excitonic states of the
+tightly packed ring, while the more weakly coupled B800
+ring absorbs at 1.76 eV (Fig. 6b). The calculations
+reproduce the experimental ordering and greater peak
+
+
+9
+Si22C22H42
+Mg40O44H8
+Si40P4H42
+Al31P16F45
+Si86H76
+Ga24As11F39C87H76
+(ZnS)24
+−4
+−2
+0
+2
+4
+QP energy relative to midgap (eV)
+G0W0
+NARF-mat (dRPA-trained)
+Reference gap
+2
+3
+4
+5
+6
+Reference S1 energy (eV)
+2
+3
+4
+5
+6
+NARF S1 energy (eV)
+b
+NARF-mat training
+dRPA (27 meV)
+PBE (36 meV)
+L
+Γ
+X
+W K
+Γ
+−5
+0
+5
+10
+E − EVBM (eV)
+MgO
+PBE
+G0W0
+NARF-mat
+L
+Γ
+X
+W K
+Γ
+−5
+0
+5
+10
+Si
+L
+Γ
+X
+W K
+Γ
+−5
+0
+5
+10
+SiC
+L
+Γ
+X
+W K
+Γ
+−5
+0
+5
+10
+AlP
+6.5
+7.0
+7.5
+8.0
+Excitation energy (eV)
+Absorption intensity
+MgO
+3.0
+3.5
+4.0
+Excitation energy (eV)
+Si
+5.5
+6.0
+6.5
+Excitation energy (eV)
+SiC
+4.0
+4.5
+5.0
+5.5
+Excitation energy (eV)
+AlP
+a
+c
+d
+G0W0+BSE
+NARF-mat (PBE-trained)
+NARF-mat (dRPA-trained)
+Fig. 7 | Transfer of NARF-mat to GW and BSE in nanoclusters and solids. NARF-mat truncates only
+the auxiliary basis and was trained on nanoclusters, with no periodic data. a Near-gap quasiparticle (QP) levels of
+the eight held-out clusters from full-basis G0W0@PBE and from dRPA-trained NARF-mat with the ∆ϵQP correction.
+Degenerate levels are drawn side by side. Si86H76 contains a silicon vacancy, and Si40P4H42 is phosphorus-doped. b
+Lowest G0W0+BSE@PBE excitation energy (S1) for each cluster shown in a, comparing NARF-mat with the full-
+basis reference. The auxiliary basis is predicted by the model trained on the dRPA or the PBE kernel. RMSEs are
+given in parentheses in the legend. c Band structures of the periodic solids MgO, Si, SiC and AlP from PBE, full-
+basis G0W0@PBE, and dRPA-trained NARF-mat. The NARF-mat G0W0@PBE bands are computed without the
+∆ϵQP correction. The bands are interpolated from 8 × 8 × 8 k-meshes and aligned to the valence band maximum
+(VBM). d G0W0+BSE@PBE absorption spectra for the four solids shown in c, computed within the TDA (8 × 8 × 8
+k-mesh, Gaussian broadening σ = 0.05 eV) from full-basis calculations and from the PBE- and dRPA-trained NARF-
+mat models. Both BSE calculations use the NARF-mat quasiparticle energies from c. The spectra include only direct
+optical transitions.
+intensity of B850 relative to B800. The calculated peaks
+lie about 0.01 and 0.21 eV above the respective room-
+temperature absorption maxima of 1.45 and 1.55 eV76.
+Charge-transfer states between neighboring BChl a units
+appear from 1.9 eV upward in B850 and above 3.1 eV
+in B800 (Fig. 6c). The TDA solve took 0.9 h for B800
+(30 roots, two H100 GPUs) and about 20 h for B850 (60
+roots in two 30-root windows, four H100 GPUs; Supple-
+mentary Note 10). These results show that NARF makes
+range-separated hybrid TDDFT practical for systems
+with thousands of atoms on a single GPU node.
+Transfer to GW and BSE in
+nanoclusters and solids
+Predicting the quasiparticle and optical properties of
+functional materials poses several practical challenges for
+approaches built on computational basis sets. Nanoscale
+materials require large basis sets to cover all atoms of
+a large nonperiodic system. Bulk materials need fewer
+basis functions, but many k-points must be sampled
+to approach the thermodynamic limit, which magnifies
+the cost of each basis function. Accurate simulations
+also often require many-body theories with higher for-
+mal scaling than DFT. To address these challenges, we
+apply NARF to GW and BSE calculations of inor-
+ganic nanoclusters and solids. We trained NARF-mat
+
+
+10
+on 112 nanoclusters spanning 17 elements and 6–76
+atoms, including hydrogen- and fluorine-passivated clus-
+ters. Here NARF compresses only the RI auxiliary basis,
+with an even-tempered auxiliary basis as the parent. For
+G0W0, the covariates are computed from the static direct
+random phase approximation (dRPA) kernel, and the
+BSE solver reuses an auxiliary basis learned from either
+the dRPA or the PBE kernel, without any BSE-specific
+training. The auxiliary bases learned from these static
+mean-field kernels are then used in many-body GW and
+BSE calculations.
+On eight held-out clusters, including a Si vacancy,
+a P-doped Si cluster and a (ZnS)24 cage, the predicted
+auxiliary bases retain 13–31% of the parent functions.
+For each cluster, we averaged the absolute G0W0@PBE
+quasiparticle (QP) energy errors over 42 orbitals, from
+HOMO−20 to LUMO+20. The QP correction ∆ϵQP
+reduces the median of these per-cluster errors from 37
+to 4.3 meV. The corrected QP gaps have a mean abso-
+lute error of 23 meV across the eight clusters relative
+to full-basis G0W0@PBE (Fig. 7a). The silicon vacancy
+cluster is an exception: there the correction increases the
+gap error from −18 to 92 meV, which may reflect the
+absence of vacancy-type clusters from the training set.
+For comparison, placing a ghost atom at the vacancy
+site shifts the full-basis HOMO and LUMO by −16 and
+−34 meV, which narrows the gap by 18 meV. The uncor-
+rected NARF gap error of −18 meV is therefore of the
+same order as this subtle basis-set effect. For BSE, the
+lowest excitation of the eight clusters agrees with full-
+basis G0W0+BSE@PBE to an RMSE of 27 meV with the
+dRPA-trained model and 36 meV with the PBE-trained
+model (Fig. 7b).
+Without any training on periodic systems, we then
+infer the auxiliary basis of bulk MgO, Si, SiC and AlP
+from embedded clusters and solve periodic G0W0@PBE
+and BSE77–79 on an 8 × 8 × 8 k-mesh. On average,
+25% (dRPA-trained) and 14% (PBE-trained) of the
+even-tempered auxiliary functions per primitive cell are
+retained. The NARF-mat (dRPA-trained) bands follow
+the full-basis G0W0 bands (Fig. 7c), with band-gap errors
+of −8, −94, −29 and −80 meV for MgO, Si, SiC and
+AlP, respectively. These errors can be controlled by the
+truncation: retaining 99% of the cumulative weight in the
+s, p and d shells together with all parent f and g func-
+tions brings them below 1 meV for all four solids. Since
+NARF-mat was trained only on s, p and d shells at a 90%
+cumulative weight, we expect training with f and g shells
+and a higher weight to reduce the errors in solids. Finally,
+BSE spectra computed on top of the NARF G0W0 quasi-
+particle energies reproduce the full-basis line shapes,
+with S1 errors between −89 and +45 meV (Fig. 7d).
+These errors come almost entirely from the quasiparti-
+cle energies: the truncated dRPA-trained auxiliary basis
+contributes at most 7 meV through the BSE kernel.
+Better NARF quasiparticle energies for solids would
+therefore directly improve the BSE spectra.
+Discussion
+We have introduced neural adaptive response functions
+(NARF) for learning compact and interpretable repre-
+sentations of electron–hole interactions. NARF combines
+atom-centered basis prediction with explicit response
+calculations, providing access to excitation energies,
+oscillator strengths and excited-state forces at substan-
+tially reduced cost. The response-kernel covariates rank
+local basis modes by their contribution to the response,
+so the retained space can be enlarged systematically.
+The transition-metal complexes illustrate the value of
+this control. Retaining additional modes near the metal
+improves the description of low-lying excitations with lit-
+tle increase in the total auxiliary basis. A complementary
+∆-ML correction reduces residual errors in excitation
+and quasiparticle energies relative to the full parent
+basis.
+The transferability of these representations offers
+insight into the basis requirements of electronic response.
+NARF-mol, trained on a few hundred small chro-
+mophores
+with
+one
+functional,
+transfers
+to
+larger
+molecules and to functionals absent from training. A
+separate model, NARF-mat, learns auxiliary bases from
+static mean-field kernels of nanoclusters and uses them
+in GW and BSE calculations of nanoclusters and peri-
+odic solids. These results suggest that different response
+theories can use many of the same local functions even
+when they couple electron–hole transitions differently.
+The target calculation determines that coupling across
+the system, allowing locally predicted bases to describe
+delocalized excitations and many-body screening. Com-
+pact bases for expensive response methods can therefore
+be learned from inexpensive reference calculations on
+small systems.
+Together, these results show that NARF can greatly
+extend the scale of excited-state calculations, as illus-
+trated by range-separated hybrid TDDFT spectra of a
+2,520-atom LH2 pigment ring obtained on a single GPU
+node. Several extensions follow naturally, including open-
+shell systems, higher-angular-momentum auxiliary shells
+for solids, and an improved treatment of condensed-
+phase environments. These developments could bring
+accurate first-principles predictions of optical and quasi-
+particle properties to a wider range of molecules and
+materials.
+Methods
+Particle–hole response kernels
+In this work, we start from a single reference ground-
+state from either DFT or Hartree-Fock. Considering a
+spin-restricted closed-shell ground state for simplicity,
+the N-electron ground-state |Φ0⟩is a Slater determinant
+of doubly-occupied, single-particle states ϕp(r), (i.e. the
+molecular orbitals, MOs) with energy levels ϵp. Each MO
+(indexed p, q) is expanded in a basis of atom-centered
+Gaussian functions χµ(r) (indexed µ, ν). Going forward,
+we assume ϕp(r) and ϵp have already been obtained
+by solving the Kohn-Sham equations self-consistently80.
+
+
+11
+Then, to model the bound excited states of the N-
+electron system in second quantization, electrons are
+promoted from occupied states (indexed i, j, k, l) to
+virtual states (indexed a, b, c, d):
+|Φa
+i ⟩= ˆa†
+aˆai|Φ0⟩.
+(4)
+Though the corresponding exciton Hamiltonian depends
+on the specific response theory, one often encounters a
+general form,
+Hia,jb = ⟨Φa
+i | ˆH|Φb
+j⟩= (ϵa −ϵi)δijδab + ⟨ia|K|jb⟩,
+(5)
+where ϵp are the single-particle energy levels and K is the
+particle-hole interaction kernel, i.e. the response kernel.
+The exciton states |Φ(n)⟩are then expanded in the basis
+of hole removal plus particle addition,
+|Φ(n)⟩=
+X
+i,a
+Z(n)
+ia |Φa
+i ⟩=
+X
+i,a
+Z(n)
+ia ˆa†
+aˆai|Φ0⟩
+(6a)
+X
+jb
+Hia,jbZ(n)
+jb = Ω(n)Z(n)
+ia ,
+(6b)
+where the excitation energy and state vector of the
+n-th excited state are denoted Ω(n) and Z(n)
+ia
+respec-
+tively. Throughout this work, we invoke the commonly
+employed Tamm-Dancoff approximation (TDA), where
+the coupling between excitation and de-excitation ampli-
+tudes is neglected81. In practice, Hia,jb is often too large
+to explicitly construct and diagonalize. Instead, matrix-
+free approaches such as the Davidson algorithm solve
+the low energy spectrum by repeated actions of the
+Hamiltonian on trial states |Φ(n)⟩79,82
+In TDDFT, expanding the response kernel in a basis
+of ia pairs gives a matrix representation that depends
+primarily on the ERIs. In this work, we consider the
+ωB97X-D functional, a range-separated hybrid (RSH) of
+the general form9,83:
+⟨ia|KTDDFT|jb⟩= κ1(ia|jb) −κ2(ij|ab)
+−κ3(ij|ab)γ + κ4(ia|δ2Exc|jb) (7a)
+(pq|rs) =
+ZZ
+ϕ∗
+p(r1)ϕq(r1)
+×
+1
+|r1 −r2| ϕ∗
+r(r2)ϕs(r2) dr1dr2
+(7b)
+(ij|ab)γ =
+ZZ
+ϕ∗
+i (r1)ϕj(r1)
+× 1 −erf(γ|r1 −r2|)
+|r1 −r2|
+× ϕ∗
+a(r2)ϕb(r2) dr1dr2
+(7c)
+(ia|δ2Exc|jb) =
+ZZ
+ϕ∗
+i (r1)ϕa(r1)
+×
+
+δ2Exc
+δn(r1)δn(r2)
+
+× ϕ∗
+j(r2)ϕb(r2) dr1dr2.
+(7d)
+The coulomb and exchange interactions come directly
+from the MO-space 4-index ERI (pq|rs). The range sep-
+aration parameter γ controls the partitioning of the
+exchange integrals into short and long range components
+and κ are fixed scalar parameters that depend on the
+specific functional and excited state spin multiplicity. For
+triplet states, the direct Coulomb term vanishes (κ1 = 0).
+The density hessian (ia|δ2Exc|jb) contains contributions
+from the exchange correlation energy Exc that depend on
+the electron density and density gradients in real-space
+and cannot be expressed in terms of (pq|rs).
+Neglecting all terms in the TDDFT kernel besides the
+coulomb repulsion (κ1 = 1, κ2 = κ3 = κ4 = 0) gives us
+the direct RPA kernel
+⟨ia|KdRPA|jb⟩= (ia|jb).
+(8)
+This simple (static) interaction kernel is fundamental to
+GW methods. We direct the readers to References 14,77,
+78 for methodological details for GTO-based GW
+and
+BSE formalisms.
+Gaussian density fitting
+The dominant cost in applying the particle–hole inter-
+action kernel K arises from contractions involving the
+four-index ERIs. To address this challenge, Gaussian
+density fitting introduces an auxiliary basis (indexed
+P, Q) to fit the pair-product density:
+(pq|rs) ≈
+X
+P,Q
+(pq|P) [V−1]P Q (Q|rs)
+(9a)
+(pq|P) =
+ZZ
+ϕp(r1)ϕq(r1)
+×
+1
+|r1 −r2| P(r2) dr1dr2,
+(9b)
+VP Q = (P|Q)
+=
+ZZ
+P(r1)
+1
+|r1 −r2| Q(r2) dr1dr2.
+(9c)
+For each orbital pair pq, the fitting coefficients dP
+pq min-
+imize the Coulomb norm of the residual density δρ(r) =
+ρpq(r) −P
+P dP
+pqP(r)84,85. Symmetric decomposition of
+V−1 allows us to evaluate Eq. 9a using a single set of
+three-center factors, (pq| ¯P) = P
+Q(pq|Q)[V−1/2]QP .
+This factorization reduces the cost of applying the
+TDDFT Coulomb kernel to Zjb from O(N 2
+occN 2
+vir) to
+O(NRINoccNvir). Density fitting also reduces integral
+storage by the same scalings, which allows one to store
+integrals in memory and avoid repeatedly recomputing
+integrals for each kernel action. In this work, we also
+devise a robust density-fitting scheme for (ia|δ2Exc|jb),
+the term that arises from the generalized gradient
+approximation (GGA) contribution to Exc, whose error
+is second order in the fitting residual and which incurs
+negligible accuracy loss. This approach avoids repeated
+real-space integrations and unifies our density fitting
+representations. Details can be found in Supplementary
+Note 9.
+Covariates for orbital and auxiliary bases
+We now introduce the central object of NARF, the
+response kernel covariate, which maps response kernel
+
+
+12
+signal from particle-hole transitions onto atom-localized
+basis functions. NARF targets basis truncation at two
+independent stages: the primary AO basis for expand-
+ing the MOs and exciton states and the auxiliary basis
+for fitting orbital-pair products. First, to compact the
+primary AO basis, we derive single-particle covariates
+that generate a minimal set of adapted AOs from a
+large computational AO basis (e.g. used to calculate the
+ground-state). For atom A and angular shell ℓ, we calcu-
+late overlap integrals O between AOs (χAℓm)µ and MOs
+and actions of the response kernel K on transition probes
+Z(t)
+(OAℓm)µ,p = ⟨(χAℓm)µ | ϕp⟩
+(10a)
+K(t)
+ia =
+X
+jb
+⟨ia|K|jb⟩Z(t)
+jb .
+(10b)
+To prioritize ground-state density agreement, we define
+a covariate M 0 purely in terms of the ground-state
+occupied density overlap:
+(M 0
+Aℓ)µν =
+X
+m
+X
+i∈occ
+(OAℓm)µ,i (OAℓm)ν,i.
+(11)
+Its leading overlap-orthogonal modes, as many as the
+MINAO count of the corresponding element and angu-
+lar shell, are always retained (Eq. 17 below). To capture
+response kernel signal missed by M 0, we define covari-
+ates for the hole channel h and the particle channel e by
+mapping the kernel actions K(t)
+ia onto the overlaps
+(s(h,t)
+Aℓm)µa =
+X
+i
+(OAℓm)µ,iK(t)
+ia
+(12a)
+(s(e,t)
+Aℓm)µi =
+X
+a
+(OAℓm)µ,aK(t)
+ia
+(12b)
+(M h
+Aℓ)µν =
+X
+m,t,a
+(s(h,t)
+Aℓm)µa(s(h,t)
+Aℓm)νa
+(12c)
+(M e
+Aℓ)µν =
+X
+m,t,i
+(s(e,t)
+Aℓm)µi(s(e,t)
+Aℓm)νi.
+(12d)
+The probes Z(t) are chosen so that the covariate
+receives signal from the span of particle-hole transi-
+tions relevant to the kernel response. For sufficiently
+small transition spaces (when NoccNvir < 5000), Z(t)
+are chosen to be unit vectors spanning all possible
+i →a transitions. For larger transition spaces in the
+molecular TDA calculations, we sample five indepen-
+dent batches of ⌈0.2NoccNvir⌉unit vectors each, without
+replacement within each batch, using Boltzmann weights
+pia ∝exp[−(ϵa −ϵi)/τz] with τz = 0.5 eV. We average
+the five covariates before normalization. Diagonalizing
+M 0
+Aℓfor all atom-shell pairs generates new AOs that
+best represent the ground-state density, while diagonaliz-
+ing M h
+Aℓand M e
+Aℓreveals the modes that best represent
+the hole and particle channels of the response function
+(Eqs. 16 and 17 below). The hole and particle covariates
+M h and M e have units of energy squared and measure
+the response kernel signal mapped onto AO primitives
+over the transition probes.
+In practice, the primary gains in NARF come from
+targeting the auxiliary density fitting basis for compres-
+sion. We term the corresponding object the two-particle
+covariate. First, for each atom A and angular-momentum
+shell ℓ, we define a three-center coulomb integral between
+MO p, MO q, and auxiliary basis primitive GAℓmµ. From
+these integrals, kernel actions K(t)
+ia
+are mapped onto
+GAℓmµ as
+(BAℓm)µ,pq = (GAℓmµ|ϕpϕq)1/r ,
+(13a)
+
+F (t)
+Aℓm
+
+µ =
+X
+ia
+(BAℓm)µ,ia K(t)
+ia
+(13b)
+where µ, ν index a predefined set of auxiliary Gaussian
+primitives in each angular shell and m indexes angular
+components of each shell. Summing the outer products
+over angular components m and transition probes t gives
+the auxiliary Coulomb covariate M J
+(M J
+Aℓ)µν =
+X
+m
+X
+t
+(F (t)
+Aℓm)µ (F (t)
+Aℓm)ν.
+(14)
+Analogous to the AO compression scheme, M J
+Aℓis
+orthogonalized in the local Coulomb metric V loc
+Aℓof the
+auxiliaries in subshell Aℓand diagonalized (Eqs. 16 and
+17 below), which gives contractions over auxiliary prim-
+itives ranked by their contribution to the total kernel
+action signal. We also define a local exchange variant M x,
+which we find helpful in certain cases where same-atom
+exchange is important:
+T (t)
+µm,νn = 1
+2
+X
+ijab
+K(t)
+ia K(t)
+jb
+× [Bµm,ijBνn,ab + Bνn,ijBµm,ab]
+(15a)
+M x
+µν =
+X
+m
+X
+t
+hT (t)
+V
+i
+µm,νm
+(15b)
+where
+T (t)
+V denotes the spectral absolute value in
+(V loc
+Aℓ)-orthogonal coordinates. Individual T (t) need not
+be positive semidefinite (PSD) in this construction, so
+Eq. 15b ensures large opposite sign contributions do not
+cancel between different probes. We direct the readers to
+Supplementary Note 12 for more details and an example
+system where same-atom exchange benefits from adding
+modes of M x.
+All covariates are turned into basis functions by the
+same procedure. Each covariate MAℓ(M 0, M h and M e
+in the primary basis; M J and M x in the auxiliary basis)
+is first symmetrically orthogonalized in its local metric
+and normalized to unit trace,
+ˆ
+M 0,h,e
+Aℓ
+= (Sloc
+Aℓ)−1/2 M 0,h,e
+Aℓ
+(Sloc
+Aℓ)−1/2
+Tr[(Sloc
+Aℓ)−1M 0,h,e
+Aℓ
+]
+(16a)
+ˆ
+M J,x
+Aℓ= (V loc
+Aℓ)−1/2 M J,x
+Aℓ(V loc
+Aℓ)−1/2
+Tr[(V loc
+Aℓ)−1M J,x
+Aℓ]
+(16b)
+where (Sloc
+Aℓ)µν is the local overlap between the AO prim-
+itives µ, ν of subshell Aℓand (V loc
+Aℓ)µν the local Coulomb
+metric between its auxiliary primitives. This removes the
+
+
+13
+arbitrary energy scale of the kernel actions and the met-
+ric dependence of the primitives. The neural network
+learns the normalized M h, M e, M J, and M x covariates.
+We compute M 0 directly from the occupied orbitals.
+Mode selection and basis assembly
+The orthogonalized covariate is then diagonalized,
+ˆ
+MAℓ˜c(α) = λα ˜c(α),
+(17a)
+c(α) = (Gloc
+Aℓ)−1/2 ˜c(α),
+(17b)
+where Gloc
+Aℓstands for Sloc
+Aℓor V loc
+Aℓand c(α) are the result-
+ing contractions over the primitives; the generalized
+eigenproblem for MAℓand Gloc
+Aℓgives the same contrac-
+tions, with eigenvalues proportional to λα. The modes
+are variationally optimal: the leading mode maximizes
+cTMAℓc subject to cTGloc
+Aℓc = 1, and each subsequent
+mode maximizes the same quantity while remaining
+metric-orthogonal to the preceding ones, so for M 0 they
+are the contractions that best capture the ground-state
+density and for the other covariates those that best cap-
+ture the kernel signal of the respective channel. Because
+P
+α λα = 1, each λα gives the fraction of the signal car-
+ried by mode α. We define the effective rank of each atom
+and shell as
+rAℓ=
+1
+P
+α λ2α
+.
+(18)
+If k modes share the signal equally and the remaining
+modes carry zero weight, rAℓ= k.
+For the AO basis, we keep as many leading M 0 modes
+as the MINAO count of the element and shell. We project
+M h and M e outside this retained space and add their
+residual modes with λα > δλ (0.2 unless stated other-
+wise). For each retained non-hydrogen shell in the default
+molecular auxiliary basis, we keep the leading M J mode
+and any additional modes above δλ, then apply the
+same threshold to M x projected outside the retained M J
+space. In both bases, residual eigenvalues are measured
+relative to the original covariate trace. Alternatively, a
+cumulative capture θ keeps the smallest number k of
+leading modes with P
+α≤k λα ≥θ; unlike the per-mode
+threshold, this admits more modes when the signal is
+spread over several of them.
+We emphasize that AO compression is completely
+independent of auxiliary basis compression in our adap-
+tive response framework. They may be used separately,
+together, or in conjunction with MO active space trun-
+cation, which highlights the flexibility of this approach.
+To decide whether to add the next angular shell on
+atom A to the primary AO basis, we introduce two
+importance descriptors. In particular, the more expen-
+sive d shells (5 basis functions per radial contraction)
+can be reserved for only a few atoms. We derive these
+descriptors from ground-state information only, to avoid
+forming the response kernel in the larger basis. In terms
+of projections Π onto two sets of atomic basis functions
+P and Q such that Q ⊆P these descriptors f are given
+by
+f o
+A = 2
+X
+i∈occ
+⟨ϕi|(ΠP −ΠQ) |ϕi⟩
+(19a)
+f v
+A =
+X
+a∈vir
+pa⟨ϕa|(ΠP −ΠQ) |ϕa⟩
+(19b)
+where pa ∝e−(εa−εLUMO)/τ, normalized so that P
+a pa =
+1, with τ = 0.5 eV. Here Q spans all primitives in the
+MINAO-allowed angular shells on all atoms. The aug-
+mented space P adds the primitives of the candidate
+shell on atom A alone, for example the d shell on a car-
+bon atom. Then, an atom is augmented with extra d
+shells when f o
+A > δo or f v
+A > δv for tunable thresholds δo
+and δv. For both spin channels, we use a general eigen-
+value threshold of δλ = 0.2 for both auxiliary functions
+and AOs. To decide whether AOs on atom A receive
+extra angular capacity, we set δo = 0.01 and δv = 0.005.
+Benchmarks that deviate from these defaults, namely the
+per-mode threshold of 0.1 and the 0.95 cumulative cap-
+ture on transition metals and their coordinating atoms
+(Fig. 4), the NARF (sp) and NARF (sp/s) auxiliary set-
+tings and the large-system reductions (Figs. 3a,b, 5d,e
+and 6), and the 0.90 cumulative capture used for nan-
+ocluster and periodic G0W0 calculations and the separate
+test for solids using 0.99 capture of the s, p and d modes
+plus all parent f and g functions (Fig. 7), are listed
+benchmark by benchmark in Supplementary Table 1 and
+Supplementary Notes 3–6.
+We obtain the molecular-orbital coefficients eC in the
+retained AOs uκ by projecting the coefficients C from
+the parent AOs χµ,
+eC = (Su)−1SuχC,
+(20)
+where Su
+κλ = ⟨uκ | uλ⟩and Suχ
+κµ = ⟨uκ | χµ⟩. This
+projection retains the input orbital energies without
+re-diagonalizing the ground-state Hamiltonian.
+∆-ML corrections for basis truncation
+Finally, we present an approach for predicting energy
+errors on individual excited states. Following Fig. 1a,
+we define the correction as ∆Ωn = Ωn
+full −Ωn
+trunc and
+add its predicted value to the truncated-basis excitation
+energy. We take inspiration from existing basis set correc-
+tion schemes developed for post-DFT methods86–89 and
+data-driven quantum chemistry90,91. Targeting energy
+corrections for the TDA excitation energies, we construct
+the following L¨owdin descriptors gn,A from the TDA
+eigenvectors Zn
+ia and MO coefficients Cµp:
+f (e,h)
+A
+= 1 −
+1
+ℓmax + 1
+X
+ℓ∈A
+Tr
+
+cT
+Qℓˆ
+M (e,h)
+Pℓ
+cQℓ
+
+(21a)
+qh
+n,A =
+X
+µ∈A
+X
+a
+ X
+κi
+S1/2
+µκ CκiZn
+ia
+!2
+,
+(21b)
+qe
+n,A =
+X
+µ∈A
+X
+i
+ X
+λa
+S1/2
+µλ CλaZn
+ia
+!2
+,
+(21c)
+gn,A =
+
+f h
+A qh
+n,A, f e
+A qe
+n,A, f o
+A qh
+n,A, f v
+A qe
+n,A
+
+.
+(21d)
+
+
+14
+cQℓare the retained covariate modes of the full ˆ
+M (e,h).
+We also define an analogous set of descriptors Gn,A that
+capture missing pair product density due to auxiliary
+basis truncation.
+f J
+Aℓ= 1 −Tr
+
+cT
+Qℓˆ
+M J
+PℓcQℓ
+
+(22a)
+T n
+µν =
+X
+κλ
+X
+ia
+S1/2
+µκ Cκi Zn
+ia CλaS1/2
+λν ,
+(22b)
+qt
+n,A = 1
+2
+X
+µ∈A
+X
+ν
+h T n
+µν
+2 +
+ T n
+νµ
+2i
+,
+(22c)
+Gn,Aℓ=
+
+f J
+Aℓqt
+n,A, f J
+Aℓ¯qn,A, Jmiss
+n,Aℓ
+
+,
+(22d)
+¯qn,A = 1
+2
+ qh
+n,A + qe
+n,A
+
+.
+(22e)
+Here, Jmiss
+n,Aℓis the portion of the Coulomb kernel missed
+by the auxiliary truncation, localized to the neighbor-
+hood N(A) of atoms within 8 bohr of atom A. For the
+truncated-basis state, let Dn = CoZnCT
+v . This local-
+ized Coulomb element is obtained from the difference
+between its unfitted transition density ρt
+n(r) and its fit in
+the retained auxiliary space. In the following expressions,
+V +
+N(A) denotes the pseudoinverse of the local Coulomb
+metric and ˜P denotes a retained auxiliary function.
+ρt
+n(r) =
+X
+µν
+Dn
+µν χµ(r)χν(r)
+(23a)
+˜ρt
+n(r) =
+X
+˜
+P ˜
+Q∈N (A)
+˜P(r)
+ ˜V −1
+˜
+P ˜
+Q ( ˜Q|ρt
+n)
+(23b)
+Jmiss
+n,Aℓ=
+X
+R∈(A,ℓ)
+
+X
+S∈N (A)
+
+(V +
+N (A))1/2
+RS
+× (S|ρt
+n −˜ρt
+n)
+2
+.
+(23c)
+For correcting single quasiparticle excitations from
+NARF GW calculations, we define a simplified descrip-
+tor set indexed by MO p:
+qp,A =
+X
+µ∈A
+ X
+κ
+S1/2
+µκ Cκp
+!2
+,
+(24a)
+gi,A =
+
+f h
+A qi,A, f o
+A qi,A
+
+,
+(24b)
+ga,A =
+
+f e
+A qa,A, f v
+A qa,A
+
+,
+(24c)
+Gp,Aℓ=
+
+f J
+Aℓqp,A, f J
+AℓJmiss
+p,Aℓ
+
+(24d)
+where Jmiss
+p,Aℓdepends on the difference in full-space and
+truncated-basis MO densities in real-space ϕ2
+p(r)−˜ϕ2
+p(r).
+Finally, equivariant neural networks learn the state-
+resolved excitation energy corrections as a linear function
+of descriptors g and G. The linear weights for AO trun-
+cation correction wA and for auxiliary truncation correc-
+tion WAℓare read out from the atom-wise embeddings
+of the neural networks as
+wA = Dw(hw
+A({ZB, rB}B∈d))
+(25a)
+WAℓ= DW(hW
+A ({ZB, rB}B∈d))
+(25b)
+∆Ωn
+AO =
+X
+A
+(wA)T gn,A
+(25c)
+∆Ωn
+RI =
+X
+Aℓ
+(WAℓ)T Gn,Aℓ.
+(25d)
+Note that though the descriptors gn,A and Gn,Aℓdepend
+on converged NARF TDA excited states and local
+L¨owdin descriptors, the corresponding linear weights
+only depend on the atomic structure. In this work, we
+train a ∆Ωn
+AO model to predict corrections for NARF
+calculations with extra angular admittance tolerances
+δo = 0.01 and δv = 0.005 and a universal covariate cap-
+ture threshold of δλ = 0.2. For each spin channel, we
+train a base RI correction model using auxiliary spaces
+with ℓmax = 1 and 2. We use this model for NARF (spd)
+and fine-tune it separately for NARF (sp) and NARF
+(sp/s). Though the training data labels isolate one error
+source at a time (∆Ωn
+AO or ∆Ωn
+RI relative to the full
+basis reference), inference may require a correction from
+both truncations simultaneously. In this case, we approx-
+imate the combined truncation error as ∆Ωn
+AO,RI ≈
+∆Ωn
+AO+∆Ωn
+RI. The above ∆-ML strategy is mirrored for
+learning the corrections to GW
+quasiparticle energies
+∆ϵQP
+p .
+Neural network architecture and training
+All covariate, ∆Ωand ∆ϵQP models share one architec-
+ture: a GotenNet trunk54 with three interaction layers, a
+feature width of 128 and a 5 ˚A cosine cutoff, which takes
+only atomic numbers and Cartesian coordinates, followed
+by one readout head per target and spin channel. For
+each target and spin channel, the readout Dℓmaps the
+embedding hA of atom A to a factor FAℓ= Dℓ(hA) for
+shell ℓ. For each nonzero block, the predicted covariate
+used for mode selection is
+c
+M Aℓ
+pred =
+FAℓF T
+Aℓ
+Tr(FAℓF T
+Aℓ).
+(26)
+The factorization ensures positive semidefiniteness, and
+division by the trace gives unit total mode weight.
+Each head is trained with a masked Frobenius loss
+on the whitened, unit-trace covariates in which every
+molecule, target, spin channel and shell carries equal
+weight. NARF-mol was fine-tuned from a model trained
+from scratch on 698 molecules; NARF-mol-tm was fine-
+tuned from NARF-mol on its 706 molecules plus 208
+tmQM complexes, with the two-particle head extended
+to f and g shells; NARF-mat was trained from scratch
+on 112 clusters. The covariate models are final fits on
+all of their training data and are evaluated on the held-
+out test sets described in the Results; for NARF-mat
+we additionally report five-fold cross-validation in which
+near-duplicate clusters share a fold. The ∆Ωand ∆ϵQP
+models are trained on the per-root (per-orbital) energy
+differences between full-basis and truncated calculations,
+with a mean-squared-error loss, five-fold molecule-level
+cross-validation and early stopping on an inner 10% split,
+except that the transition-metal ∆Ωmodels were refit
+
+
+15
+on 914 molecules for a fixed number of epochs set in
+advance; the ∆ϵQP prediction is the mean of a five-seed
+ensemble. The graph settings and hyperparameters of
+every model are listed in Supplementary Note 13.
+Computational details
+Unless otherwise specified, molecular TDA calculations
+use the ωB97X-D functional, def2-SVPD as the parent
+AO basis, and our GPU implementation of density-fitted
+TDA. The full-basis references use the def2-universal-
+jkfit auxiliary basis for the Coulomb, exchange and fxc
+terms, with fxc fitted as in Supplementary Note 9, so that
+the reported NARF errors isolate the basis truncation;
+GPU4PySCF52,53 with grid-evaluated fxc serves as the
+timing comparator in Fig. 3 and as the reference for the
+BChl monomer and dimer tests.
+For Fig. 2c, we assigned the character of the ten low-
+est singlet states of each test molecule using the full-basis
+reference calculation. We classified a state as Rydberg if
+at least 50% of its excited-electron population lay on the
+diffuse functions of def2-SVPD. For the remaining states,
+we computed the earth mover’s distance between the
+atom-resolved hole and electron populations, adapting
+the charge-transfer metric of Wang et al.92. We classified
+states with a distance of at least 2.0 ˚A as charge-transfer
+states and all others as valence states.
+Functional-transfer tests use CAM-B3LYP and PBE0
+in the same basis. Geometries of the 17 large chro-
+mophores were optimized with ORCA93 at the ωB97X-
+3c level94. Timings in Fig. 3a,b were measured on a
+single NVIDIA H200 GPU; the LH2 calculations in
+Fig. 6 ran on two or four H100 GPUs of one node
+with the local-exchange implementation of Supplemen-
+tary Note 11. The B800 and B850 rings were extracted
+from a hydrogenated structure derived from PDB entry
+2FKW and treated separately as neutral singlets. The
+Cartesian coordinates used for both calculations are pro-
+vided in the manuscript repository. The nanocluster
+and periodic PBE and G0W0+BSE calculations use the
+ccECP pseudopotentials95–97 with the matching ccECP-
+cc-pVDZ basis, as distributed with ccgto98, for Be–S
+(H all-electron in the same basis), and the cc-pVDZ-PP
+basis99–101 with the 10-electron-core Stuttgart pseu-
+dopotentials (ECP10MDF)102,103 for Zn, Ga, Ge, As and
+Se. Auxiliary bases are even-tempered (aug-ETB, β =
+2.0)65. We use the molecular G0W0 and BSE solvers in
+NARF for nanoclusters and the periodic G0W0 and BSE
+solvers in fcdmft104 for crystals. Quasiparticle energies
+are obtained by analytic continuation (Pad´e, 18 points)
+of the self-energy evaluated on 100 imaginary-frequency
+points, with the quasiparticle equation solved by Newton
+iteration; the crystals use a Γ-centred 8 × 8 × 8 k-mesh
+with a finite-size correction, and the periodic BSE is
+solved at Q = 0 in the TDA with all occupied and the
+lowest seven virtual bands. For the periodic covariate
+predictions, the cell is embedded in a cluster of its peri-
+odic images beyond the receptive field of the network
+(Supplementary Note 6).
+Data availability.
+The data supporting the findings
+of this study will be made publicly available upon
+publication.
+Code availability.
+The NARF code used in this work
+will be made publicly available upon publication.
+References
+1. Gonz´alez, L., Escudero, D. & Serrano-Andr´es, L.
+Progress and challenges in the calculation of elec-
+tronic excited states. ChemPhysChem 13, 28–51
+(2012).
+2. Improta, R., Santoro, F. & Blancafort, L. Quantum
+mechanical studies on the photophysics and the
+photochemistry of nucleic acids and nucleobases.
+Chem. Rev. 116, 3540–3593 (2016).
+3. Pyzer-Knapp, E. O., Suh, C., G´omez-Bombarelli,
+R., Aguilera-Iparraguirre, J. & Aspuru-Guzik, A.
+What is high-throughput virtual screening? A per-
+spective from organic materials discovery. Annu.
+Rev. Mater. Res. 45, 195–216 (2015).
+4. Parr, R. G. & Yang, W. Density-Functional Theory
+of Atoms and Molecules (Oxford University Press,
+New York, 1989).
+5. Perdew, J. P., Burke, K. & Ernzerhof, M. Gener-
+alized gradient approximation made simple. Phys.
+Rev. Lett. 77, 3865–3868 (1996).
+6. Runge, E. & Gross, E. K. U. Density-functional the-
+ory for time-dependent systems. Phys. Rev. Lett.
+52, 997–1000 (1984).
+7. Laurent, A. D. & Jacquemin, D. TD-DFT bench-
+marks: a review.
+Int. J. Quantum Chem. 113,
+2019–2039 (2013).
+8. Liang, J., Feng, X., Hait, D. & Head-Gordon, M.
+Revisiting the performance of time-dependent den-
+sity functional theory for electronic excitations:
+assessment of 43 popular and recently developed
+functionals from rungs one to four.
+J. Chem.
+Theory Comput. 18, 3460–3473 (2022).
+9. Chai, J.-D. & Head-Gordon, M. Long-range cor-
+rected hybrid density functionals with damped
+atom–atom dispersion corrections.
+Phys. Chem.
+Chem. Phys. 10, 6615–6620 (2008).
+10. Golze, D., Dvorak, M. & Rinke, P.
+The GW
+compendium: a practical guide to theoretical pho-
+toemission spectroscopy.
+Front. Chem. 7, 377
+(2019).
+11. Aryasetiawan, F. & Gunnarsson, O.
+The GW
+method. Rep. Prog. Phys. 61, 237–312 (1998).
+12. Deslippe, J. et al. BerkeleyGW: a massively par-
+allel computer package for the calculation of the
+quasiparticle and optical properties of materials
+
+
+16
+and nanostructures. Comput. Phys. Commun. 183,
+1269–1289 (2012).
+13. Faber,
+C.,
+Boulanger,
+P.,
+Attaccalite,
+C.,
+Duchemin, I. & Blase, X. Excited states proper-
+ties of organic molecules: from density functional
+theory to the GW and Bethe-Salpeter Green’s
+function formalisms. Philos. Trans. R. Soc. A 372,
+20130271 (2014).
+14. Blase, X., Duchemin, I., Jacquemin, D. & Loos, P.-
+F. The Bethe–Salpeter equation formalism: from
+physics to chemistry.
+J. Phys. Chem. Lett. 11,
+7371–7382 (2020).
+15. Ye, H.-Z. & Berkelbach, T. C. Fast periodic Gaus-
+sian density fitting by range separation. J. Chem.
+Phys. 154, 131104 (2021).
+16. Sun, Q., Berkelbach, T. C., McClain, J. D. & Chan,
+G. K.-L. Gaussian and plane-wave mixed density
+fitting for periodic systems. J. Chem. Phys. 147,
+164119 (2017).
+17. Lazarski, R., Burow, A. M. & Sierka, M.
+Den-
+sity functional theory for molecular and periodic
+systems using density fitting and continuous fast
+multipole methods. J. Chem. Theory Comput. 11,
+3029–3041 (2015).
+18. K´allay, M. A systematic way for the cost reduction
+of density fitting methods. J. Chem. Phys. 141,
+244113 (2014).
+19. Hellmann, L., T¨olle, J., Niemeyer, N. & Neuge-
+bauer, J. Automated generation of optimized aux-
+iliary basis sets for long-range-corrected TDDFT
+using the Cholesky decomposition. J. Chem. The-
+ory Comput. 18, 2959–2974 (2022).
+20. Giannone, G. & Della Sala, F.
+Minimal auxil-
+iary basis set for time-dependent density functional
+theory and comparison with tight-binding approx-
+imations: application to silver nanoparticles.
+J.
+Chem. Phys. 153, 084110 (2020).
+21. Zhou, Z., Della Sala, F. & Parker, S. M. Minimal
+auxiliary basis set approach for the electronic exci-
+tation spectra of organic molecules. J. Phys. Chem.
+Lett. 14, 1968–1976 (2023).
+22. Parrish, R. M., Hohenstein, E. G., Schunck, N. F.,
+Sherrill, C. D. & Mart´ınez, T. J.
+Exact tensor
+hypercontraction: a universal technique for the res-
+olution of matrix elements of local finite-range N-
+body potentials in many-body quantum problems.
+Phys. Rev. Lett. 111, 132505 (2013).
+23. Yeh, C.-N. & Morales, M. A.
+Low-scaling algo-
+rithms for GW and constrained random phase
+approximation using symmetry-adapted interpola-
+tive separable density fitting.
+J. Chem. Theory
+Comput. 20, 3184–3198 (2024).
+24. Govoni, M. & Galli, G. Large scale GW calcula-
+tions.
+J. Chem. Theory Comput. 11, 2680–2696
+(2015).
+25. Yu, V. W.-z. & Govoni, M.
+Many-body per-
+turbation theory with hybrid density functional
+theory starting points accelerated by adaptively
+compressed exchange. J. Chem. Phys. 163, 024111
+(2025).
+26. Dong, S. S., Govoni, M. & Galli, G. Machine learn-
+ing dielectric screening for the simulation of excited
+state properties of molecules and materials. Chem.
+Sci. 12, 4970–4980 (2021).
+27. Hou, B. et al. Data-driven low-rank approximation
+for the electron-hole kernel and acceleration of time-
+dependent GW calculations. npj Comput. Mater.
+11, 204 (2025).
+28. Butler, K. T., Davies, D. W., Cartwright, H.,
+Isayev, O. & Walsh, A. Machine learning for molec-
+ular and materials science. Nature 559, 547–555
+(2018).
+29. Deringer, V. L. et al.
+Gaussian process regres-
+sion for materials and molecules. Chem. Rev. 121,
+10073–10141 (2021).
+30. Keith, J. A. et al.
+Combining machine learning
+and computational chemistry for predictive insights
+into chemical systems. Chem. Rev. 121, 9816–9872
+(2021).
+31. von Lilienfeld, O. A., M¨uller, K.-R. & Tkatchenko,
+A.
+Exploring chemical compound space with
+quantum-based machine learning. Nat. Rev. Chem.
+4, 347–358 (2020).
+32. King, D. S. et al.
+Cartesian equivariant repre-
+sentations for learning and understanding molec-
+ular orbitals.
+Proc. Natl Acad. Sci. USA 122,
+e2510235122 (2025).
+33. Venturella,
+C.
+et al.
+Unified
+deep
+learning
+framework for many-body quantum chemistry via
+Green’s functions. Nat. Comput. Sci. 5, 502–513
+(2025).
+34. Venturella, C., Hillenbrand, C., Li, J. & Zhu, T.
+Machine learning many-body Green’s functions for
+molecular excitation spectra.
+J. Chem. Theory
+Comput. 20, 143–154 (2024).
+35. Zhang,
+C.,
+Venturella,
+C.,
+Chen,
+E.
+&
+Zhu,
+T.
+Transferable
+machine
+learning
+of
+elec-
+tronic Hamiltonians with superposition-of-atomic-
+potentials features. J. Chem. Theory Comput. 22,
+11897–11907 (2026).
+36. Sch¨utt, O. & VandeVondele, J. Machine learning
+adaptive basis sets for efficient large scale density
+functional theory simulation.
+J. Chem. Theory
+
+
+17
+Comput. 14, 4168–4175 (2018).
+37. Zauchner, M. G., Horsfield, A. & Lischner, J. Accel-
+erating GW calculations through machine-learned
+dielectric matrices. npj Computational Materials 9,
+184 (2023).
+38. Shao,
+X.,
+Paetow,
+L.,
+Tuckerman,
+M.
+E.
+&
+Pavanello, M. Machine learning electronic structure
+methods based on the one-electron reduced density
+matrix. Nature Communications 14, 6281 (2023).
+39. Lin, K., Coley-O’Rourke, M. J. & Rabani, E.
+Deep-learning atomistic semi-empirical pseudopo-
+tential model for nanomaterials. npj Computational
+Materials 11, 381 (2025).
+40. Westermayr, J. & Marquetand, P. Machine learning
+for electronically excited states of molecules. Chem.
+Rev. 121, 9873–9926 (2021).
+41. Dral, P. O. & Barbatti, M. Molecular excited states
+through a machine learning lens. Nat. Rev. Chem.
+5, 388–405 (2021).
+42. G´omez-Bombarelli, R. et al.
+Design of efficient
+molecular organic light-emitting diodes by a high-
+throughput virtual screening and experimental
+approach. Nat. Mater. 15, 1120–1127 (2016).
+43. Ramakrishnan, R., Hartmann, M., Tapavicza, E.
+& von Lilienfeld, O. A.
+Electronic spectra from
+TDDFT and machine learning in chemical space.
+J. Chem. Phys. 143, 084111 (2015).
+44. Ren, F., Chen, X. & Liu, F. Size-transferable pre-
+diction of excited state properties for molecular
+assemblies with a machine learning exciton model.
+J. Phys. Chem. Lett. 16, 2541–2552 (2025).
+45. Cignoni, E., Cupellini, L. & Mennucci, B. Machine
+learning exciton hamiltonians in light-harvesting
+complexes. J. Chem. Theory Comput. 19, 965–977
+(2023).
+46. Dral, P. O., Barbatti, M. & Thiel, W. Nonadiabatic
+excited-state dynamics with machine learning. J.
+Phys. Chem. Lett. 9, 5660–5663 (2018).
+47. Westermayr, J. et al. Machine learning enables long
+time scale molecular photodynamics simulations.
+Chem. Sci. 10, 8100–8107 (2019).
+48. Bai, Y., Vogt-Maranto, L., Tuckerman, M. E. &
+Glover, W. J.
+Machine learning the Hohenberg-
+Kohn map for molecular excited states.
+Nat.
+Commun. 13, 7044 (2022).
+49. Martyka, M. et al. Charting electronic-state mani-
+folds across molecules with multi-state learning and
+gap-driven dynamics via efficient and robust active
+learning. npj Comput. Mater. 11, 132 (2025).
+50. Unzueta, P. A., Wang, Y. & Martinez, T. J.
+Neural
+networks
+accelerate
+ab
+initio
+multiple
+spawning
+simulations:
+a
+case
+study
+of
+using
+machine
+learning
+potentials
+for
+excited
+state
+dynamics.
+Preprint at https://doi.org/10.26434/
+chemrxiv.15007443/v1 (2026).
+51. Cignoni, E. et al.
+Electronic excited states from
+physically constrained machine learning.
+ACS
+Cent. Sci. 10, 637–648 (2024).
+52. Li, R., Sun, Q., Zhang, X. & Chan, G. K.-L.
+Introducing GPU acceleration into the Python-
+based simulations of chemistry framework. J. Phys.
+Chem. A 129, 1459–1468 (2025).
+53. Wu, X. et al. Enhancing GPU-acceleration in the
+Python-based simulations of chemistry frameworks.
+WIREs Comput. Mol. Sci. 15, e70008 (2025).
+54. Aykent, S. & Xia, T.
+GotenNet: rethinking effi-
+cient 3D equivariant graph neural networks.
+In
+The Thirteenth International Conference on Learn-
+ing Representations (ICLR) https://openreview.
+net/forum?id=5wxCQDtbMo (2025).
+55. Stuke, A. et al. Atomic structures and orbital ener-
+gies of 61,489 crystal-forming organic molecules.
+Sci. Data 7, 58 (2020).
+56. Lupo Pasini, M., Mehta, K., Yoo, P. & Irle, S. Two
+excited-state datasets for quantum chemical UV-
+vis spectra of organic molecules. Sci. Data 10, 546
+(2023).
+57. Joung, J. F., Han, M., Jeong, M. & Park, S. Exper-
+imental database of optical properties of organic
+compounds. Sci. Data 7, 295 (2020).
+58. St. John, P. C. et al. Message-passing neural net-
+works for high-throughput polymer screening.
+J.
+Chem. Phys. 150, 234111 (2019).
+59. Omar, ¨O. H., Nematiaram, T., Troisi, A. & Padula,
+D.
+Organic materials repurposing, a data set
+for theoretical predictions of new applications for
+existing compounds. Sci. Data 9, 54 (2022).
+60. Kim, S. et al. PubChem 2025 update. Nucleic Acids
+Res. 53, D1516–D1525 (2025).
+61. Gupta, A., Chakraborty, S., Ghosh, D. & Ramakr-
+ishnan, R.
+Data-driven modeling of S0 →S1
+excitation energy in the BODIPY chemical space:
+high-throughput computation, quantum machine
+learning, and inverse design. J. Chem. Phys. 155,
+244102 (2021).
+62. Kim, S., Schroeder, C. M. & Jackson, N. E. Open
+Macromolecular Genome: generative design of syn-
+thetically accessible polymers. ACS Polymers Au
+3, 318–330 (2023).
+
+
+18
+63. Weigend, F. & Ahlrichs, R. Balanced basis sets of
+split valence, triple zeta valence and quadruple zeta
+valence quality for H to Rn: design and assessment
+of accuracy. Phys. Chem. Chem. Phys. 7, 3297–
+3305 (2005).
+64. Rappoport, D. & Furche, F.
+Property-optimized
+Gaussian basis sets for molecular response calcula-
+tions. J. Chem. Phys. 133, 134105 (2010).
+65. Sun, Q. et al. Recent developments in the PySCF
+program package.
+J. Chem. Phys. 153, 024109
+(2020).
+66. Sun, Q. et al. The Python simulations of chemistry
+framework: 10 years of an open-source quantum
+chemistry project.
+J. Chem. Phys. 165, 102502
+(2026).
+67. Casades´us, R., Vendrell, O., Moreno, M., Lluch,
+J. M. & Morokuma, K. On the intramolecular pro-
+ton transfer of 3-hydroxyflavone in the first singlet
+excited state: a theoretical study.
+Chem. Phys.
+325, 243–250 (2006).
+68. Chevalier, K. et al. Transient IR spectroscopy and
+ab initio calculations on ESIPT in 3-hydroxyflavone
+solvated in acetonitrile. Phys. Chem. Chem. Phys.
+14, 15007–15020 (2012).
+69. Balcells, D. & Skjelstad, B. B. tmQM dataset—
+quantum geometries and properties of 86k transi-
+tion metal complexes.
+J. Chem. Inf. Model. 60,
+6135–6146 (2020).
+70. Bannwarth, C., Ehlert, S. & Grimme, S. GFN2-
+xTB—an accurate and broadly parametrized self-
+consistent tight-binding quantum chemical method
+with multipole electrostatics and density-dependent
+dispersion contributions. J. Chem. Theory Comput.
+15, 1652–1671 (2019).
+71. Knysh, I. et al. Reference CC3 excitation energies
+for organic chromophores: benchmarking TD-DFT,
+BSE/GW, and wave function methods. J. Chem.
+Theory Comput. 20, 8152–8174 (2024).
+72. Tchapet Njafa, J.-P., Kameni Tcheuffa, E. V.,
+Foumkpou, A. M. & Nana Engo, S. G. xTB-based
+high-throughput screening of TADF emitters: 747-
+molecule benchmark.
+J. Chem. Inf. Model. 66,
+2230–2248 (2026).
+73. Papajak, E., Zheng, J., Xu, X., Leverentz, H. R. &
+Truhlar, D. G. Perspectives on basis sets beauti-
+ful: seasonal plantings of diffuse basis functions. J.
+Chem. Theory Comput. 7, 3027–3034 (2011).
+74. Cherezov, V., Clogston, J., Papiz, M. Z. & Caffrey,
+M. Room to move: crystallizing membrane proteins
+in swollen lipidic mesophases. J. Mol. Biol. 357,
+1605–1618 (2006).
+75. Knizia, G. Intrinsic atomic orbitals: an unbiased
+bridge between quantum theory and chemical con-
+cepts.
+J. Chem. Theory Comput. 9, 4834–4843
+(2013).
+76. Georgakopoulou, S. et al. Absorption and CD spec-
+troscopy and modeling of various LH2 complexes
+from purple bacteria. Biophys. J. 82, 2184–2197
+(2002).
+77. Zhu, T. & Chan, G. K.-L. All-electron Gaussian-
+based G0W0 for valence and core excitation energies
+of periodic systems. J. Chem. Theory Comput. 17,
+727–741 (2021).
+78. Lei, J. & Zhu, T.
+Gaussian-based quasiparticle
+self-consistent GW for periodic systems. J. Chem.
+Phys. 157, 214114 (2022).
+79. Hillenbrand, C., Li, J. & Zhu, T. Energy-specific
+Bethe–Salpeter equation implementation for effi-
+cient optical spectrum calculations. J. Chem. Phys.
+162, 174117 (2025).
+80. Kohn, W. & Sham, L. J. Self-consistent equations
+including exchange and correlation effects. Phys.
+Rev. 140, A1133–A1138 (1965).
+81. Hirata, S. & Head-Gordon, M.
+Time-dependent
+density
+functional
+theory
+within
+the
+Tamm–
+Dancoff approximation.
+Chem. Phys. Lett. 314,
+291–299 (1999).
+82. Stratmann, R. E., Scuseria, G. E. & Frisch, M. J.
+An efficient implementation of time-dependent
+density-functional theory for the calculation of exci-
+tation energies of large molecules. J. Chem. Phys.
+109, 8218–8224 (1998).
+83. Chai, J.-D. & Head-Gordon, M. Systematic opti-
+mization of long-range corrected hybrid density
+functionals. J. Chem. Phys. 128, 084106 (2008).
+84. Dunlap, B. I., Connolly, J. W. D. & Sabin, J. R. On
+some approximations in applications of Xα theory.
+J. Chem. Phys. 71, 3396–3402 (1979).
+85. Vahtras, O., Alml¨of, J. & Feyereisen, M. W. Inte-
+gral approximations for LCAO-SCF calculations.
+Chem. Phys. Lett. 213, 514–518 (1993).
+86. Dutta, A. K., Saitow, M., Riplinger, C., Neese, F. &
+Izs´ak, R. A near-linear scaling equation of motion
+coupled cluster method for ionized states. J. Chem.
+Phys. 148, 244101 (2018).
+87. Dutta, A. K., Saitow, M., Demoulin, B., Neese, F.
+& Izs´ak, R.
+A domain-based local pair natural
+orbital implementation of the equation of motion
+coupled cluster method for electron attached states.
+J. Chem. Phys. 150, 164123 (2019).
+
+
+19
+88. Giner, E., Scemama, A., Toulouse, J. & Loos, P.-F.
+Chemically accurate excitation energies with small
+basis sets. J. Chem. Phys. 151, 144118 (2019).
+89. Loos, P.-F., Pradines, B., Scemama, A., Giner, E.
+& Toulouse, J. Density-based basis-set incomplete-
+ness correction for GW methods. J. Chem. Theory
+Comput. 16, 1018–1028 (2020).
+90. Ramakrishnan, R., Dral, P. O., Rupp, M. & von
+Lilienfeld, O. A. Big data meets quantum chemistry
+approximations: the ∆-machine learning approach.
+J. Chem. Theory Comput. 11, 2087–2096 (2015).
+91. Welborn, M., Cheng, L. & Miller, T. F. Transfer-
+ability in machine learning for electronic structure
+via the molecular orbital basis. J. Chem. Theory
+Comput. 14, 4772–4779 (2018).
+92. Wang, Z., Liang, J. & Head-Gordon, M.
+Earth
+mover’s distance as a metric to evaluate the extent
+of charge transfer in excitations using discretized
+real-space densities. J. Chem. Theory Comput. 19,
+7704–7714 (2023).
+93. Neese, F.
+Software update: the ORCA program
+system—version 6.0. WIREs Comput. Mol. Sci. 15,
+e70019 (2025).
+94. M¨uller, M., Hansen, A. & Grimme, S.
+ωB97X-
+3c:
+a
+composite
+range-separated
+hybrid
+DFT
+method
+with
+a
+molecule-optimized
+polarized
+valence double-ζ basis set.
+J. Chem. Phys. 158,
+014103 (2023).
+95. Bennett, M. C. et al. A new generation of effective
+core potentials for correlated calculations. J. Chem.
+Phys. 147, 224106 (2017).
+96. Bennett, M. C. et al. A new generation of effective
+core potentials from correlated calculations: 2nd
+row elements. J. Chem. Phys. 149, 104108 (2018).
+97. Wang, G. et al. A new generation of effective core
+potentials from correlated calculations: 4s and 4p
+main group elements and first row additions.
+J.
+Chem. Phys. 151, 144110 (2019).
+98. Ye, H.-Z. & Berkelbach, T. C.
+Correlation-
+consistent Gaussian basis sets for solids made sim-
+ple.
+J. Chem. Theory Comput. 18, 1595–1606
+(2022).
+99. Peterson, K. A.
+Systematically convergent basis
+sets with relativistic pseudopotentials. I. Correla-
+tion consistent basis sets for the post-d group 13–15
+elements. J. Chem. Phys. 119, 11099–11112 (2003).
+100. Peterson, K. A., Figgen, D., Goll, E., Stoll, H. &
+Dolg, M. Systematically convergent basis sets with
+relativistic pseudopotentials. II. Small-core pseu-
+dopotentials and correlation consistent basis sets
+for the post-d group 16–18 elements.
+J. Chem.
+Phys. 119, 11113–11123 (2003).
+101. Peterson, K. A. & Puzzarini, C.
+Systematically
+convergent basis sets for transition metals. II.
+Pseudopotential-based correlation consistent basis
+sets for the group 11 (Cu, Ag, Au) and 12 (Zn, Cd,
+Hg) elements.
+Theor. Chem. Acc. 114, 283–296
+(2005).
+102. Metz, B., Stoll, H. & Dolg, M.
+Small-core
+multiconfiguration-Dirac–Hartree–Fock-adjusted
+pseudopotentials for post-d main group elements:
+application to PbH and PbO. J. Chem. Phys. 113,
+2563–2569 (2000).
+103. Figgen, D., Rauhut, G., Dolg, M. & Stoll, H.
+Energy-consistent pseudopotentials for group 11
+and 12 atoms: adjustment to multi-configuration
+Dirac–Hartree–Fock data. Chem. Phys. 311, 227–
+244 (2005).
+104. ZhuGroup-Yale.
+ZhuGroup-Yale/fcdmft https://
+github.com/ZhuGroup-Yale/fcdmft (2026).
+Acknowledgements.
+This work was supported by a
+Cottrell Scholar Award (CS-CSA-226-036) and an AI
+seed grant from the Yale Dean of Science. C.V. acknowl-
+edges partial support from the Department of Defense
+through the National Defense Science and Engineering
+Graduate (NDSEG) Fellowship Program. The develop-
+ment of periodic GW +BSE code was supported by
+National Science Foundation under Grant No. CHE-
+2337991. This work used Expanse at the San Diego
+Supercomputer Center through allocation CHE260064
+from the Advanced Cyberinfrastructure Coordination
+Ecosystem: Services & Support (ACCESS) program,
+which is supported by U.S. National Science Foundation
+grants #2138259, #2138286, #2138307, #2137603, and
+#2138296. We thank the Yale Center for Research Com-
+puting for guidance and use of the research computing
+infrastructure.
+Author contributions.
+C.V. conceived and designed
+the method, wrote the NARF code, performed the calcu-
+lations, and wrote the original draft of the manuscript.
+T.Z. supervised the research and guided the project
+design. D.K. and K.L. contributed to methodological
+discussions and validation of the NARF implementa-
+tion. J.L. performed periodic GW +BSE calculations. All
+authors discussed the results and contributed to writing
+and editing the manuscript.
+Competing interests.
+The authors declare no com-
+peting interests.
+AI use declaration.
+We used ChatGPT and Codex
+(GPT 6-6.2 Sol and 6-6.2 Astra) and Claude (Opus 5.5
+and Fable 5.2) to assist with code editing, calculations,
+and revisions to the manuscript. We verified the code
+and results and take full responsibility for the content of
+this work.

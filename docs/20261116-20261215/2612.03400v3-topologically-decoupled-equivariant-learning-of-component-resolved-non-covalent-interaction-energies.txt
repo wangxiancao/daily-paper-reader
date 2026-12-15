@@ -1,0 +1,2391 @@
+Topologically Decoupled Equivariant Learning of
+Component-Resolved Non-Covalent Interaction
+Energies
+Qiang Zhang, Weihao Jiang, Jian Jiang, Wei Wu, and Peifeng Su∗
+The State Key Laboratory of Physical Chemistry of Solid Surfaces, Fujian Provincial Key
+Laboratory of Theoretical and Computational Chemistry, and College of Chemistry and
+Chemical Engineering, Xiamen University, Xiamen, Fujian 361005, China
+E-mail: supi@xmu.edu.cn
+Abstract
+Accurately resolving the individual physical components of non-covalent inter-
+actions is essential for the mechanistic understanding of molecular recognition and
+biomolecular assembly, and for the rational design of materials. These components
+span orders of magnitude in energy and can only be obtained by energy decomposition
+analysis relative to a chosen fragmentation of the system, so their direct evaluation
+by ab initio methods becomes prohibitive for large or conformationally flexible
+complexes. Here, we introduce the Topologically Decoupled Message Passing Atomic
+Cluster Expansion (TOD-MACE), a component-resolved equivariant neural network
+that separates intramolecular environment encoding from intermolecular message
+passing and predicts the individual components as well as their sum. On a DES370K
+test subset labeled by density-matrix energy decomposition analysis (DM-EDA),
+TOD-MACE reaches mean absolute errors of 0.015-0.037 kcal mol−1 for interaction
+components and 0.050 kcal mol−1 for the total interaction energy.
+On the Splinter
+1
+arXiv:2612.03400v3  [physics.chem-ph]  8 Dec 2026
+
+
+protein–ligand benchmark labeled by SAPT0, the same architecture reaches a total
+interaction MAE of 0.120 kcal mol−1, compared with 0.219 kcal mol−1 for AP-Net
+retrained on the same split. These results indicate that topological decoupling offers
+an accurate and transferable route to component-resolved modeling of non-covalent
+interactions.
+1
+Introduction
+Quantitative resolution of non-covalent interactions (NCIs) is fundamental to elucidating
+drug binding, biomolecular folding, and molecular recognition, wherein the quantity of
+interest is the intermolecular interaction energy (∆Eint) rather than the total energy
+(Etotal).1–12 However, accurately and efficiently modeling NCIs remains challenging across
+existing computational frameworks. Ab initio electronic structure methods face prohibitive
+computational scaling for large systems; although machine learning interatomic potentials
+(MLIPs)13–19 overcome this bottleneck, they typically either predict total energies or
+treat ∆Eint as an undifferentiated scalar.
+Meanwhile, energy decomposition analysis
+(EDA)10,12,20–23 offers physical interpretability, yet both its ab initio evaluation and current
+machine learning models face substantial computational or representational limitations.
+General MLIPs clearly illustrate this trade-off. Architectures have progressed rapidly
+from local descriptor models such as BPNN24 and DeepPot-SE,25 through invariant mes-
+sage passing neural networks such as SchNet26 and PhysNet,27 to E(3)-equivariant networks
+including NequIP,28 MACE,29 and Allegro.30 Although they have been extended to non-
+covalent complexes via pretrained potentials such as ANI-1x31 and MACE-OFF,32 these
+models remain confined to predicting Etotal. Evaluating ∆Eint therefore relies on supramolec-
+ular subtraction, which is prone to error accumulation and demands unrealistic error cancella-
+tion between separate monomer and dimer calculations because ∆Eint is orders of magnitude
+smaller than Etotal.33–35
+To avoid the error accumulation inherent in the supramolecular approach, a second class
+2
+
+
+of methods directly predicts ∆Eint or applies physics-based corrections to it.36–38 These
+methods either augment baselines with physics-inspired long-range terms, such as machine-
+learned XDM dispersion (MLXDM)39 and ab initio dispersion potentials (DispML),40,41
+or use data-driven quantum-AI frameworks to fit specific contacts ranging from halogen–π
+interactions42 to polymer force fields.43 Nevertheless, these approaches still treat ∆Eint as
+a single scalar or append an empirical dispersion tail. Without resolving the underlying
+physical components, they offer limited mechanistic insight and make transferability across
+chemically diverse environments harder to assess.
+Another line of work recovers this physical resolution by building on EDA, which par-
+titions ∆Eint into physically meaningful components (e.g., electrostatics, Pauli repulsion,
+and polarization) rather than an undifferentiated scalar.10,12,20–23 Several machine learning
+approaches have been developed to bypass the computational cost of ab initio EDA while
+preserving this component structure, spanning early multipole and SAPT models such as
+CLIFF44 and CONI-Net,45 AP-Net for protein–ligand complexes,34,46 and charge-transfer
+models for aqueous systems.47 Despite this progress, key representational limitations re-
+main. Because ∆Eint is defined with respect to monomer partitioning, models must encode
+monomer membership to distinguish intramolecular from intermolecular interactions, yet
+many rely on atom-centered descriptors that lack this assignment.33 Furthermore, approx-
+imating fragment interactions via fixed pairwise atomic summations46 would restrict their
+ability to capture how the local environments of both monomers modulate individual compo-
+nents.48 Equivariant message-passing potentials, in particular the Message Passing Atomic
+Cluster Expansion (MACE),29,49,50 possess the many-body representational capacity needed
+to describe these complex local environments; however, their standard formulation learns
+only a single total-energy target and lacks explicit monomer assignment.
+In this work, we propose an equivariant graph neural network designed to address the
+pairwise-additivity limitations of existing component-based models and the inadequate rep-
+resentation of local monomer environments and intermolecular radial physics in canonical
+3
+
+
+equivariant networks. We term this model TOD-MACE (Topologically Decoupled Message
+Passing Atomic Cluster Expansion), an architectural variant of the MACE framework.
+Instead of the conventional atomic-pairwise summation, we introduce a topologically
+decoupled energy partitioning scheme that resolves each EDA component at the atomic
+level into an intra-monomer environmental correction and an effective intermolecular in-
+teraction. To complement this topological separation within the interaction layers, we in-
+corporate a physics-aware multi-channel exponential radial basis in place of the standard
+Bessel basis.51,52 Together, these architectural innovations enable TOD-MACE to capture
+complex many-body monomer environments and short-range intermolecular physics, which
+we systematically validate across diverse neutral and charged dimer benchmarks as well as
+out-of-distribution potential energy curve scans.
+2
+Methodology and Computational Details
+2.1
+Topologically Decoupled Energy Partitioning
+MACE is an equivariant neural network architecture that iteratively updates atomic rep-
+resentations through message passing coupled with tensor product expansions.29,49 TOD-
+MACE retains this computational core, including equivariant tensor product expansions
+and message passing, while re-engineering four key components, namely energy partitioning,
+message passing topology, radial basis functions, and readout, to align with the physics of
+weak intermolecular interactions.
+In the development of machine learning potentials, the choice of energy partitioning
+profoundly impacts the model’s physical fidelity and transferability.
+To resolve complex
+intermolecular interactions with rigorous physical interpretability independent of interme-
+diate wavefunctions, in this work, we employ DM-EDA,53 a density-matrix reformulation
+of GKS-EDA54–56 that expresses each energy-decomposition term directly through the frag-
+ment density matrices rather than through intermediate-state Kohn–Sham orbitals. When
+4
+
+
+evaluated with Kohn–Sham DFT densities, DM-EDA recovers GKS-EDA as a special case.
+Within this single-reference variational supermolecular framework, the total intermolecular
+interaction energy (∆Eint) is rigorously partitioned into four physically meaningful terms:
+∆Eint = ∆Eele + ∆Eexrep + ∆Epol + ∆Ecorr
+(1)
+which correspond to electrostatics (∆Eele), Pauli repulsion (∆Eexrep), polarization (∆Epol),
+and electron correlation effects (∆Ecorr), respectively.
+To model EDA components within a machine-learned framework, recent approaches have
+commonly adopted an atom-pairwise decomposition, treating the interaction energy as a sum
+of atom-pair contacts, ∆Eint = P
+i∈A
+P
+j∈B ∆Eij, where A and B are the two fragments and
+∆Eij is the pairwise contribution of atoms i and j.46 However, several DM-EDA terms, such
+as polarization and Pauli repulsion, are intrinsically non-pairwise additive, so traditional
+pairwise models, which force these many-body contributions into a sum of atom pairs, cannot
+in principle resolve dynamic electronic screening and charge delocalization.34,46,48 For the
+same reason, the effective interaction acting on atom i is modulated by the electronic response
+and density deformation of its host monomer and cannot be reconstructed from isolated
+intermonomer contacts alone.
+To reflect this physical reality and resolve the four DM-EDA terms, TOD-MACE intro-
+duces a topologically decoupled framework at the inception of its network design. Through-
+out, a term denotes a quantity of the DM-EDA decomposition and a component denotes the
+corresponding model output; each term is predicted by a dedicated output component of the
+network. For a general system of Nmono monomers (Nmono = 2 throughout this work), each
+term is expanded into two atomic contributions per atom: an intra-monomer environmental
+correction g
+∆E
+env,K
+i
+and an effective intermolecular energy g
+∆E
+eff-inter,K
+i
+. Here, K denotes
+electrostatics (ele), exchange-repulsion (exrep), polarization (pol), or electron correlation
+(corr), and i denotes an atom in AM, the atom set of monomer M. The former captures the
+5
+
+
+Table 1: Notations in this work
+Symbol
+Description
+Reference quantities from DM-EDA
+∆Eint
+Total intermolecular interaction energy
+∆EK
+Reference value of term K, with K = ele, exrep, pol, or corr
+∆EK,res
+Reference residual for the electrostatic or correlation term after subtracting its analytic base-
+line
+Model quantities
+g
+∆E
+K
+Predicted value of component K
+g
+∆E
+int
+Predicted total, obtained as the sum of the four predicted components
+g
+∆E
+K,res
+Network output for electrostatics or correlation, that is, the predicted residual
+g
+∆E
+env,K
+i
+Predicted intramolecular environmental correction assigned to atom i
+g
+∆E
+eff-inter,K
+i
+Predicted effective intermolecular contribution assigned to atom i
+∆EMTP
+Multipolar electrostatic baseline evaluated with the predicted MBIS moments of the
+monomers
+∆Edisp
+D3(BJ)
+D3(BJ) dispersion energy of the same dimer
+eqi, eµi, eΘi,αβ
+Predicted MBIS charge, dipole, and traceless quadrupole of atom i
+A tilde denotes a predicted quantity, and the same symbol without a tilde denotes the corresponding reference
+value.
+stabilization or penalty associated with the local deformation and electron-cloud polariza-
+tion of the host monomer upon complexation, while the latter represents the environment-
+modulated non-covalent interaction between different monomers. The model output for term
+K is obtained by summing these contributions over all atoms of all monomers:
+g
+∆E
+K =
+Nmono
+X
+M=1
+X
+i∈AM
+
+g
+∆E
+env,K
+i
++ g
+∆E
+eff-inter,K
+i
+
+(2)
+This formulation directly mirrors the architectural separation of intra- and inter-monomer
+representations within the network. Because the intermolecular message passing (Layer-2)
+builds upon the node representations already updated by the intramolecular covalent en-
+vironment (Layer-1), g
+∆E
+eff-inter,K
+i
+transcends a purely isolated contact.
+It represents the
+actual non-covalent interaction dynamically screened and modulated by the specific topo-
+logical and electronic context of the host monomer. The notations used throughout this
+work are summarized in Table 1.
+Figure 1 connects the DM-EDA energy partition to the corresponding prediction archi-
+6
+
+
+Figure 1: Overview of the TOD-MACE framework for component-resolved interaction-energy
+prediction.
+tecture. The framework contains an auxiliary MACE-based atomic-property module and
+the TOD-MACE interaction-energy module developed in this work. The two modules are
+trained separately and perform distinct functions in the prediction workflow.
+In the auxiliary pathway, isolated monomer geometries are processed independently by a
+separately trained and frozen MACE-based atomic-property model. The model predicts min-
+imal basis iterative stockholder (MBIS) atomic charges, dipoles, and traceless quadrupoles.57
+These predicted atomic multipoles are used by the multipolar force field to provide the long-
+range electrostatic baseline. The predicted atomic charge eqi is also transferred to TOD-
+MACE as an auxiliary node feature.
+The central module represents TOD-MACE, which predicts the component-resolved in-
+termolecular interaction energies. Message passing follows the molecular topology. Layer-
+1 updates each atom using neighbors within the same monomer, encoding its local in-
+tramolecular environment. Layer-2 then exchanges messages across monomers using these
+environment-resolved features.
+The readout is dual-channel and component-specific: for
+each of the four components, a linear map on the Layer-1 scalar feature yields the per-atom
+intramolecular correction g
+∆E
+env,K
+i
+, and a component-specific MLP on the Layer-2 scalar
+7
+
+
+feature yields the per-atom effective intermolecular contribution g
+∆E
+eff-inter,K
+i
+.
+2.2
+Topologically Decoupled Message Passing
+2.2.1
+Topological Message Passing Protocol
+The energy partitioning defined in Section 2.1 sets the target quantities of TOD-MACE.
+The message-passing framework used to compute these quantities from atomic coordinates
+is described below.
+To consider intermolecular interactions in the context of each monomer’s local environ-
+ment, we explicitly define the molecular topology. The global atomic set A is partitioned
+into Nmono disjoint monomer subsets AM:
+A =
+Nmono
+[
+M=1
+AM,
+s.t.
+AM ∩AM′ = ∅
+(∀M̸ = M ′)
+(3)
+where A is the atom set of the full complex, and AM and AM′ are the atom subsets for
+monomers M and M ′. The indices M and M ′ label monomers. The mapping M assigns
+each atom i to its monomer index, so M(i) ∈{1, . . . , Nmono}. Layer-1 pools features only
+from atoms in the same monomer, for which M(j) = M(i), whereas Layer-2 passes messages
+between different monomers, for which M(j)̸ = M(i).
+For each message-passing layer t, the one-particle basis of atom i, A(t)
+i , is constructed by
+pooling over its local neighbors. Its components A(t)
+i,eklξmξ are labeled by the input channel
+ek, the angular-momentum degree lξ, and the magnetic projection mξ.
+The higher-order
+equivariant features are constructed as B(t)
+i,ηνkLM:
+B(t)
+i,ηνkLM =
+X
+l1,m1,...,lν,mν
+CLM
+ην,(l1m1,...,lνmν)
+νY
+ξ=1
+
+X
+ek
+w(t)
+keklξA(t)
+i,eklξmξ
+
+.
+(4)
+where ν specifies the tensor-product order, and ξ ∈{1, . . . , ν} indexes those factors. The
+generalized Clebsch–Gordan coefficient CLM
+ην,(l1m1,...,lνmν) couples them to output angular-
+8
+
+
+momentum degree L and magnetic projection M; ην labels the coupling path. The channels
+ek and k are the input and output channels, respectively, and w(t)
+keklξ is the layer-dependent
+weight that mixes input channels for factor ξ. TOD-MACE uses a maximum correlation
+order of ν = 3, corresponding to a four-atom message. This value is inherited from the
+MACE architecture and was not re-optimized for the present task.29,32
+The components B(t)
+i,ηνkLM are linearly combined to form the message m(t)
+i , whose com-
+ponents are m(t)
+i,kLM. The atomic state is σ(t)
+i
+= (ri, zi, h(t)
+i ), where ri is the position vector,
+zi is the chemical-species label, and h(t)
+i
+is the node-feature set:
+m(t)
+i,kLM =
+X
+ν
+X
+ην
+W (t)
+zikL,ηνB(t)
+i,ηνkLM,
+(5a)
+h(t+1)
+i,kLM = U kL
+t
+
+σ(t)
+i , m(t)
+i
+
+=
+X
+ek
+W (t)
+kL,ekm(t)
+i,ekLM +
+X
+ek
+W (t)
+zikL,ekh(t)
+i,ekLM.
+(5b)
+where h(t)
+i,kLM is the node-feature coefficient indexed by channel k, angular-momentum degree
+L, and magnetic projection M. The element-dependent weights W (t)
+zikL,ην combine the higher-
+order features into the message, and U kL
+t
+is the linear TOD-MACE update for layer t, channel
+k, and degree L. The weights W (t)
+kL,ek mix message channels, whereas W (t)
+zikL,ek mix residual
+node-feature coefficients and depend on the receiving atom’s species zi. Both topologically
+decoupled layers use this update, followed by the boundary treatments described below.
+2.2.2
+Layer-1: Local Intramolecular Environment
+To capture the intramolecular environment of each monomer, Layer-1 restricts message pass-
+ing to spatial neighbors within that monomer. The resulting atomic features encode the local
+chemical environment within its covalent framework.
+Atomic multipoles are generated using a pretrained and frozen MACE atomic-property
+model.29 The model is applied independently to each isolated monomer, and its predictions
+remain fixed throughout TOD-MACE training.
+The predicted dipoles and quadrupoles
+contribute only to the analytical multipolar electrostatic baseline. Details of the atomic-
+9
+
+
+property model and multipolar baseline are provided in Sections S1 and S2 of the Supporting
+Information.
+The atomic charge is introduced into the TOD-MACE model as an explicit intramonomer
+descriptor. Specifically, for atom i, the predicted MBIS charge eqi is concatenated with the
+elemental one-hot attribute and projected into the invariant scalar feature space:
+h(0)
+i
+= Wembed
+
+vZi
+elem, ˜qi
+
+.
+(6)
+where vZi
+elem denotes the one-hot encoding of atomic number Zi, ˜qi is the predicted atomic
+partial charge, and the bracketed vector represents their concatenation. The learnable map
+Wembed projects these concatenated attributes into copies of the 0e irreducible representation,
+yielding the initial node feature h(0)
+i . Because this embedding is a scalar representation, its
+angular indices satisfy l = m = 0, and h(0)
+i,ek00 is abbreviated as h(0)
+i,ek, where ek indexes the
+embedding channels.
+In Layer-1, the scalar features of each neighboring atom j, h(0)
+j,ek, are first mixed by W (1)
+kek and
+subsequently coupled to the radial and angular edge features. This aggregation is restricted
+to atom pairs within the same monomer (M(j) = M(i)). Under the combined scalar-input
+and intramonomer-edge constraints, the general equivariant convolution simplifies to:
+A(1)
+i,kl1m1 =
+X
+j∈N(i)
+M(j)=M(i)
+rij≤rintra
+max
+RBessel
+kl1
+(rij)Yl1m1 (uij)
+X
+ek
+W (1)
+kek h(0)
+j,ek.
+(7)
+where i and j index the central atom and a neighboring atom. The position vector of atom i
+is ri, rij = ∥rj−ri∥is the interatomic distance, and uij = (rj−ri)/rij is the unit vector from
+i to j. The set N(i) contains spatial neighbors of i; this sum retains only neighbors in the
+same monomer with rij ≤rintra
+max , the intramolecular cutoff. The output A(1)
+i,kl1m1 is the Layer-1
+basis component at channel k, angular-momentum degree l1, and magnetic projection m1.
+These indices specify the spherical harmonic Yl1m1(uij), while k and ek label output and input
+10
+
+
+feature channels, respectively. The radial coefficient RBessel
+kl1
+(rij) is generated by a radial MLP
+from cutoff-weighted Bessel features. The weights W (1)
+kek mix input scalar channels into output
+channels.
+Intramolecular features B(1)
+i
+are obtained by substituting A(1)
+i
+into the general sym-
+metrized tensor-product construction defined in Eq. 4. Consequently, Layer-1 encodes each
+monomer’s local intramolecular environment and charge distribution without introducing
+intermolecular information.
+A special topological boundary condition arises for single-atom monomers, such as Na+
+and Cl−. For an atom i in such a monomer, the intramolecular neighborhood is empty, so
+Eq. 7 produces no neighbor contribution. h(1)
+i
+denotes the atom latent equivariant feature
+representation at the output of Layer-1, which is passed to Layer-2.
+For a single-atom
+monomer, the bypass maps the initial scalar feature into the compatible 0e channels of this
+representation; higher-order channels are zero in this branch:
+h(1)
+i
+=
+
+
+
+
+
+
+
+
+
+F(1)
+update
+
+h(0)
+i , B(1)
+i
+
+,
+NM(i) > 1,
+Wbypassh(0)
+i ,
+NM(i) = 1,
+(8)
+where NM(i) = |AM(i)| is the number of atoms in the monomer containing atom i. F(1)
+update
+denotes the standard Layer-1 interaction and the equivariant update of the product base.
+For single-atom monomers, the O(3)-equivariant linear map Wbypass transfers the elemental
+and charge information encoded in h(0)
+i
+into compatible Layer-1 output channels.
+2.2.3
+Layer-2:
+Intermolecular
+Message
+Passing
+Based
+on
+Environment-
+Resolved Representations
+Graph messages are constructed exclusively between atoms from different monomers
+(M(j)̸ = M(i)), enabling dedicated modeling of non-covalent interactions. Layer-2 replaces
+the Bessel basis with an exponential basis built on the B¨ohm–Ahlrichs description of
+11
+
+
+short-range repulsion (BAEB).51 Each radial channel decays as exp(−βnηijrij), so the
+channels differ in decay rate rather than in oscillation period, and all of them are multiplied
+by the same smooth cutoff envelope. This basis supplies the radial inputs to the convolution
+below.
+Starting from the intramolecular representations h(1)
+j
+produced by Layer-1, the
+shared Layer-2 one-particle basis is constructed as follows:
+A(2)
+i,kl3m3 =
+X
+j∈N(i)
+M(j)̸=M(i)
+rij≤rinter
+max
+X
+l1,m1
+l2,m2
+Cl3m3
+l1m1,l2m2RBAEB
+kl1l2l3(rij)Yl1m1 (uij)
+X
+ek
+W (2)
+kekl2h(1)
+j,ekl2m2.
+(9)
+where A(2)
+i,kl3m3 is the Layer-2 basis component at output channel k, angular-momentum degree
+l3, and magnetic projection m3. The sum over j includes only neighbors of atom i that belong
+to a different monomer and lie within the intermolecular cutoff rinter
+max . The Clebsch–Gordan
+coefficient Cl3m3
+l1m1,l2m2 couples the edge angular indices l1, m1 with the source-feature angular
+indices l2, m2 to produce the output angular indices l3, m3. The spherical harmonic Yl1m1(uij)
+depends on the direction from atom i to atom j. The Layer-1 node feature h(1)
+j
+collects the
+feature channels and angular components associated with atom j; in Eq. 9, h(1)
+j,ekl2m2 denotes
+its component in source channel ek, angular-momentum degree l2, and magnetic projection
+m2. The learnable weights W (2)
+kekl2 mix the source channels ek into output channel k at angular-
+momentum degree l2.
+The raw BAEB radial basis functions are Sij,n(rij), where n = 1, . . . , Nr and Nr is the
+total number of radial channels.
+These basis functions form the input vector SBAEB
+ij
+=
+ Sij,1(rij), . . . , Sij,Nr(rij)
+
+to the radial MLP. The MLP generates the learned radial weight
+RBAEB
+kl1l2l3(rij), indexed by output channel k and angular-momentum degrees l1, l2, and l3.
+Because the full node-feature tensor h(1)
+j
+has already been updated through intramonomer
+message passing, it encodes the intramolecular environment of atom j. Each cross-monomer
+contribution is therefore conditioned on this environment-resolved feature. For the energy
+term K, B(2),K
+i
+denotes the full symmetrized product-basis tensor used by that component’s
+readout; it is constructed from the shared Layer-2 basis tensor A(2)
+i
+using Eq. 4.
+12
+
+
+The learned short-range intermolecular contribution is truncated beyond rinter
+max . If atom
+i has no neighbors j ∈N(i) from other monomers within this cutoff, its Layer-2 neighbor
+sum is empty and its learned intermolecular contribution is zero.
+We use the following shared intermolecular radial basis for all learned energy components,
+built on the B¨ohm–Ahlrichs description of short-range repulsion:51
+Sij,n(rij) = αnCij exp(−βnηijrij) fcut(rij),
+n ∈{1, . . . , Nr}.
+(10)
+where i and j index atoms in different monomers, and rij is their interatomic distance. The
+index n selects one of the Nr radial basis functions, and Sij,n(rij) is its value for atom pair
+i, j. The learnable parameters αn and βn, shared across energy components, scale the basis
+amplitude and decay, respectively.
+Cij and ηij are the pair-specific prefactor and decay
+parameter, formed from the element-specific parameters eCi and eηi. These element-specific
+parameters are initialized from atomic orbital energies and optimized during training. The
+function fcut is a smooth cutoff envelope that vanishes at and beyond the intermolecular
+cutoff rinter
+max . More details are provided in Section S3 of the Supporting Information.
+The short-range exponential profile is motivated by the electrostatic correction and ex-
+change repulsion. Its learnable set of exponential radial basis functions also provides flexi-
+bility for representing polarization and correlation over the finite interaction range. Inverse-
+power functions admit an exponential integral representation and can be approximated by
+finite sums of exponentials on a bounded interval.52
+For electrostatics, the multipole expansion truncated at the quadrupole level recovers
+the long-range part of the interaction but not charge penetration or density overlap at short
+range (Section S2 of the Supporting Information). The network therefore supplies only this
+short-range correction, and the predicted electrostatic component is:
+g
+∆E
+ele = ∆EMTP + g
+∆E
+ele,res,
+(11)
+13
+
+
+where ∆EMTP is the multipolar baseline evaluated with the MBIS moments of the monomers,
+and ∆Eele,res is the reference short-range residual; g
+∆E
+ele,res denotes its model prediction.
+Throughout this work, a tilde denotes a predicted quantity, and the same symbol without a
+tilde denotes the corresponding reference value.
+For the correlation term, the reference decomposition is evaluated at the B3LYP-
+D3(BJ)/def2-TZVP
+level,
+so
+the
+reference
+∆Ecorr
+already contains
+the dispersion
+contribution. The network learns the dispersion-free residual:
+∆Ecorr,res ≡∆Ecorr −∆Edisp
+D3(BJ)
+= ∆EC[ρ] + (1 −λ)
+ ∆EX[ρ] −∆EHF
+ex
+
+,
+(12)
+where ∆Edisp
+D3(BJ) is the D3(BJ) dispersion energy of the same dimer,58–60 ∆EC[ρ] is the corre-
+lation functional evaluated with the density ρ of the superimposed monomers, and ∆EX[ρ]
+is the semilocal exchange functional evaluated with the same density. The term ∆EHF
+ex
+is
+the Hartree–Fock exchange energy evaluated with the one-particle density matrix of the su-
+perimposed monomers, and λ is the fraction of exact exchange in the exchange–correlation
+functional (λ = 0.2 for B3LYP), so that (1 −λ) scales the difference between the semilocal
+and the exact exchange. The network output g
+∆E
+corr,res is trained to reproduce this residual,
+and the predicted correlation component follows from restoring the analytic dispersion term:
+g
+∆E
+corr = g
+∆E
+corr,res + ∆Edisp
+D3(BJ),
+(13)
+so that the dispersion is counted exactly once.
+2.3
+Dual-Channel Energy Readout
+After message passing, TOD-MACE extracts the rotationally invariant scalar node features
+(L = M = 0) from Layer-1 and Layer-2.
+These multi-scale features are then indepen-
+dently mapped to target intra-monomer environmental corrections (g
+∆E
+env,K
+i
+) and effective
+14
+
+
+intermolecular energies (g
+∆E
+eff-inter,K
+i
+) via a dual-channel readout.
+The layer-specific energy contributions for a target physical term K are defined as:
+g
+∆E
+env,K
+i
+=
+
+
+
+
+
+
+
+
+
+X
+k
+W K
+intra,kh(1)
+i,k00,
+if NM(i) > 1,
+0,
+if NM(i) = 1.
+(14)
+g
+∆E
+eff-inter,K
+i
+= MLPK
+inter
+n
+h(2),K
+i,k00
+o
+k
+
+(15)
+where W K
+intra,k denotes the component-specific linear readout weights, and MLPK
+inter is a
+component-specific nonlinear map from the Layer-2 channels {h(2),K
+i,k00 }k to the atomic ef-
+fective intermolecular contribution. Both displayed energies are per-atom contributions to
+component K.
+This heterogeneous readout reflects underlying chemical physics.
+Layer-1 captures
+bounded, localized covalent deformations and baseline electronic shifts upon complexation,
+which are efficiently modeled via a linear transformation to suppress overfitting. Conversely,
+Layer-2 targets complex, non-pairwise additive quantum responses.
+2.4
+Data Set and Training
+2.4.1
+Atomic Property Module
+We adopted the monomer dataset curated by Glick et al.,46,61 which comprises 53,173 molec-
+ular conformations (46,623 primarily neutral, drug-like monomers and 6,550 charged species
+from the Splinter dataset62).
+The elemental composition covers H, C, N, O, F, Na, P,
+S, Cl, and Br. To place all reference quantities on the same electronic-structure footing,
+we recomputed the monomer orbitals and densities for every conformation in this work at
+the HF/cc-pVDZ and B3LYP/def2-TZVP levels. Atomic multipoles (charges, dipoles, and
+quadrupoles) were subsequently extracted via the MBIS partitioning scheme implemented in
+15
+
+
+Psi4.63 At each level of theory, the dataset was randomly partitioned into training, validation,
+and test sets at an 8:1:1 ratio.
+At each reference level, the atomic-property model was trained to reproduce the MBIS
+atomic charges, dipoles, and traceless quadrupoles using an equally weighted mean-squared-
+error objective. The resulting atomic-property predictions were held fixed during subsequent
+interaction-energy training. Details of the training objective, model architecture, and opti-
+mization settings are provided in Section S4.1 of the Supporting Information.
+2.4.2
+Interaction Energy Module
+The interaction-energy datasets comprise over 83,000 geometries from the dimer-scan subset
+of DES370K,64 including approximately 26,000 charged systems, alongside approximately
+1.7 million dimers from the Splinter dataset.46,62
+The DM-EDA terms of the DES370K datasets were calculated at the B3LYP-
+D3(BJ)/def2-TZVP level using a development version of XEDA,65 with counterpoise
+corrections applied for basis set superposition error (BSSE).66 For the Splinter dataset,
+the SAPT0 components were calculated at the HF/aug-cc-pV(D+d)Z level.62 For the
+corresponding ∆EMTP corrections, level-specific atomic property models predict MBIS
+atomic multipoles from references computed at B3LYP/def2-TZVP for DM-EDA and
+HF/cc-pVDZ for SAPT0; the latter matches the computational level used in the AP-Net
+study.46 The elements represented in both datasets included H, C, N, O, F, Na, P, S, Cl,
+and Br. Each dataset was randomly divided into training, validation, and test sets in an
+8:1:1 ratio.
+Each component was trained against a target derived from the reference decomposition.
+Electrostatics and correlation were trained against the reference residuals ∆EK,res, whereas
+exchange–repulsion and polarization were fitted directly to ∆EK. The analytic terms used
+to define the electrostatic and correlation residuals are given in Eqs. 11 and 12.
+Each
+16
+
+
+component-specific network was trained by minimizing its corresponding Huber loss LK:
+LK = 1
+Nb
+Nb
+X
+n=1
+ℓδ(εK
+n ),
+εK
+n =
+
+
+
+
+
+
+
+g
+∆E
+K,res
+n
+−∆EK,res
+n
+,
+K ∈{ele, corr},
+g
+∆E
+K
+n −∆EK
+n ,
+K ∈{exrep, pol}.
+(16)
+where Nb is the mini-batch size, n indexes a training example in the mini-batch, and εK
+n
+is the scalar prediction error for component K. A tilde denotes a network prediction. The
+Huber loss for this error is:
+ℓδ(εK
+n ) =
+
+
+
+
+
+
+
+
+
+1
+2(εK
+n )2,
+|εK
+n | ≤δ,
+δ
+
+|εK
+n | −1
+2δ
+
+,
+|εK
+n | > δ.
+(17)
+It penalizes errors quadratically for |εK
+n | ≤δ and linearly for |εK
+n | > δ. We set the transition
+parameter to δ = 2.0 kcal mol−1. The component-specific reference and predicted quantities
+follow Table 1.
+At inference, the analytic terms are added back to the corresponding network outputs
+(Eqs. 11 and 13), so that the D3(BJ) dispersion is counted exactly once. The total interaction
+energy is obtained by summing the four predicted components. No separate model is trained
+for ∆Eint; therefore, the total error reported in Table 2 reflects partial cancellation of the
+component errors.
+TOD-MACE uses two topology-decoupled layers with 128 hidden channels and Lmax =
+1. Layer-1, which encodes each monomer’s local intramolecular environment, and Layer-2,
+which uses environment-resolved features, have cutoff radii of 5.0 ˚A and 8.0 ˚A, respectively.
+Further details on the model settings and optimization are given in Section S4.2 of the
+Supporting Information.
+17
+
+
+3
+Results and Discussion
+3.1
+Performance of TOD-MACE on the DES370K subset dataset
+The DES370K subset comprises about 83,000 dimers (2 to 34 atoms per dimer), spanning
+2,922 distinct dimer types: 1,980 neutral-neutral, 602 cation-neutral, 304 anion-neutral, and
+36 ion pairs.64 With total interaction energies predominantly between −50 and 50 kcal mol−1,
+this subset offers diverse intermolecular chemical environments well suited for studying non-
+covalent interactions and benchmarking the TOD-MACE model in Figure 2.
+Figure 2: Chemical and energetic coverage of the selected QM-optimized DES370K subset.64
+(a) Representative complexes and the numbers of distinct dimer types are shown for neutral–
+neutral, cation–neutral, anion–neutral, and ion-pair interactions. (b) The distribution of
+total interaction energies, calculated using the DM-EDA method at the B3LYP-D3(BJ)/def2-
+TZVP level, as a function of the number of atoms per dimer.
+To enable a direct comparison, all five model variants were trained on the same DES370K
+training set and evaluated on an identical randomly selected test set of 8,298 configurations.
+Table 2 shows that incorporating topological decoupling reduces the root-mean-square error
+18
+
+
+Table 2: Performance on the DES370K test set (kcal mol−1)
+MACE
+MACE (Layer-1+Bessel)
+MACE (BAEB)
+TOD-MACE (Bessel)
+TOD-MACE (BAEB)
+Component Metric Mean (SD) Ensemble Mean (SD) Ensemble Mean (SD) Ensemble Mean (SD) Ensemble Mean (SD) Ensemble
+∆Eele
+RMSE
+0.125(0.010)
+0.102
+0.103(0.011)
+0.086
+0.120(0.001)
+0.109
+0.079(0.008)
+0.066
+0.061(0.004)
+0.054
+MAE
+0.049(0.006)
+0.038
+0.042(0.002)
+0.032
+0.040(0.003)
+0.034
+0.033(0.002)
+0.026
+0.029(0.001)
+0.024
+∆Eexrep
+RMSE
+0.263(0.018)
+0.248
+0.195(0.019)
+0.169
+0.284(0.031)
+0.263
+0.144(0.004)
+0.124
+0.100(0.008)
+0.088
+MAE
+0.061(0.001)
+0.048
+0.067(0.000)
+0.051
+0.055(0.000)
+0.044
+0.059(0.002)
+0.048
+0.043(0.001)
+0.037
+∆Epol
+RMSE
+0.160(0.022)
+0.152
+0.082(0.001)
+0.074
+0.138(0.001)
+0.132
+0.073(0.007)
+0.066
+0.063(0.003)
+0.058
+MAE
+0.041(0.006)
+0.033
+0.038(0.000)
+0.031
+0.034(0.000)
+0.028
+0.034(0.001)
+0.030
+0.031(0.001)
+0.027
+∆Ecorr
+RMSE
+0.049(0.001)
+0.046
+0.041(0.001)
+0.038
+0.059(0.002)
+0.056
+0.048(0.005)
+0.046
+0.040(0.000)
+0.038
+MAE
+0.013(0.001)
+0.011
+0.015(0.000)
+0.012
+0.016(0.000)
+0.013
+0.015(0.000)
+0.013
+0.017(0.000)
+0.015
+∆Eint
+RMSE
+—
+0.152
+—
+0.145
+—
+0.137
+—
+0.128
+—
+0.109
+MAE
+—
+0.061
+—
+0.060
+—
+0.054
+—
+0.059
+—
+0.050
+”Mean (SD)” reports the mean and standard deviation of the individual-model errors across three models.
+”Ensemble” reports the errors of the three-model ensemble. For model variants labeled Bessel or BAEB,
+the suffix identifies the basis used in the Layer-2 interaction stage. MACE (Layer-1+Bessel) denotes the
+hybrid using TOD-MACE Layer-1 in its first layer and a Bessel basis in its interaction stage.
+(RMSE) for most energy components relative to MACE, most notably for exchange-repulsion
+and polarization. This trend is consistent with topological decoupling enabling the model to
+separate weak intermolecular contributions from stronger intramolecular effects.
+The effect of the Bessel-to-BAEB substitution depends on the message-passing topology,
+so the two design changes are not additive. With the MACE topology retained, replacing
+Bessel by BAEB raises the RMSE of three components (exchange repulsion 0.248 to 0.263,
+electrostatics 0.102 to 0.109, correlation 0.046 to 0.056 kcal mol−1) and lowers only polariza-
+tion (0.152 to 0.132). With the topologically decoupled architecture, the same substitution
+lowers all four components, for example exchange repulsion from 0.124 to 0.088 kcal mol−1
+(−29%) and electrostatics from 0.066 to 0.054 (−18%). The exponential basis therefore be-
+comes effective only once the intermonomer channel is separated from the covalent environ-
+ment. Replacing the first-layer representation alone, while retaining the Bessel basis and the
+MACE interaction stage, already lowers the exchange-repulsion RMSE to 0.169 kcal mol−1
+(−32%) and the polarization RMSE to 0.074 (−51%), which locates the gain in the intra-
+monomer branch of the decoupling.
+Unlike the other three components, the correlation mean absolute error (MAE) does not
+decrease along the MACE →TOD-MACE (Bessel) →TOD-MACE (BAEB) sequence: it
+19
+
+
+rises from 0.011 to 0.013 and 0.015 kcal mol−1. The RMSE across the five variants spans
+0.038–0.056 kcal mol−1 with no ordering, and its minimum (0.038) is shared by MACE
+(Layer-1+Bessel) and TOD-MACE (BAEB). Its ensemble MAE varies between 0.011 and
+0.015 kcal mol−1 without a clear ordering among the five variants, and it is lowest for the
+plain MACE baseline. This is consistent with the target defined in Eq. 12: because the
+analytic D3(BJ) term is removed from the learned quantity, the network is fitted to a small
+residual rather than to ∆Ecorr itself, and the error of that residual is not limited by the
+intermonomer representation that topology decoupling and the BAEB basis are designed to
+improve. The correlation row is therefore reported for completeness and is not used to rank
+the architectures.
+The exchange-repulsion RMSE of MACE is substantially larger than its MAE (0.248
+versus 0.048 kcal mol−1), indicating that a small number of configurations contribute dispro-
+portionately to the error. This is evident among the 1,570 configurations with a minimum
+intermonomer distance below 2 ˚A. The exchange-repulsion and polarization RMSEs in this
+subset are 0.559 and 0.337 kcal mol−1 for MACE, 0.242 and 0.129 for TOD-MACE (Bessel),
+and 0.183 and 0.109 kcal mol−1 for TOD-MACE (BAEB), respectively. This comparison
+clearly demonstrates that topological decoupling and the BAEB basis are particularly ef-
+fective for close intermolecular contacts. For TOD-MACE (BAEB), the ensemble RMSE
+and MAE for the total interaction energy are 0.109 and 0.050 kcal mol−1, respectively. As
+shown in Figure 3, the model closely reproduces the reference component and total energies;
+the absolute total-energy error is no greater than 1 kcal mol−1 for 8,289 of the 8,298 test
+configurations (99.89%).
+Such behavior corroborates the primary design principle of TOD-MACE. Topological
+decoupling provides a physically grounded representation that explicitly separates intra-
+from intermonomer neighborhoods, naturally aligning message passing with the DM-EDA
+interaction components.
+The pronounced gains for exchange-repulsion and polarization,
+particularly in the short-range regime, directly reflect the efficacy of this architecture.
+20
+
+
+Figure 3: (a–e) Comparison of TOD-MACE (BAEB) predictions with DM-EDA reference
+values for the total interaction energy and its four components on the DES370K test set (N =
+8, 298). (f) Mean absolute reference energies. (g) Residual distributions within 1 kcal mol−1.
+21
+
+
+3.2
+PEC
+Smoothness
+and
+Asymptotic
+Behavior
+in
+Out-of-
+Distribution Systems
+Figure 4:
+DM-EDA reference and TOD-MACE potential-energy scans for two out-of-
+distribution complexes. (a) Radial dissociation and (b) rotation scans of the neutral methy-
+lamine–acetaldehyde dimer, alongside (c, d) the corresponding scans for the cationic ammo-
+nium–acetaldehyde complex. Solid and dashed curves denote the DM-EDA reference and
+TOD-MACE predictions, respectively.
+A robust intermolecular potential must do more than merely reproduce accurate single-
+point energies. It must also construct smooth and physically consistent potential-energy
+curves (PEC). This is critical because any artificial irregularities or spurious extrema on the
+PEC translate directly into erratic forces, ultimately driving unphysical molecular dynamics
+trajectories. To examine this behavior outside the training domain, Figure 4 presents the
+22
+
+
+evaluation of TOD-MACE for the methylamine–acetaldehyde and ammonium–acetaldehyde
+complexes, neither of which appeared in the selected DES370K training subset. Specifically,
+radial dissociation and rigid-monomer rotation scans were performed to probe the distance
+and angular dependence of the total interaction energy and its individual DM-EDA compo-
+nents.
+As demonstrated, TOD-MACE yields continuous and smooth component-resolved energy
+profiles along both radial and angular coordinates. Along the dissociation path, the model
+reproduces the steep short-range exchange repulsion alongside the gradual attenuation of
+attractive forces. The interaction energy of the neutral complex correctly approaches zero
+within the scanned range. Meanwhile, the ionic complex retains a long-range attractive tail,
+reflecting its slowly decaying electrostatics. Furthermore, the rotational scans reveal that
+TOD-MACE accurately captures the pronounced anisotropy characteristic of the neutral
+hydrogen-bonded complex, as well as the more muted angular variation of the ionic sys-
+tem. These results indicate that TOD-MACE reproduces physically reasonable distance and
+orientational dependence for the two examined systems.
+3.3
+Transferability to Crystallographic Protein–Fragment Inter-
+actions
+The goal of TOD-MACE is to predict intermolecular interaction energies beyond the chemical
+space represented in its training data. Evaluation on a random DES370K test split alone is
+insufficient to establish this transferability, because the training and test sets share the same
+chemical space.
+Therefore, we examined protein-derived contacts from the BioFragment
+Database (BFDb).67 BFDb was assembled from protein crystal structures and includes side-
+chain–side-chain and backbone–backbone fragment interactions. Our evaluation contains
+3,464 BFDb-derived dimers with DM-EDA reference energies.
+BFDb probes a different distribution of protein-derived contact geometries (12–42
+atoms), with 84.0% of dimers having minimum intermonomer distances of 2–3 ˚A, compared
+23
+
+
+Figure 5: (a)–(e) TOD-MACE predictions of total and component-resolved interaction ener-
+gies for BFDb-derived crystallographic fragment dimers. (f) Corresponding prediction-error
+distributions within 1 kcal mol−1. All energies are in kcal mol−1.
+with 40.1% in the DES370K test set.
+As shown in Figure 5, TOD-MACE nevertheless
+closely reproduces the DM-EDA reference energies for most BFDb dimers, achieving a
+total-energy MAE of 0.474 and an RMSE of 0.708 kcal mol−1, with 91.3% of predictions
+within 1 kcal mol−1 of the reference. Notably, BFDb includes 19 same-sign ion pairs with
+electrostatic energies above +50 kcal mol−1, a strongly repulsive regime absent from the
+DES370K test set examined here. Their electrostatic MAE is 1.679 kcal mol−1, suggesting
+encouraging extrapolation to strongly repulsive ionic contacts.
+The larger component errors are concentrated in specific interaction environments. For
+exchange-repulsion, a small subset of large deviations raises the RMSE to 0.879 kcal mol−1,
+compared with an MAE of 0.400 kcal mol−1.
+All 35 dimers with the largest absolute
+exchange-repulsion errors are underpredicted, and 30 contain a carboxylate anion. This sys-
+24
+
+
+tematic underestimation is consistent with a shift in contact geometry, particularly toward
+carboxylate O···O and N···O contacts. These configurations probe different electron-density
+overlap patterns from the predominantly H···O nearest contacts in the DES370K carboxy-
+late subset, challenging the transfer of the learned short-range repulsion. The remaining
+component errors reveal more specific challenges: exchange-repulsion is most sensitive to
+close-contact geometries, whereas strongly attractive polarization and correlation energies
+tend to be predicted with insufficient magnitude. Overall, the results extend the evaluation
+of TOD-MACE to protein-derived crystal contacts and indicate that adding charged and
+short-range configurations to training is a promising direction for improving its transferabil-
+ity.
+3.4
+Independent Benchmark of SAPT0 Components on the Splin-
+ter Dataset
+To test whether the architecture is tied to a particular decomposition, we retrained TOD-
+MACE on SAPT0 labels and evaluated the resulting models on a held-out Splinter split.
+The two sets differ in zero-order orbitals (Hartree-Fock versus Kohn-Sham), one-particle
+basis, and energy partition, so their values are not compared term by term anywhere in this
+work. What the two benchmarks jointly establish is that the architecture is not tied to a
+particular decomposition: the same topology-decoupled design, retrained on either label set,
+reproduces the corresponding components with comparable accuracy.
+We compared TOD-MACE with our re-implementation of AP-Net.46 For a controlled
+comparison, AP-Net was retrained using exactly the same training, validation, and test con-
+figurations as TOD-MACE, comprising 1,336,084, 167,010, and 167,010 dimers, respectively.
+Hardware and training configurations are detailed in Sections S4.2 and S4.3 of the Support-
+ing Information.
+Figure 6 summarizes the TOD-MACE component-resolved predictions,
+with detailed schemes for each energy component described in Section S5 of the Supporting
+Information. Table 3 summarizes the MAE, RMSE, and percentage of predictions within
+25
+
+
+Figure 6: Comparison of total and component-resolved interaction energies predicted by
+TOD-MACE against SAPT0 reference values across 167,010 dimers from the Splinter SAPT0
+test split. Residuals are shown for each panel, and all energies are given in kcal mol−1.
+1 kcal mol−1 of the reference for both models.
+Each AP-Net component is an ensemble of three independently initialized models, match-
+ing the three-model TOD-MACE ensemble; the original study averaged five. On this test
+split the reproduction reaches a total-energy MAE of 0.219 kcal mol−1, close to the 0.201
+kcal mol−1 reported by Glick et al.46 on their own 150K validation split, which indicates that
+the baseline performs as intended.
+The reference interaction energies across the four components collectively span more than
+500 kcal mol−1, ranging from strongly attractive to strongly repulsive configurations. This
+26
+
+
+Table 3: Performance of TOD-MACE and AP-Net on the same Splinter SAPT0 test set
+(N = 167,010) across individual energy components and the total interaction energy. All
+errors are reported in kcal mol−1.
+Energy component
+Model
+MAE
+RMSE
+Acc.∗(%)
+Electrostatic (∆Eelst)
+TOD-MACE
+0.077
+0.138
+99.87
+AP-Net
+0.183
+0.345
+97.88
+Exchange (∆Eexch)
+TOD-MACE
+0.052
+0.141
+99.72
+AP-Net
+0.126
+0.324
+97.98
+Induction (∆Eind)
+TOD-MACE
+0.052
+0.136
+99.78
+AP-Net
+0.080
+0.186
+99.54
+Dispersion (∆Edisp)
+TOD-MACE
+0.008
+0.017
+100.00
+AP-Net
+0.014
+0.028
+100.00
+Total (∆Eint)
+TOD-MACE
+0.120
+0.254
+99.09
+AP-Net
+0.219
+0.419
+96.66
+AP-Net denotes our re-implementation retrained on the same split (Section S4.3).46 All values are averages
+over three independently initialized models. ∗Percentage of predictions with an absolute error not exceeding
+1 kcal mol−1.
+range provides a stringent test for both TOD-MACE and AP-Net. Despite the wide energy
+range, TOD-MACE reproduces the reference values well. The residual distributions remain
+narrow. As summarized in Table 3, TOD-MACE achieves lower MAEs and RMSEs than
+AP-Net for every SAPT0 component and the total interaction energy. Specifically, it reduces
+the component MAEs by 35.0% to 58.7%, while reducing the total-energy MAE and RMSE
+by 45.2% and 39.4%, respectively. The fraction of total-energy predictions with an absolute
+error not exceeding 1 kcal mol−1 increases from 96.66% to 99.09%.
+The largest difference between the two models appears in exchange repulsion, the com-
+ponent for which their representational forms differ most: AP-Net sums atom-pair contribu-
+tions, whereas TOD-MACE resolves the environment of each atom before the intermonomer
+message is constructed, and this difference reduces the exchange MAE and RMSE by more
+than 50%. Electrostatics and dispersion require a different reading. The electrostatic pre-
+diction is the sum of an MBIS multipolar baseline and a learned residual, and the dispersion
+27
+
+
+prediction is the sum of a D3(BJ) term and a learned residual (Section S5), so these two rows
+characterize the full prediction pipeline rather than the network alone, and the 60% reduction
+in electrostatic RMSE cannot be assigned to the architecture. Separating the architectural
+contribution from the baseline contribution would require retraining TOD-MACE without
+the analytic terms, which we have not done; the ablation in Section 3.1, in which all variants
+share the same baselines, is the appropriate test of the architecture.
+3.5
+Relative Interaction Energies
+To evaluate the applicability of TOD-MACE in biomolecular systems, we examined nine
+matched protein–ligand dimer pairs from the AP-Net benchmark.46 Each pair represents a
+localized chemical modification, such as substituent replacement or conformational variation,
+within a comparable protein-binding environment. Predicting the associated change in inter-
+action energy can identify whether a modification strengthens or weakens the protein–ligand
+interaction, providing energetic guidance for substituent selection and lead optimization. As
+a representative example, Figure 7 shows the chlorine-to-methyl substitution in the 4YHT
+complex, for which the negative SAPT0 ∆∆Eint indicates a more favorable interaction for
+the chlorine-containing ligand. The reported ∆∆Eint values follow the ordering defined in
+the original AP-Net benchmark.
+Across all nine matched-pair calculations (144–231 atoms), TOD-MACE successfully re-
+produces the sign of the SAPT0 ∆∆Eint in every case. It accurately determines whether mod-
+ifications like chlorine-to-methyl substitutions, cyano-to-bromine replacements, and hetero-
+cycle rotations strengthen or weaken the protein–ligand interaction. Notably, TOD-MACE
+yields small absolute deviations for several complexes (e.g., 0.11 and 0.04 kcal mol−1 for
+2UZT and 4YFF, respectively).
+Across the nine transformations, TOD-MACE achieves
+a relative-energy MAE and RMSE of 0.455 and 0.684 kcal mol−1, respectively, compared
+with 0.672 and 0.866 kcal mol−1 for AP-Net. The largest TOD-MACE deviation occurs for
+2Y5G/2Y5H, which involves a heterocycle rotation. For this pair, TOD-MACE overesti-
+28
+
+
+Figure 7: Representative alchemical transformation for PDB entry 4YHT. The chlorine
+substituent of the B-Raf-bound inhibitor (ligand 4EF) is replaced by a methyl group. The
+protein–ligand dimer structures were obtained from the AP-Net study.46 The red circles
+highlight the modified substituent. The ∆∆Eint value for 4YHT in Table 4 is defined as the
+interaction energy of the chlorine-containing complex minus that of the methyl-substituted
+complex.
+Table 4: Relative interaction energies, ∆∆Eint (kcal mol−1), for nine alchemical transforma-
+tions. The SAPT0 and AP-Net values are taken from the AP-Net benchmark,46 whereas the
+TOD-MACE values were obtained from the predicted total interaction energies.
+PDB entry
+SAPT0 ∆∆Eint
+AP-Net ∆∆Eint
+TOD-MACE ∆∆Eint
+2CJI
+−2.07
+−1.67
+−1.96
+2O7N
++4.16
++4.26
++4.28
+2PR3
+−1.03
+−1.42
+−1.59
+2UZT
++0.17
++0.91
++0.06
+2W26
+−2.00
+−1.00
+−2.25
+2Y5(G/H)
+−3.47
+−3.65
+−4.94
+3ENS
+−4.95
+−2.94
+−3.69
+4YFF
++0.86
++0.38
++0.90
+4YHT
+−2.23
+−2.97
+−2.39
+mates the magnitudes of the electrostatic and induction energy differences between the two
+structures, accounting for most of the relative-energy error. Overall, these results demon-
+strate the potential of TOD-MACE for relative interaction-energy prediction in large pro-
+tein–ligand complexes. It is crucial to highlight that for these nine matched protein–ligand
+pairs (18 dimers), employing the SAPT0/aug-cc-pV(D+d)Z approach requires approximately
+29
+
+
+18.3 days when running on 12 cores, whereas TOD-MACE accomplishes the same tasks in
+a mere 72 CPU-seconds (Table S1 in the Supporting Information).
+4
+Conclusions
+We developed TOD-MACE, a physics-aware equivariant framework for component-resolved
+prediction of non-covalent interaction energies. By topologically decoupling intramonomer
+and intermonomer message passing on molecular graphs, TOD-MACE combines higher-
+order equivariant tensor products with purpose-designed radial representations to model
+intermonomer coupling. This architecture is combined with charge-augmented atomic fea-
+tures, a multipolar electrostatic baseline, and trainable exponential radial functions for the
+learned energy components. Together, these features provide a flexible representation of
+environment-dependent, many-atom contributions to each component.
+TOD-MACE reproduced total and component-resolved interaction energies on two ref-
+erence sets generated by different decomposition schemes. On the selected DES370K test
+subset of 8,298 dimers, the three-model ensemble achieved a total-interaction-energy MAE of
+0.050 kcal mol−1. On the Splinter SAPT0 test set, AP-Net and TOD-MACE were compared
+using training data drawn from the same distribution and the identical test dimers. TOD-
+MACE reduced the total-energy MAE from 0.219 kcal mol−1 for AP-Net to 0.120 kcal mol−1,
+with lower errors for all four SAPT0 components. These results support the effectiveness
+of topology decoupling and the associated physical representations across distinct energy-
+decomposition schemes.
+TOD-MACE also showed promising transferability beyond the DES370K test distribu-
+tion.
+On protein-derived fragment dimers from the BFDb evaluation set, it achieved a
+total-energy MAE of 0.474 kcal mol−1. For nine matched protein–ligand transformations
+containing 144–231 atoms, TOD-MACE reproduced the SAPT0 direction of the interaction-
+energy change in every case, indicating its potential for evaluating ligand modifications in
+30
+
+
+larger molecular environments. Although the present benchmarks focus on dimers, the TOD-
+MACE formulation is defined through monomer membership rather than being intrinsically
+restricted to two molecules. Its topology-decoupled construction can therefore be extended
+to trimers and higher-order molecular clusters, where explicit intermolecular message passing
+may provide a systematic framework for investigating cooperative many-body effects.
+Data Availability Statement
+The TOD-MACE source code is available at https://github.com/Zhangqiang-zqzq/
+TOD-MACE.
+The DM-EDA datasets for the DES370K and BFDb evaluations and the
+MBIS atomic multipole-moment datasets at two theoretical levels are available at
+https://xacsdrive.xmu.edu.cn/f/2d134d108e474f47b561/.
+The
+Splinter
+SAPT0
+dataset is available from Figshare (https://doi.org/10.6084/m9.figshare.22196992).62
+The 18 protein–ligand dimers used for the nine matched-pair SAPT0 comparisons originate
+from the AP-Net study and its associated Supporting Information.46
+Supporting Information Available
+The Supporting Information contains details of the atomic-property model, the multipolar
+electrostatic baseline, the BAEB radial basis, model settings and optimization, and the
+component mappings used for the SAPT0 comparison.
+Acknowledgement
+This work was supported by the National Natural Science Foundation of China (Nos.
+22473092 and 22373077) and the Fundamental Research Funds for the Central Universities
+(No. 20720260032).
+31
+
+
+References
+(1) Kollman, P. Noncovalent interactions. Acc. Chem. Res. 1977, 10, 365–371.
+(2) Muller-Dethlefs, K.; Hobza, P. Noncovalent Interactions: A Challenge for Experiment
+and Theory. Chem. Rev. 2000, 100, 143–168.
+(3) Mahmudov, K. T.; Kopylovich, M. N.; Guedes da Silva, M. F. C.; Pombeiro, A. J. Non-
+covalent interactions in the synthesis of coordination compounds: Recent advances.
+Coord. Chem. Rev. 2017, 345, 54–72.
+(4) Wang, J.; Liu, K.; Xing, R.; Yan, X. Peptide self-assembly: thermodynamics and
+kinetics. Chem. Soc. Rev. 2016, 45, 5589–5604.
+(5) van der Lubbe, S. C. C.; Fonseca Guerra, C. The Nature of Hydrogen Bonds: A
+Delineation of the Role of Different Energy Components on Hydrogen Bond Strengths
+and Lengths. Chem. Asian J. 2019, 14, 2760–2769.
+(6) Peluso, P.; Chankvetadze, B. Recognition in the Domain of Molecular Chirality: From
+Noncovalent Interactions to Separation of Enantiomers. Chem. Rev. 2022, 122, 13235–
+13400.
+(7) Chen, J.; Peng, Q.; Peng, X.; Zhang, H.; Zeng, H. Probing and Manipulating Noncova-
+lent Interactions in Functional Polymeric Systems. Chem. Rev. 2022, 122, 14594–14678.
+(8) Stone, A. The Theory of Intermolecular Forces; Oxford University Press, 2013.
+(9) Wang, Y.; Li, Y.; Chen, J.; Lai, L. Modeling Protein–Ligand Interactions for Drug
+Discovery in the Era of Deep Learning. Chem. Soc. Rev. 2025, 54, 11141–11183.
+(10) Jeziorski, B.; Moszynski, R.; Szalewicz, K. Perturbation Theory Approach to Inter-
+molecular Potential Energy Surfaces of van der Waals Complexes. Chem. Rev. 1994,
+94, 1887–1930.
+32
+
+
+(11) Szalewicz, K. Symmetry-adapted perturbation theory of intermolecular forces. WIREs
+Comput. Mol. Sci. 2012, 2, 254–272.
+(12) Patkowski, K. Recent developments in symmetry-adapted perturbation theory. WIREs
+Comput. Mol. Sci. 2020, 10, e1452.
+(13) Smith, J.; Nebgen, B.; Zubatyuk, R.; Lubbers, N.; Devereux, C.; Barros, K.; Tretiak, S.;
+Isayev, O.; Roitberg, A. Approaching coupled cluster accuracy with a general-purpose
+neural network potential through transfer learning. Nat. Commun. 2019, 10, 2903.
+(14) Zeng, J.; Cao, L.; Xu, M.; Zhu, T.; Zhang, J. Complex reaction processes in combus-
+tion unraveled by neural network-based molecular dynamics simulation. Nat. Commun.
+2020, 11, 5713.
+(15) Tsz Wai, K.; Finkler, J.; Goedecker, S.; Behler, J. A fourth-generation high-dimensional
+neural network potential with accurate electrostatics including non-local charge trans-
+fer. Nat. Commun. 2021, 12, 398.
+(16) Frank, J. T.; Unke, O.; M¨uller, K.-R.; Chmiela, S. A Euclidean transformer for fast
+and stable machine learned force fields. Nat. Commun. 2024, 15, 6539.
+(17) Anstine, D. M.; Zubatyuk, R.; Isayev, O. AIMNet2: a neural network potential to
+meet your neutral, charged, organic, and elemental-organic needs. Chem. Sci. 2025,
+16, 10228–10244.
+(18) Unke, O. T.; St¨ohr, M.; Ganscha, S.; Unterthiner, T.; Maennel, H.; Kashubin, S.;
+Ahlin, D.; Gastegger, M.; Sandonas, L. M.; Berryman, J. T.; Tkatchenko, A.;
+M¨uller, K.-R. Biomolecular dynamics with machine-learned quantum-mechanical force
+fields trained on diverse chemical fragments. Sci. Adv. 2024, 10, eadn4397.
+(19) Unke, O. T.; Chmiela, S.; Sauceda, H. E.; Gastegger, M.; Poltavsky, I.; Sch”utt, K. T.;
+33
+
+
+Tkatchenko, A.; M”uller, K.-R. Machine Learning Force Fields. Chem. Rev. 2021, 121,
+10142–10186.
+(20) Kitaura, K.; Morokuma, K. A New Energy Decomposition Scheme for Molecular In-
+teractions within the Hartree–Fock Approximation. Int. J. Quantum Chem. 1976, 10,
+325–340.
+(21) Khaliullin, R. Z.; Cobar, E. A.; Lochan, R. C.; Bell, A. T.; Head-Gordon, M. Unrav-
+elling the Origin of Intermolecular Interactions Using Absolutely Localized Molecular
+Orbitals. J. Phys. Chem. A 2007, 111, 8753–8765.
+(22) Horn, P. R.; Mao, Y.; Head-Gordon, M. Probing Non-Covalent Interactions with a Sec-
+ond Generation Energy Decomposition Analysis Using Absolutely Localized Molecular
+Orbitals. Phys. Chem. Chem. Phys. 2016, 18, 23067–23079.
+(23) Su, P.; Li, H. Energy Decomposition Analysis of Covalent Bonds and Intermolecular
+Interactions. J. Chem. Phys. 2009, 131, 014102.
+(24) Behler, J.;
+Parrinello, M. Generalized Neural-Network Representation of High-
+Dimensional Potential-Energy Surfaces. Phys. Rev. Lett. 2007, 98, 146401.
+(25) Zhang, L.; Han, J.; Wang, H.; Saidi, W. A.; Car, R.; E, W. End-to-End Symmetry
+Preserving Inter-Atomic Potential Energy Model for Finite and Extended Systems.
+Advances in Neural Information Processing Systems. 2018; pp 4436–4446.
+(26) Sch¨utt, K. T.; Sauceda, H. E.; Kindermans, P.-J.; Tkatchenko, A.; M¨uller, K.-R.
+SchNet—A Deep Learning Architecture for Molecules and Materials. J. Chem. Phys.
+2018, 148, 241722.
+(27) Unke, O. T.; Meuwly, M. PhysNet: A Neural Network for Predicting Energies, Forces,
+Dipole Moments, and Partial Charges. J. Chem. Theory Comput. 2019, 15, 3678–3693.
+34
+
+
+(28) Batzner, S.; Musaelian, A.; Sun, L.; Geiger, M.; Mailoa, J. P.; Kornbluth, M.; Moli-
+nari, N.; Smidt, T. E.; Kozinsky, B. E(3)-Equivariant Graph Neural Networks for Data-
+Efficient and Accurate Interatomic Potentials. Nat. Commun. 2022, 13, 2453.
+(29) Batatia, I.; Kovacs, D. P.; Simm, G. N. C.; Ortner, C.; Csanyi, G. MACE: Higher Order
+Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields.
+Advances in Neural Information Processing Systems. 2022.
+(30) Musaelian, A.; Batzner, S.; Johansson, A.; Sun, L.; Owen, C. J.; Kornbluth, M.; Kozin-
+sky, B. Learning Local Equivariant Representations for Large-Scale Atomistic Dynam-
+ics. Nat. Commun. 2023, 14, 579.
+(31) Smith, J. S.; Nebgen, B.; Lubbers, N.; Isayev, O.; Roitberg, A. E. Less Is More: Sam-
+pling Chemical Space with Active Learning. J. Chem. Phys. 2018, 148, 241733.
+(32) Kovacs, D.; Moore, J.; Browning, N.; Batatia, I.; Horton, J.; Pu, Y.; Kapil, V.;
+Witt, W.; Magdau, I.-B.; Cole, D.; Cs´anyi, G. MACE-OFF: Short-Range Transfer-
+able Machine Learning Force Fields for Organic Molecules. J. Am. Chem. Soc. 2025,
+147, 17598–17611.
+(33) Metcalf, D. P.; Koutsoukas, A.; Spronk, S. A.; Claus, B. L.; Loughney, D. A.; John-
+son, S. R.; Cheney, D. L.; Sherrill, C. D. Approaches for Machine Learning Inter-
+molecular Interaction Energies and Application to Energy Components from Symmetry
+Adapted Perturbation Theory. J. Chem. Phys. 2020, 152, 074103.
+(34) Glick, Z. L.; Metcalf, D. P.; Koutsoukas, A.; Spronk, S. A.; Cheney, D. L.; Sherrill, C. D.
+AP-Net: An Atomic-Pairwise Neural Network for Smooth and Transferable Interaction
+Potentials. J. Chem. Phys. 2020, 153, 044112.
+(35) Nayal, K. S.; Cho, I.; Isayev, O. Critical benchmarking of machine-learned interatomic
+potentials for intermolecular and noncovalent interactions. Mach. Learn.: Sci. Technol.
+2026, 7, 055033.
+35
+
+
+(36) Illarionov, A.; Sakipov, S.; Pereyaslavets, L.; Kurnikov, I. V.; Kamath, G.; Butin, O.;
+Voronina, E.; Ivahnenko, I.; Leontyev, I.; Nawrocki, G.; others Combining Force Fields
+and Neural Networks for an Accurate Representation of Chemically Diverse Molecular
+Interactions. J. Am. Chem. Soc. 2023, 145, 23620–23629.
+(37) Kabylda, A.; Frank, J. T.; Suarez-Dou, S.; Khabibrakhmanov, A.; Medrano San-
+donas, L.; Unke, O. T.; Chmiela, S.; M”uller, K.-R.; Tkatchenko, A. Molecular Simu-
+lations with a Pretrained Neural Network and Universal Pairwise Force Fields. J. Am.
+Chem. Soc. 2025, 147, 33723–33734.
+(38) Chen, J.; Gao, Q.; Lin, Y.; Huang, M.; Cheng, Z.; Feng, W.; Huang, J.; Wang, B.;
+Yu, K. A Hybrid Physics-Driven Neural Network Force Field for Liquid Electrolytes.
+J. Chem. Theory Comput. 2026, 22, 3011–3022.
+(39) Tu, N. T. P.; Williamson, S.; Johnson, E. R.; Rowley, C. N. Modeling Intermolecu-
+lar Interactions with Exchange-Hole Dipole Moment Dispersion Corrections to Neural
+Network Potentials. J. Phys. Chem. B 2024, 128, 8290–8302.
+(40) Villot, C.; Lao, K. U. Ab Initio Dispersion Potentials Based on Physics-Based Func-
+tional Forms with Machine Learning. J. Chem. Phys. 2024, 160, 184103.
+(41) Lao, K. U.; Villot, C. Improving Second-Order Møller–Plesset Perturbation Theory for
+Noncovalent Interactions with the Machine Learning-Corrected Ab Initio Dispersion
+Potential. J. Chem. Phys. 2024, 160, 184108.
+(42) Engelhardt, M. U.; Mier, F.; Zimmermann, M. O.; Boeckler, F. M. A QM-AI Approach
+for the Acceleration of Accurate Assessments of Halogen-π Interactions by Training
+Neural Networks. J. Chem. Inf. Model. 2025, 65, 13132–13144.
+(43) Chen, J.-A.; Chao, S. D. Intermolecular Non-Bonded Interactions from Machine Learn-
+ing Datasets. Molecules 2023, 28, 7900.
+36
+
+
+(44) Schriber, J. B.; Nascimento, D. R.; Koutsoukas, A.; Spronk, S. A.; Cheney, D. L.;
+Sherrill, C. D. CLIFF: A Component-Based, Machine-Learned, Intermolecular Force
+Field. J. Chem. Phys. 2021, 154, 184110.
+(45) Konrad, M.; Wenzel, W. CONI-Net: Machine Learning of Separable Intermolecular
+Force Fields. J. Chem. Theory Comput. 2021, 17, 4996–5006.
+(46) Glick, Z. L.; Metcalf, D. P.; Glick, C. S.; Spronk, S. A.; Koutsoukas, A.; Cheney, D. L.;
+Sherrill, C. D. A Physics-Aware Neural Network for Protein-Ligand Interactions with
+Quantum Chemical Accuracy. Chem. Sci. 2024, 15, 13313–13324.
+(47) Tahmasbi, H.; Beerbaum, M.; Brzoza, B.; Cangi, A.; K¨uhne, T. D. Scalable Machine
+Learning Model for Energy Decomposition Analysis in Aqueous Systems. J. Chem.
+Phys. 2025, 163, 214115.
+(48) Low, K.; Coote, M. L.; Izgorodina, E. I. Accurate Prediction of Three-Body Intermolec-
+ular Interactions via Electron Deformation Density-Based Machine Learning. J. Chem.
+Theory Comput. 2023, 19, 1466–1475.
+(49) Batatia, I.; Batzner, S.; Kov´acs, D. P.; Musaelian, A.; Simm, G. N. C.; Drautz, R.; Or-
+tner, C.; Kozinsky, B.; Cs´anyi, G. The design space of E(3)-equivariant atom-centered
+interatomic potentials. Nat. Mach. Intell. 2025, 7, 56–67.
+(50) Kovacs, D.; Batatia, I.; Arany, E.; Cs´anyi, G. Evaluation of the MACE force field
+architecture: From medicinal chemistry to materials science. J. Chem. Phys. 2023,
+159, 044118.
+(51) B¨ohm, H.-J.; Ahlrichs, R. A Study of Short-Range Repulsions. J. Chem. Phys. 1982,
+77, 2028–2034.
+(52) Beylkin, G.; Monz´on, L. Approximation by Exponential Sums Revisited. Appl. Comput.
+Harmon. Anal. 2010, 28, 131–149.
+37
+
+
+(53) Zhang, Y.; Yan, L.; Wu, W.; Su, P. Energy decomposition analysis method using density
+matrix formulation. J. Chem. Phys. 2024, 160, 174101.
+(54) Su, P.; Jiang, Z.; Chen, Z.; Wu, W. Energy Decomposition Scheme Based on the
+Generalized Kohn–Sham Scheme. J. Phys. Chem. A 2014, 118, 2531–2542.
+(55) Su, P.; Tang, Z.; Wu, W. Generalized Kohn-Sham energy decomposition analysis and
+its applications. WIREs Comput. Mol. Sci. 2020, 10, e1460.
+(56) Wu, Z.; Su, P. In Computational Methods for the Analysis of Non-Covalent Interactions;
+Mart´ın-Fern´andez, C., Macgregor, S. A., Eds.; Springer Nature Switzerland: Cham,
+2025; pp 109–136.
+(57) Verstraelen, T.; Vandenbrande, S.; Heidar-Zadeh, F.; Vanduyfhuys, L.; Van Spey-
+broeck, V.; Waroquier, M.; Ayers, P. W. Minimal Basis Iterative Stockholder: Atoms
+in Molecules for Force-Field Development. J. Chem. Theory Comput. 2016, 12, 3894–
+3912.
+(58) Grimme, S.; Antony, J.; Ehrlich, S.; Krieg, H. A consistent and accurate ab initio
+parametrization of density functional dispersion correction (DFT-D) for the 94 elements
+H-Pu. J. Chem. Phys. 2010, 132, 154104.
+(59) Grimme, S. Accurate description of van der Waals complexes by density functional
+theory including empirical corrections. J. Comput. Chem. 2004, 25, 1463–1473.
+(60) Jureˇcka, P.; ˇCern´y, J.; Hobza, P.; Salahub, D. R. Density functional theory augmented
+with an empirical dispersion term. Interaction energies and geometries of 80 noncovalent
+complexes compared with ab initio quantum mechanics calculations. J. Comput. Chem.
+2007, 28, 555–569.
+(61) Glick, Z. L.; Koutsoukas, A.; Cheney, D. L.; Sherrill, C. D. Cartesian Message Passing
+38
+
+
+Neural Networks for Directional Properties: Fast and Transferable Atomic Multipoles.
+J. Chem. Phys. 2021, 154, 224103.
+(62) Spronk, S.; Glick, Z.; Metcalf, D.; Sherrill, C.; Cheney, D. A quantum chemical in-
+teraction energy dataset for accurately modeling protein-ligand interactions. Sci. Data
+2023, 10, 619.
+(63) Smith, D. G. A.; Burns, L. A.; Simmonett, A. C.; Parrish, R. M.; Schieber, M. C.;
+Galvelis, R.; Kraus, P.; Kruse, H.; Di Remigio, R.; Alenaizan, A.; James, A. M.;
+Lehtola, S.; Misiewicz, J. P.; Scheurer, M.; Shaw, R. A.; Schriber, J. B.; Xie, Y.;
+Glick, Z. L.; Sirianni, D. A.; O’Brien, J. S.; Waldrop, J. M.; Kumar, A.; Ho-
+henstein, E. G.; Pritchard, B. P.; Brooks, B. R.; Schaefer, H. F.; Sokolov, A. Y.;
+Patkowski, K.; DePrince, A. E.; Bozkaya, U.; King, R. A.; Evangelista, F. A.; Tur-
+ney, J. M.; Crawford, T. D.; Sherrill, C. D. PSI4 1.4: Open-Source Software for High-
+Throughput Quantum Chemistry. J. Chem. Phys. 2020, 152, 184108.
+(64) Donchev, A. G.; Taube, A. G.; Decolvenaere, E.; Hargus, C.; McGibbon, R. T.; Law, K.-
+H.; Gregersen, B. A.; Li, J.-L.; Palmo, K.; Siva, K.; Bergdorf, M.; Klepeis, J. L.;
+Shaw, D. E. Quantum Chemical Benchmark Databases of Gold-Standard Dimer Inter-
+action Energies. Sci. Data 2021, 8, 55.
+(65) Tang, Z.; Song, Y.; Zhang, S.; Wang, W.; Xu, Y.; Wu, D.; Wu, W.; Su, P. XEDA,
+a fast and multipurpose energy decomposition analysis program. J. Comput. Chem.
+2021, 42, 2341–2351.
+(66) Boys, S. F.; Bernardi, F. The calculation of small molecular interactions by the dif-
+ferences of separate total energies. Some procedures with reduced errors. Mol. Phys.
+1970, 19, 553–566.
+(67) Burns, L. A.; Faver, J. C.; Zheng, Z.; Marshall, M. S.; Smith, D. G. A.; Vanommes-
+laeghe, K.; MacKerell, A. D.; Merz, K. M.; Sherrill, C. D. The BioFragment Database
+39
+
+
+(BFDb): An Open-Data Platform for Computational Chemistry Analysis of Noncova-
+lent Interactions. J. Chem. Phys. 2017, 147, 161727.
+40
+
+
+TOC Graphic
+41
+
+
+Supporting Information for Topologically
+Decoupled Equivariant Learning of
+Component-Resolved Non-Covalent Interaction
+Energies
+Qiang Zhang, Weihao Jiang, Jian Jiang, Wei Wu, and Peifeng Su∗
+The State Key Laboratory of Physical Chemistry of Solid Surfaces, Fujian Provincial Key
+Laboratory of Theoretical and Computational Chemistry, and College of Chemistry and
+Chemical Engineering, Xiamen University, Xiamen, Fujian 361005, China
+E-mail: supi@xmu.edu.cn
+S1
+Atomic Property Module
+Atomic multipoles are generated during preprocessing using an independently trained MACE
+atomic-property model.1 The model is applied separately to each isolated monomer rather
+than to the full dimer. Consequently, the predicted atomic properties depend exclusively on
+the intramonomer geometry and elemental composition and contain no information about
+the intermolecular arrangement. After preprocessing, these quantities are stored with each
+configuration and held fixed during TOD-MACE optimization.
+1
+
+
+S1.1
+Monomer-wise equivariant multipole prediction
+For atom i in monomer M, the auxiliary model constructs a final equivariant node repre-
+sentation
+g(T)
+i
+= MACEprop
+
+{Zj, rj}j∈AM
+
+,
+i ∈AM,
+(S1)
+where M labels the monomer, AM is its atom set, and i and j index atoms in that set. Zj and
+rj are the atomic number and Cartesian position of atom j, respectively. The set in braces
+therefore supplies all atomic identities and positions in monomer M. The symbol T denotes
+the final message-passing layer, g(T)
+i
+is the resulting equivariant feature representation of
+atom i, and MACEprop denotes the independently trained auxiliary atomic-property model.
+A linear equivariant readout Rprop maps this representation into the required O(3) irreducible
+representation channels:
+
+eqraw
+i
+, eµi, eQ
+(2e)
+i
+
+= Rprop
+
+g(T)
+i
+
+∈1×0e ⊕1×1o ⊕1×2e.
+(S2)
+Following e3nn standard notation,2 the unconstrained scalar charge eqraw
+i
+, the three-
+component atomic dipole eµi, and the five spherical components of the traceless atomic
+quadrupole eQ
+(2e)
+i
+correspond to the 1 × 0e, 1 × 1o, and 1 × 2e irrep channels, respectively.1
+S1.2
+Monomer charge conservation
+The scalar readout is corrected analytically to reproduce the prescribed total charge Q(M)
+of each monomer:
+eqi = eqraw
+i
++
+Q(M) −
+X
+j∈AM
+eqraw
+j
+NM
+,
+i ∈AM,
+(S3)
+where Q(M) is the prescribed total charge of monomer M, eqraw
+i
+is the uncorrected model
+charge for atom i, and eqi is its charge after correction. The sum runs over all atoms j ∈AM,
+and NM = |AM| is the number of atoms in that monomer. Because the same correction is
+distributed over all atoms in the monomer, Eq. S3 guarantees P
+i∈AM eqi = Q(M), enabling
+2
+
+
+the same property model to treat both neutral and charged monomers while preserving their
+prescribed total charges.
+S1.3
+Atomic dipole representation
+The 1o readout yields a three-component equivariant vector that is used directly as the
+Cartesian atomic dipole,
+eµi = (eµi,x, eµi,y, eµi,z)T =
+h
+Rprop
+
+g(T)
+i
+i
+1o .
+(S4)
+where eµi is the predicted dipole vector of atom i, and eµi,x, eµi,y, and eµi,z are its Cartesian
+components along x, y, and z.
+S1.4
+Quadrupole representation and reference preprocessing
+The five predicted 2e components are converted to the symmetric, traceless Cartesian
+quadrupole tensor eΘi by a fixed spherical-to-Cartesian transformation:
+eΘi,αβ =
+2
+X
+m=−2
+C(2)
+αβ,m eQ(2e)
+i,m ,
+α, β ∈{x, y, z},
+eΘi =
+
+
+
+
+
+
+eΘi,xx
+eΘi,xy
+eΘi,xz
+eΘi,yx
+eΘi,yy
+eΘi,yz
+eΘi,zx
+eΘi,zy
+eΘi,zz
+
+
+
+
+
+
+.
+(S5)
+For atom i, α and β are Cartesian direction indices in {x, y, z}, and m = −2, . . . , 2 indexes
+the five spherical components of the even-parity l = 2 representation. The five components
+eQ(2e)
+i,m are collected in the vector eQ
+(2e)
+i
+; thus, eQ(2e)
+i,m is its mth component. The tensor C(2)
+αβ,m
+is the fixed spherical-to-Cartesian transformation tensor. The resulting Cartesian tensor eΘi
+3
+
+
+is symmetric and traceless, as stated in Eq. S6:
+eΘi = eΘ
+T
+i ,
+Tr
+
+eΘi
+
+= 0.
+(S6)
+The quantum-chemical reference quadrupole is initially stored as six Cartesian compo-
+nents,
+Θ(6)
+i
+= [Θi,xx, Θi,xy, Θi,xz, Θi,yy, Θi,yz, Θi,zz] ,
+(S7)
+where Θ(6)
+i
+is the six-entry storage vector for the reference quadrupole of atom i; its entries
+are the six unique Cartesian components of a symmetric tensor, with each off-diagonal com-
+ponent stored once. The six Cartesian reference components are first assembled into the
+symmetric matrix Θraw
+i
+:
+Θraw
+i
+=
+
+
+Θi,xx
+Θi,xy
+Θi,xz
+Θi,xy
+Θi,yy
+Θi,yz
+Θi,xz
+Θi,yz
+Θi,zz
+
+
+.
+(S8)
+Before training, the isotropic trace is removed from the reference tensor:
+Θref
+i
+= Θraw
+i
+−1
+3 Tr(Θraw
+i
+) I3,
+(S9)
+where Θref
+i
+is the traceless reference tensor used for comparison with the prediction, Tr
+denotes matrix trace, and I3 is the 3 × 3 identity matrix. The superscripts raw and ref
+distinguish the unprojected matrix from the processed reference tensor.
+This projection
+removes the isotropic component and leaves five independent degrees of freedom, matching
+the dimensionality of the 2e readout in Eq. S2.
+The ensemble MACE model accurately reproduced the MBIS atomic multipoles com-
+puted at the HF/cc-pVDZ level for a test set of 5,319 molecules, comprising a total of
+129,963 atoms, as shown in Figure S1. The predicted atomic charges, dipole components,
+and quadrupole components achieved mean absolute errors (MAEs) of 0.003 e, 0.001 e a0,
+4
+
+
+Figure S1: MACE predictions compared with reference MBIS atomic multipoles for the
+HF/cc-pVDZ test set comprising 5,319 molecules and 129,963 atoms. The upper panels
+compare the predicted and reference MBIS values, whereas the lower panels show the corre-
+sponding residuals, defined as MACE minus MBIS, for (a) atomic charges, (b) atomic dipole
+components, and (c) traceless atomic quadrupole components Θi,αβ. The plotted predictions
+are ensemble averages over three independently initialized models.
+and 0.001 e a2
+0, respectively. Their corresponding root-mean-square errors (RMSEs) were
+0.005 e, 0.002 e a0, and 0.003 e a2
+0.
+The corresponding B3LYP/def2-TZVP results are shown in Figure S2.
+The charge,
+dipole-component, and quadrupole-component MAEs are 0.003 e, 0.001 e a0, and 0.002 e a2
+0,
+respectively; the corresponding RMSEs are 0.005 e, 0.002 e a0, and 0.003 e a2
+0.
+In the TOD-MACE interaction-energy model, eqi is used in the analytical electrostatic
+baseline (Section S2) and is concatenated with the elemental one-hot attribute to form the
+initial scalar node embedding. The predicted dipole and quadrupole are also used in the
+analytical multipolar baseline, but are not included in that node embedding. This separation
+preserves a compact, invariant input to Layer 1 while retaining directional electrostatic
+information explicitly in the physical baseline.
+5
+
+
+Figure S2: MACE atomic multipoles compared with reference MBIS multipoles for the
+B3LYP/def2-TZVP test set of 5,320 molecules (122,052 atoms). The upper panels com-
+pare predictions with reference values; the lower panels show residuals defined as MACE
+minus MBIS for (a) atomic charges, (b) atomic dipole components, and (c) traceless atomic
+quadrupole components Θi,αβ. The plotted predictions are ensemble averages over three
+independently initialized models.
+S2
+Multipolar Electrostatic Baseline
+The atomic multipoles define an explicit long-range electrostatic contribution, relieving the
+learned interaction network from having to infer the asymptotic electrostatic form solely
+from finite-range training data. The baseline retains all intermolecular pair contributions
+from charge–charge through quadrupole–quadrupole order.
+S2.1
+Interaction tensors and conventions
+For atoms i ∈AA and j ∈AB in different monomers, define:
+Rij = rj −ri,
+Rij = ∥Rij∥2.
+(S10)
+where AA and AB are the atom sets of monomers A and B; i ∈AA and j ∈AB index
+their atoms, respectively. The vectors ri and rj are their Cartesian positions. The vector
+6
+
+
+Rij points from atom i to atom j, and Rij is its Euclidean distance, with ∥·∥2 denoting the
+Euclidean norm. The Cartesian interaction tensors are derivatives of the Coulomb kernel:
+T (n)
+α1···αn(Rij) = κel
+∂n
+∂Rij,α1 · · · ∂Rij,αn
+ 1
+Rij
+
+,
+n = 0, . . . , 4,
+(S11)
+T (n)
+α1···αn is a Cartesian interaction tensor of rank n, and each αk labels one of the Cartesian
+directions x, y, z.
+The integer n is the order of the derivative, and Rij,αk is component
+αk of Rij. The factor κel converts the Coulomb kernel to the chosen charge, length, and
+energy units. For n = 0, the derivative tensor reduces to the scalar Coulomb kernel. For
+the analytical electrostatic baseline, the predicted Cartesian quadrupole is converted to the
+electrostatic convention as:
+bΘi,αβ = 3
+2
+eΘi,αβ,
+α, β ∈{x, y, z},
+(S12)
+where eΘi,αβ is the directly predicted Cartesian quadrupole, and bΘi,αβ denotes its rescaled
+form used in the electrostatic baseline.
+S2.2
+Pairwise multipole contributions
+Using Einstein summation over repeated Cartesian indices, the six pair contributions are
+Eqq
+ij = T (0)eqieqj,
+Eqµ
+ij = T (1)
+α (eqieµjα −eqjeµiα) ,
+EqΘ
+ij = 1
+3T (2)
+αβ
+
+eqibΘjαβ + eqj bΘiαβ
+
+,
+Eµµ
+ij = −T (2)
+αβ eµiαeµjβ,
+EµΘ
+ij
+= −1
+3T (3)
+αβγ
+
+eµiαbΘjβγ −eµjαbΘiβγ
+
+,
+EΘΘ
+ij
+= 1
+9T (4)
+αβγδ bΘiαβ bΘjγδ.
+(S13)
+7
+
+
+where eµiα is a Cartesian component of the predicted dipole, and bΘiαβ is a Cartesian com-
+ponent of the electrostatic quadrupole defined in Eq. S12. The indices i and j label atoms
+in different monomers, while α, β, γ, δ ∈{x, y, z} are Cartesian indices summed according to
+the Einstein convention.
+S2.3
+Learning the Electrostatic Residual
+Summing the six contributions over all atom pairs spanning the two monomers gives the
+analytical multipolar electrostatic energy:
+∆EMTP =
+X
+i∈AA
+X
+j∈AB
+
+Eqq
+ij + Eqµ
+ij + EqΘ
+ij + Eµµ
+ij + EµΘ
+ij + EΘΘ
+ij
+
+.
+(S14)
+where AA and AB are the atom sets of monomers A and B, respectively, and the two sums
+include every intermolecular atom pair (i, j).
+The quantity ∆EMTP is the total analyti-
+cal multipolar electrostatic baseline, obtained by summing the six pairwise terms defined
+above. The multipole expansion term retains its long-range distance description. However,
+a finite multipole expansion cannot fully describe short-range density overlap and charge
+penetration.3 TOD-MACE therefore learns the complementary electrostatic residual:
+∆Eele,res = ∆Eele −∆EMTP,
+(S15)
+where ∆Eele is the reference electrostatic interaction energy, and ∆Eele,res is its residual
+after subtraction of the analytical baseline. At inference, the total electrostatic energy is
+reconstructed as:
+g
+∆E
+ele = ∆EMTP + g
+∆E
+ele,res,
+(S16)
+where g
+∆E
+ele is the predicted total electrostatic interaction energy, ∆EMTP is the fixed ana-
+lytical baseline, and g
+∆E
+ele,res is the network-predicted short-range residual. A tilde denotes
+a prediction, and the superscript ele, res identifies the electrostatic residual. The auxiliary
+8
+
+
+multipoles and the resulting analytical baseline remain fixed throughout TOD-MACE train-
+ing.
+S2.4
+Multipolar and DM-EDA electrostatics along a dissociation
+coordinate
+In a previous study, Glick et al.3 evaluated the accuracy of the multipole approximation in
+the long-range regime by comparing electrostatic energies derived from minimal-basis itera-
+tive stockholder (MBIS) multipole expansions with symmetry-adapted perturbation theory
+(SAPT0) reference values. Building on this work, the present study extends the comparison
+to the variational density-based energy decomposition analysis (DM-EDA) method.4 Specif-
+ically, the DM-EDA electrostatic energies of the AcNH2 · · · AcNH2 dimer were computed at
+the B3LYP/def2-TZVP level of theory and are shown in Figure S3. Along the dissociation
+coordinate, the electrostatic energies derived from MACE-predicted multipoles agree closely
+with those obtained from the reference MBIS multipoles.
+At the shortest intermolecular separation (rCC = 3.48 ˚A), the deviation between the
+predicted and reference multipole energies is 0.681 kcal mol−1. However, in this short-range
+regime, multipole-based models yield electrostatic energies that are significantly less attrac-
+tive than the DM-EDA reference.
+This discrepancy decreases rapidly as the separation
+increases. Beyond 6 ˚A, both the deviation between the predicted and reference multipole
+energies and the deviation between the reference MBIS multipole and DM-EDA energies fall
+below 0.08 kcal mol−1. As reported previously, this pronounced short-range underestimation
+arises from the neglect of explicit electron-density overlap and charge-penetration effects, as
+well as from the inherent limitations of truncating the multipole series at the quadrupole
+level. Consequently, the present study uses the multipole expansion only to correct long-
+range electrostatic interactions. This comparison supports the use of the multipole expansion
+as the long-range electrostatic baseline, while motivating the learned short-range residual in
+Eq. S15.
+9
+
+
+Figure S3: Electrostatic interaction energies of the AcNH2 · · · AcNH2 dimer along the dis-
+sociation coordinate rCC. The solid red and dashed blue curves use reference MBIS and
+MACE-predicted multipoles, respectively; the black curve shows the DM-EDA electrostatic
+energy. The inset enlarges the long-range region. Energies are in kcal mol−1.
+S3
+Physics-aware Radial Functions
+Message passing in TOD-MACE’s second interaction layer is restricted to intermonomer
+edges.
+Each edge is expanded with a component-specific, physics-aware B¨ohm–Ahlrichs
+exponential basis (BAEB).5 For an edge from atom j to atom i, the radial module receives
+the distance rij = ∥rj −ri∥together with the elemental indices of the two atoms and returns
+an Nr-component radial feature vector.
+S3.1
+Orbital-energy prior and atom-pair parameters
+The short-range branch is motivated by the exponential dependence of closed-shell inter-
+molecular repulsion on separation. B¨ohm and Ahlrichs5 represented the atom–atom repul-
+10
+
+
+sion as:
+VAB(r) = CAB exp(−ηABr)
+(S17)
+where VAB(r) is the repulsive interaction for an atom pair of types A and B at separation r,
+CAB is the pair amplitude, and ηAB is the pair decay constant. B¨ohm and Ahlrichs further
+related the homonuclear parameters to the square root of the magnitude of the highest
+occupied orbital energy εZ, denoted here by sZ = √εZ:
+ηZ = 3.573sZ −0.8354,
+(S18a)
+CZ = 443sZ −237,
+Z ≤10,
+(S18b)
+CZ = 965sZ −491,
+Z > 10.
+(S18c)
+where Z is the atomic number, sZ is the square root of the magnitude εZ of the highest
+occupied orbital energy, and ηZ and CZ are the decay constant and amplitude for a homonu-
+clear pair of element Z. The numerical coefficients are empirical fit parameters. The original
+parameterization covers only part of the periodic table. For supported elements whose or-
+bital energies are not reported by B¨ohm and Ahlrichs, we supplemented the missing values,
+where available, with the Roothaan–Hartree–Fock atomic data of Bunge et al., which report
+orbital energies for Z = 2–54.6 These values initialize sZ but are not fixed during training.
+TOD-MACE optimizes one raw parameter θZ for each element:
+esZ = softplus(θZ),
+θ(0)
+Z = sZ,
+(S19a)
+eηZ = softplus(3.573esZ −0.8354) + 10−5,
+(S19b)
+eCZ = softplus(aZesZ + bZ) ,
+(S19c)
+where θZ is the trainable raw parameter for element Z, and θ(0)
+Z is its initialization. The quan-
+tities esZ, eηZ, and eCZ are the effective learned orbital-energy scale, decay constant, and ampli-
+tude, respectively. The softplus function is softplus(x) = ln(1+ex), which gives positive out-
+11
+
+
+puts. The coefficients satisfy (aZ, bZ) = (443, −237) for Z ≤10 and (aZ, bZ) = (965, −491)
+otherwise. These transformations keep the effective decay and amplitude parameters positive
+while allowing them to be refined during training.
+For a heteroatomic pair (i, j), the atomic quantities are combined using the energy-
+dependent hard-core rule of B¨ohm and Ahlrichs.5 The pair weights are defined as:
+pi = 1
+2eηi
+,
+pj =
+1
+2eηj
+,
+(S20)
+where i and j label the atoms in the heteroatomic pair, eηi and eηj are their element-specific
+effective decay constants, and pi and pj are the corresponding positive combination weights.
+For an atom i with atomic number Zi, eηi = eηZi and eCi = eCZi. The pair decay constant and
+amplitude are then:
+ηij =
+1
+pi + pj
+,
+(S21a)
+Cij =
+
+eCpi
+i eC
+pj
+j
+1/(pi+pj)
+.
+(S21b)
+In these equations, ηij and Cij are the effective decay constant and amplitude for pair
+(i, j), while eCi and eCj are its positive element-specific amplitudes. The weights pi and pj
+determine how the two atomic amplitudes enter their pair combination. Therefore, the range
+and strength of short-range interactions depend on the chemical properties of the connecting
+intermolecular atoms. This approach makes it easier for the model to represent short-range
+intermolecular behavior.
+12
+
+
+S3.2
+Shared short-range basis and cutoff envelope
+Each radial basis function, indexed by n ∈{1, . . . , Nr}, has two trainable raw parameters,
+θα,n and θβ,n. Their positive effective values are:
+αn = softplus(θα,n),
+βn = softplus(θβ,n),
+(S22)
+where n ∈{1, . . . , Nr} indexes a radial basis function, θα,n and θβ,n are its trainable raw
+parameters, and αn and βn are their positive effective values. The factor αn scales the basis-
+function amplitude, whereas βn scales its decay rate. The softplus function is defined above.
+Both raw parameter vectors were initialized with values equally spaced between 0.5 and 2.0.
+The BAEB basis is defined as:
+Sij,n(r) = αnCij exp(−βnηijr) .
+(S23)
+where Sij,n(r) is the value of radial basis function n for atoms i, j at separation r; Cij
+and ηij are their pair amplitude and decay constant, and αn and βn are the basis-function-
+specific amplitude and decay factors. The basis-function factors αn and βn convert the single
+physics-based pair exponential into a learnable set of radial basis functions while retaining
+its element-dependent decay scale.
+The trainable basis-function parameter βn determines the spatial decay rate of each
+exponential basis function. Accordingly, the literature relations are used here as a physics-
+aware initialization and atom-pair combination rule, rather than as a frozen dimensional
+parametrization.
+All component-specific radial basis functions are multiplied by the same compact poly-
+13
+
+
+nomial envelope. With x = r/rinter
+max and p = 5,
+fcut(r) =
+
+
+
+
+
+
+
+1 −21x5 + 35x6 −15x7,
+r < rinter
+max ,
+0,
+r ≥rinter
+max .
+(S24)
+where fcut(r) is the dimensionless cutoff envelope, x = r/rinter
+max is the distance normalized
+by the intermolecular cutoff, and rinter
+max is that cutoff radius. The cutoff parameter p is set
+to 5 for the polynomial envelope shown. The two branches give the envelope value below
+and at or beyond the cutoff, respectively. The envelope and its first two derivatives vanish
+at the cutoff. Accordingly, the radial representation remains continuous through the second
+derivative at rinter
+max , while intermolecular edges beyond this distance make no contribution.
+S4
+Training Details
+S4.1
+Atomic-property module
+Each atomic-property model was trained to reproduce the reference MBIS charges, dipoles,
+and traceless quadrupoles by minimizing an equally weighted sum of mean-squared errors:7
+Lprop =
+D eqi −qref
+i
+2E
+i +
+D eµiα −µref
+iα
+2E
+iα +
+
+eΘi,αβ −Θref
+i,αβ
+2
+iαβ
+.
+(S25)
+where Lprop is the training loss; qi, µiα, and Θi,αβ denote the atomic charge, dipole component,
+and Cartesian quadrupole component, respectively. Tilded quantities are model predictions,
+and the superscript ref denotes the corresponding MBIS reference. The quadrupole reference
+Θref
+i,αβ is traceless.
+The index i runs over atoms, while α, β ∈{x, y, z} index Cartesian
+directions. The angle brackets denote arithmetic averages over the indices shown beneath
+them, including Cartesian components where indicated.
+The MACE model had two interaction layers, 32 hidden channels up to Lmax = 2, 8
+14
+
+
+radial basis functions, and a polynomial cutoff with parameter p = 5 and cutoff radius 5.0 ˚A.
+Training used a batch size of 64, AdamW with weight decay 10−4, and an initial learning
+rate of 5 × 10−4, followed by cosine annealing. An exponential moving average (EMA) with
+decay 0.995 was maintained, and the checkpoint with the lowest validation loss was selected.
+For each reference level, three models with different random initializations were trained on
+the same data split; their predictions were averaged at inference. All atomic-property models
+were trained on a single NVIDIA GeForce RTX 5090 GPU.
+S4.2
+Interaction-energy module
+TOD-MACE used two topology-decoupled layers with 128 hidden channels, Lmax = 1, and
+intra- and intermolecular cutoffs of 5.0 and 8.0 ˚A, respectively. The pretrained atomic charges
+were held fixed and supplied as auxiliary node features. Both datasets used 20 radial basis
+functions; batch sizes were 16 for DES370K and 48 for Splinter.
+Training used AdamW with weight decay 10−4 and an initial learning rate of 5 × 10−4,
+followed by linear warm-up and cosine annealing. EMA parameters with decay 0.995 were
+retained from the checkpoint with the lowest validation RMSE. For each dataset, we trained
+three models with different random initializations on the same data split; predictions from
+the three models were averaged at inference.
+The DM-EDA models for DES370K were
+trained on a single NVIDIA GeForce RTX 5090 GPU. Training the Splinter SAPT0 models
+used three NVIDIA GeForce RTX 4090 GPUs.
+S4.3
+AP-Net models for SAPT0 components
+Four component-specific AP-Net ensembles were trained independently for the ELST, EXCH,
+IND, and DISP components of the Splinter SAPT0 dataset. Each ensemble member was
+optimized for the mean-squared error (MSE) of its target component, and the checkpoint
+with the lowest validation MSE was selected. The training and validation sets contained
+1,336,084 and 167,010 dimers, respectively. Training was performed on a single NVIDIA
+15
+
+
+GeForce RTX 5090 GPU using Adam with a learning rate of 5 × 10−4 and a batch size of 48
+dimers.
+Each network used three message-passing iterations, hidden-layer widths of 256, 128, and
+64, an atom-embedding dimension of 8, and 8 Bessel radial basis functions. The intramolec-
+ular and intermolecular cutoffs were 5.0 and 8.0 ˚A, respectively, and the asymptotic decay
+exponent was 3. The pretrained AP-Net atomic-property model was kept frozen. Each en-
+semble contained three independently initialized members, whose predictions were averaged
+at inference.
+S5
+SAPT0 Component Prediction Scheme for TOD-
+MACE
+The SAPT0 models share the topology-decoupled architecture and exponential intermolec-
+ular radial functions used for DM-EDA (Section S3).
+For electrostatics, an auxiliary MACE model predicts the MBIS atomic multipoles of
+isolated monomers using reference moments computed at the HF/cc-pVDZ level. This level
+of theory matches that used for the MBIS multipoles in the previous AP-Net study.7 After
+enforcing each monomer’s total charge (Eq. S3), the predicted moments are used to evaluate
+the baseline ∆EMTP (Section S2). TOD-MACE is trained on the SAPT0 electrostatic energy
+after subtraction of this baseline, and its residual prediction is added back to the baseline:
+g
+∆E
+ELST = ∆EMTP + g
+∆E
+ELST,res,
+(S26)
+where g
+∆E
+ELST is the predicted SAPT0 electrostatic energy, ∆EMTP is the multipolar elec-
+trostatic baseline, and g
+∆E
+ELST,res is the network-predicted residual. The residual is trained
+against ∆EELST −∆EMTP, where ∆EELST denotes the SAPT0 reference electrostatic energy.
+Exchange and induction are fitted directly to their SAPT0 reference energies.
+16
+
+
+For dispersion, Grimme D3(BJ) provides the baseline,8–10 and TOD-MACE predicts the
+residual to the SAPT0 reference:
+g
+∆E
+DISP = ∆Edisp
+D3(BJ) + g
+∆E
+DISP,res,
+(S27)
+where g
+∆E
+DISP is the predicted SAPT0 dispersion energy, ∆Edisp
+D3(BJ) is the D3(BJ) dispersion
+baseline, and g
+∆E
+DISP,res is the network-predicted residual. The residual is trained against
+∆EDISP −∆Edisp
+D3(BJ), where ∆EDISP denotes the SAPT0 reference dispersion energy.
+The total SAPT0 interaction energy is obtained by summing the predicted electrostatic,
+exchange, induction, and dispersion components.
+S6
+Computational Efficiency
+The efficiency test reported here corresponds to the relative interaction-energy analysis in
+Section 3.5 of the main text and includes nine matched protein–ligand pairs (18 dimers).
+SAPT0 reference times were taken from the Supporting Information of the AP-Net bench-
+mark study.7 Each calculation used 12 OpenMP threads. The AP-Net and TOD-MACE
+CPU benchmarks used 12 CPU threads on Intel Xeon Gold 6226R processors (2.90 GHz).
+Table S1: CPU time for SAPT0 reference calculations and machine-learning inference on 18
+dimers. All times are reported in seconds.
+Method
+Total time (s)
+Mean time per dimer (s)
+SAPT0 (Psi4)
+1.58 × 106
+8.77 × 104
+AP-Net
+266
+15
+TOD-MACE
+72
+4
+The total SAPT0 CPU time for the 18 dimers was 1.58×106 s, whereas AP-Net and TOD-
+MACE required 266 and 72 s, respectively. The difference between the machine-learning run-
+times may partly arise from framework-dependent model-loading and initialization overheads
+in TensorFlow and PyTorch.
+17
+
+
+S7
+Ablation Study Settings
+The five variants compared in Table 2 of the main text, namely MACE, MACE (Layer-
+1+Bessel), MACE (BAEB), TOD-MACE (Bessel), and TOD-MACE (BAEB), were trained
+on the same DES370K training set and evaluated on the same randomly selected test set
+of 8,298 configurations. All variants used a cutoff of 5.0 ˚A in the first interaction layer and
+8.0 ˚A in the second. Although the interaction layers have different roles across the model
+variants, these cutoff values were held fixed to ensure a fair comparison. For variants using
+BAEB, this radial basis was applied in the second interaction layer. All other model and
+optimization settings were the same as those described for the interaction-energy module in
+Section S4.2.
+References
+(1) Batatia, I.; Kovacs, D. P.; Simm, G. N. C.; Ortner, C.; Csanyi, G. MACE: Higher Order
+Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields.
+Advances in Neural Information Processing Systems. 2022.
+(2) Geiger, M.; Smidt, T. e3nn: Euclidean Neural Networks. 2022.
+(3) Glick, Z. L.; Koutsoukas, A.; Cheney, D. L.; Sherrill, C. D. Cartesian Message Passing
+Neural Networks for Directional Properties: Fast and Transferable Atomic Multipoles.
+J. Chem. Phys. 2021, 154, 224103.
+(4) Zhang, Y.; Yan, L.; Wu, W.; Su, P. Energy decomposition analysis method using density
+matrix formulation. J. Chem. Phys. 2024, 160, 174101.
+(5) B¨ohm, H.-J.; Ahlrichs, R. A Study of Short-Range Repulsions. J. Chem. Phys. 1982,
+77, 2028–2034.
+(6) Bunge, C. F.; Barrientos, J. A.; Bunge, A. V. Roothaan-Hartree-Fock Ground-State
+18
+
+
+Atomic Wave Functions: Slater-Type Orbital Expansions and Expectation Values for
+Z = 2–54. At. Data Nucl. Data Tables 1993, 53, 113–162.
+(7) Glick, Z. L.; Metcalf, D. P.; Glick, C. S.; Spronk, S. A.; Koutsoukas, A.; Cheney, D. L.;
+Sherrill, C. D. A Physics-Aware Neural Network for Protein-Ligand Interactions with
+Quantum Chemical Accuracy. Chem. Sci. 2024, 15, 13313–13324.
+(8) Grimme, S.; Antony, J.; Ehrlich, S.; Krieg, H. A consistent and accurate ab initio
+parametrization of density functional dispersion correction (DFT-D) for the 94 elements
+H-Pu. J. Chem. Phys. 2010, 132, 154104.
+(9) Grimme, S. Accurate description of van der Waals complexes by density functional
+theory including empirical corrections. J. Comput. Chem. 2004, 25, 1463–1473.
+(10) Jureˇcka, P.; ˇCern´y, J.; Hobza, P.; Salahub, D. R. Density functional theory augmented
+with an empirical dispersion term. Interaction energies and geometries of 80 noncovalent
+complexes compared with ab initio quantum mechanics calculations. J. Comput. Chem.
+2007, 28, 555–569.
+19

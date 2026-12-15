@@ -1,0 +1,4227 @@
+Equivariant Neural Network-Augmented
+Polarizable Force Fields for Solvent Simulations:
+Water as an Example
+Anoop Ajaya Kumar Nair1*, Moritz Sallermann1,
+Magnus A. H. Christiansen1, Hannes Jónsson1, Elvar
+Örn Jónsson1*
+1*Science Institute and Faculty of Physical Sciences, University of
+Iceland, 107, Reykjavík, Iceland.
+*Corresponding author(s). E-mail(s): mailanoopanair@gmail.com;
+elvarorn@hi.is;
+Abstract
+Accurate molecular simulations of water require a faithful description of both the
+long-range, self-consistent electrostatic polarization response and the short-range
+quantum-mechanical interactions that govern hydrogen bonding. Physically moti-
+vated polarizable force fields capture the former with well-defined, transferable
+parameters, while machine-learned interatomic potentials excel at the latter but,
+due to their finite atomic cutoffs, cannot represent long-range and many-body
+electrostatic effects without additional architecture-specific machinery. Here we
+present SCME-MACE, a hybrid potential that combines the Single-Center Mul-
+tipole Expansion (SCME), a polarizable force field built on geometry-dependent
+multipole moments up to the hexadecapole and self-consistently induced dipole
+and quadrupole moments, with an equivariant graph neural network based on
+the Message Passing Atomic Cluster Expansion (MACE) architecture. The neu-
+ral network component is trained, via a difference-learning approach starting
+from the mace-mp-0 foundation model, to correct only the residual short-range
+interactions not captured by SCME, avoiding double counting of long-range
+electrostatics. We validate SCME-MACE against density-functional-theory ref-
+erence data for water dimers, trimers, and clusters up to hexamers, as well
+as for liquid water and ice. The hybrid model reproduces reference interac-
+tion energies with sub-meV-per-atom accuracy, correctly recovers the long-range
+asymptotic decay of the interaction energy beyond the neural network’s cutoff
+radius, where standard MACE fails, captures the induction-driven anisotropy of
+1
+arXiv:2612.00567v1  [physics.chem-ph]  30 Nov 2026
+
+
+cluster polarizabilities, and reproduces infrared vibrational spectra, demonstrat-
+ing a transferable and interpretable route to combining physical and data-driven
+potentials.
+Keywords: polarizable force field, machine-learned interatomic potential, equivariant
+neural network, multipole electrostatics, water
+1 Introduction
+Accurate molecular simulations of aqueous and polar environments demand an accu-
+rate representation of both the static electrostatic character of solvent molecules and
+their dynamic polarization response to fluctuating molecular environments [1, 2].
+Point-charge models, while computationally efficient, fail to capture the higher-order
+multipole character of the charge distribution and are inherently limited in their
+transferability across the gas, liquid, and solid phases [3]. This has motivated the
+development of an extensive family of polarizable potential functions for water, each
+approaching the problem with distinct physical philosophies [4].
+Several H2O potential functions incorporating atomic or molecular polarizability
+exist [5–9], including Thole-type multipole models such as the TTMn series [10–13] and
+HBB2-pol [14, 15]. The TTM family, developed primarily by Fanourgakis and Xanth-
+eas [11, 12], uses atomic-site point charges augmented with inducible dipoles to balance
+accuracy and computational tractability. HBB2-pol combines a highly accurate short-
+range surface derived from permutationally invariant polynomials with TTM4-F-based
+long-range polarization, enabling near-chemical-accuracy condensed phase simula-
+tions. An alternative to single-site potentials is the fully distributed point multipole
+approach, exemplified by ASP-W4 [16], DPP2 [17], and DIFF [18], which decompose
+monomer properties and dimer interaction terms into atomic-site electrostatic, disper-
+sion, repulsion, charge penetration, and charge delocalization contributions. ASP-W4,
+developed by Stone et al. [16], uses distributes electrostatic multipole moments up to
+the hexadecapole as well as distributed polarizabilites up to quadrupole-quadrupole
+on all atomic sites for a physically motivated electrostatic decomposition. DPP2, by
+Jordan et al. [17], extends this by explicitly treating charge penetration, induction,
+and charge transfer through distributed polarizable sites, yielding accurate interaction
+energies for water clusters and liquid water structure. DIFF [18] includes atomic polar-
+izabilities up to third rank and, despite being fitted only to dimer properties, accurately
+describes cluster interaction energies. However, distributed multipole approaches intro-
+duce point charges and the associated long-range Coulomb interactions, which pose
+challenges for condensed phase simulations [19].
+Potential energy functions with a high-level description of the electrostatics (based
+on the single center multipole expansion (SCME)) and thereby transferable to different
+environments have also been developed for water and acetonitrile [20–24], typically
+parameterized by fitting quantum mechanical calculations (such as energy, atomic
+forces, multipole moments, and polarizabilities) of solvent molecules at a specified level
+of theory.
+2
+
+
+Representing a major advancement in hybrid many-body modeling, the MB-pol
+potential energy surface [25–27] unifies explicit physical electrostatics with data-
+driven short-range corrections. MB-pol combines the TTM4-F polarizable force field
+for long-range electrostatics and induction with non-linear permutationally invariant
+polynomial (PIP) fits to capture short-range two- and three-body quantum mechani-
+cal interactions at the coupled-cluster level (CCSD(T)). Although MB-pol accurately
+predicts the structural, thermodynamic, and dynamical properties of water across
+cluster, liquid, and ice phases, it relies on explicit polynomial expansions specifically
+parameterized for monomer, dimer, and trimer configurations of H2O. Consequently,
+extending this methodology to multi-component systems, solute-solvent mixtures, or
+alternative molecular species requires deriving and fitting distinct, high-dimensional
+PIP representations for every unique combination of multi-body interactions, pre-
+senting parameterization and scaling challenges compared to modular atomic neural
+network representations.
+Machine-learned interatomic potentials (MLIPs) offer an alternative, highly
+promising route to accurate molecular simulations, approaching quantum-mechanical
+accuracy at a fraction of the cost of direct ab initio calculations [28, 29]. Trained on
+energies, forces, and stresses from density functional theory or higher-level methods
+such as coupled-cluster theory, MLIPs can reproduce complex potential energy surfaces
+across chemically diverse environments [30]. Several such models have been developed
+for water: the NEP-MB-pol framework combines a neuroevolution potential trained on
+near-coupled-cluster-accuracy MB-pol data with path-integral techniques, reproduc-
+ing structural, thermodynamic, and transport properties across a broad temperature
+range [31]. Equivariant MLIPs trained solely on bulk liquid configurations have fur-
+ther been shown to recover the correct many-body decomposition of gas-phase water
+clusters and to transfer stably to ice and vapor-liquid equilibrium; a feat conventional
+invariant architectures fail to achieve [32].
+Despite these advances, standard MLIPs face fundamental limitations particularly
+acute for polar molecular liquids. Most widely used models decompose the total energy
+into local atomic contributions within a fixed spatial cutoff [33], neglecting long-range
+electrostatic and dispersion interactions by construction and leading to unphysical
+dielectric responses [34], failure at liquid-vapor interfaces, and incorrect behavior in
+dilute ionic solutions [35]. A deeper problem is polarization: when H2O acts as a
+solvent, its dipole moment increases from approximately 1.85 D in the gas phase
+to an effective 2.6-3.0 D in the liquid, driven by cooperative mutual induction that
+is inherently non-local and self-consistent [36]. Standard MLIPs, including message-
+passing architectures, encode these effects only implicitly through training and cannot
+respond explicitly and self-consistently to changes in the electrostatic environment.
+Charges derived from local geometry alone therefore cannot capture induced polar-
+ization between well-separated subsystems or respond correctly to external electric
+fields [37], limiting transferability to environments (interfaces, dilute solutions, mixed
+phases) where the local electrostatic context differs from the training distribution.
+These shortcomings are compounded by the fact that low test-set errors in energies
+and forces do not guarantee accurate dynamical or thermodynamic properties, since
+3
+
+
+rare-event configurations and transition states are systematically underrepresented in
+training data [38].
+A growing body of work has sought to remedy the long-range deficiency of
+MLIPs directly within the network architecture rather than through an external
+physical model. Latent Ewald Summation augments an otherwise short-range MLIP
+with environment-dependent latent charges propagated through an Ewald summation
+to recover long-range electrostatic response without explicit multipole physics [35].
+Related Sum-Of-Gaussians and Fourier-convolution architectures (e.g., SOG-Net)
+learn a short- and long-range kernel decomposition end-to-end from reference data [39],
+while charge-equilibration and fourth-generation neural network potentials similarly
+learn global, environment-dependent charges to restore non-locality [40]. Effective
+as they are, these approaches place the burden of learning a physically ambiguous
+quantity, an atomic “charge” or latent variable with no unique definition; entirely
+on the network, and their long-range response is entirely learned from the training
+distribution rather than fixed a priori, offering no independent (e.g., multipole or
+polarizability) reference against which the resulting charges/latents can be validated.
+However, Ref. [41] presents a contrasting view, arguing that incorporating long-range
+electrostatics into MLIPs may be simpler than is commonly assumed. The authors dis-
+til two design principles: (i) a Coulomb functional form with environment-dependent
+atomic charges predicted from the same local features used for the short-range energy,
+and (ii) no explicit training on DFT partial charges, whose definition is ambigu-
+ous. Trained solely on standard energy and force data, such models avoid the need
+for charge labels, and the additional fitting steps that charge-based training can
+require, while still recovering physically meaningful charges and electrical response.
+By contrast, pairing a machine-learned short-range correction with an independently
+validated, physically parameterized polarizable multipole model sidesteps the need to
+learn electrostatics from scratch, anchoring the long-range response to a transferable,
+interpretable framework whose parameters are fixed a priori by monomer and small
+n-cluster (n = 2-6) quantum-chemical properties rather than implicitly absorbed into
+the network’s training data.
+These considerations motivate a hybrid strategy in which the physically non-local,
+self-consistent polarization response is handled by an explicit, transferable electrostatic
+model (SCME [8, 9]), while an equivariant neural network model (ex. MACE[42])
+captures the residual short-range quantum-mechanical interactions. Here we intro-
+duce SCME-MACE, which combines the Single-Center Multipole Expansion (SCME)
+polarizable force field with MACE, a state-of-the-art equivariant message-passing neu-
+ral network that encodes up to four-body atomic correlations in a single interaction
+layer, achieving high accuracy with strict O(3)-equivariance and reduced data require-
+ments relative to conventional two-body architectures. Because SCME employs no
+distributed point charges, it avoids spurious long-range Coulomb artifacts common
+to distributed-multipole models, while retaining a rigorous, transferable electrostatic
+description across gas, liquid, and solid phases.
+By uniting the physical rigor of SCME with the short-range expressivity of
+MACE, the resulting potential aims to be simultaneously accurate, interpretable, and
+4
+
+
+transferable. Quantitatively, we show that SCME-MACE reproduces reference density-
+functional-theory interaction energies for water dimers, trimers, and clusters up to
+the hexamer with sub-meV-per-atom accuracy, and that beyond the neural network’s
+finite graph-convolution cutoff its long-range behavior remains physically smooth, with
+asymptotic errors confined to within about 0.2 meV/atom, compared with underbind-
+ing artifacts of up to ∼2 meV/atom for a standard (non-augmented) MACE model.
+Cluster-averaged energy errors (n = 3–6) remain below 1.0 meV/atom with no sys-
+tematic growth with cluster size, indicating a size-consistent, transferable short-range
+correction. The model further captures the anisotropy of cluster dipole–dipole polar-
+izabilities that arises from mutual induction, with isotropic polarizabilities within 5%
+of reference values, and the infrared vibrational spectra of cyclic water clusters with
+relative errors below 3% in the intramolecular bending and stretching regions and
+mean absolute errors of 0.4–45 cm−1 for the intermolecular modes, and is addition-
+ally applied to the structural properties of liquid water and the equation of state of
+ice. In what follows, we describe the SCME-MACE framework, beginning with a brief
+overview of the SCME model [23, 24], its generalization to use geometry-dependent
+moments, the generation of training data for the MACE correction, and the validation
+of the composite SCME-MACE model for solvent simulations.
+2 Theory: Single Center Multipole Expansion
+The Single Center Multipole Expansion (SCME) model is a polarizable force field
+framework that collapses a molecule’s full electrostatic and non-bonded identity onto
+a single interaction site. In the flexible variant of the SCME model, the total energy
+is a functional of the potential, V i
+s , evaluated at each molecular COM site i, where
+s = 0, 1, 2, 3 . . . denotes the rank of the multipole-coupled potential derivative at site
+i (potential, field, field gradient, and so on), and of the internal geometry, Gi, of each
+monomer, and is given by equation 1.
+Etot[{V i
+s , Gi}] =Eelst[{V i
+s , Gi}] + Enon−elst[Gi] + Emon[Gi]
+(1)
+where the terms on the right hand side are, Eelst[{V i
+s , Gi}], the total electrostatic
+energy and the non-electrostatic terms, Enon−elst[Gi], which includes non-electrostatic
+terms such as a pair-wise repulsive (Erep, section 2.3.1) and short to intermediate
+range potential functions (for example, the C10 dispersion function mentioned in
+SCME/f [23]). Emon[Gi] is a potential function, which in the case of SCME/f [23] is a
+sum of the internal energies described by the Partridge-Schwenke [43] potential energy
+surface (PS-PES) of the water monomer. In the SCME-MACE model, the dispersion
+component is replaced by a mace-mp-0 foundation model fine-tuned via a difference
+learning approach (Emace). Concretely, the non-electrostatic term Enon−elst[Gi] of
+equation 1 is not carried over unchanged into equation 2; the analytic C10 disper-
+sion function is dropped entirely, and only the pair-wise repulsion survives, denoted
+Erep[Gi] (Section 2.3). The resulting gap left by the removed dispersion term together
+with the more general short-range residual not captured by the SCME description
+as a whole (permanent electrostatics, induction and repulsion; see Section 2.3.2) is
+5
+
+
+what the machine-learned term Emace[Gi] is trained to reproduce via difference learn-
+ing (equation 25). Emace therefore both replaces the discarded dispersion function
+and absorbs the residual short-range quantum-mechanical effects (exchange-repulsion,
+charge-penetration, correlation) that Erep and Eelst do not capture. Because Emace is
+trained on intermolecular interaction energies only, the monomer term Emon is not
+part of the learned residual, and the intramolecular energy remains that of the PS-
+type PES (Section 2.2.1). No term is double-counted between Erep and Emace: the
+SCME model depicted in equation 1 is thus modified into equation 2, representing the
+full SCME-MACE model.
+Etot[{V i
+s , Gi}] =Eelst[{V i
+s , Gi}] + Erep[Gi] + Emon[Gi] + Emace[Gi]
+(2)
+Note on dispersion: Removing the analytic dispersion term is consistent with the
+reference data used for difference learning. The training data are computed with the
+PBE functional, which, like other semi-local functionals, does not describe long-range
+dispersion: the reference interaction energies contain no −C6/r6 tail, and whatever
+dispersion-like binding PBE provides is short-ranged and therefore lies within the
+cutoff of Emace. An explicit dispersion term would thus have no counterpart in the ref-
+erence and would introduce binding that is absent from the training target. This choice
+is, however, not irreversible. If the model is trained against a reference that includes
+dispersion, such as a dispersion-corrected functional (e.g., PBE-D3) or a higher-level
+method, an explicit long-range dispersion term, for example a damped C6/C8/C10 mul-
+tipole expansion about the COM sites, can be reintroduced alongside Emace. Because
+Emace is strictly local, such a term would be required to recover the dispersion tail
+beyond the machine-learning cutoff, and it would also separate this contribution from
+the learned short-range correction rather than leaving it absorbed implicitly.
+The following sections explain in detail the current implementation of each energy
+term in equation 2.
+2.1 Electrostatics(Eelst)
+The electrostatic term can be split up into three components as given in equation 3
+Eelst[{V i
+s , Gi}] = Eperm[{V i
+s , Gi}] + Epol[{V i
+s , Gi}] + Eself[{V i
+s , Gi}]
+(3)
+accounting for the inter- and intramolecular contribution to the total electrostatic
+energy in the system. Each MM site i in the SCME model is assigned a set of
+geometry-dependent permanent multipole moments up to and including the hex-
+adecapole, M i = {µi
+α(Gi), Θi
+αβ(Gi), Ωi
+αβγ(Gi), Φi
+αβγδ(Gi)}. In addition, each site
+is assigned geometry-dependent polarizabilities, such as, dipole-dipole (αi
+α,β(Gi)),
+dipole-quadrupole (Ai
+α,βγ(Gi)), and quadrupole-quadrupole (Ci
+αβ,γδ(Gi)) polariz-
+abilities, resulting in the induced moments ∆M i
+= {∆µi
+α(Gi), ∆Θi
+αβ(Gi)}. At
+6
+
+
+Fig. 1 Standard orientation of the H2O molecule. The unitary vectors {⃗uX,⃗uY ,⃗uZ} of the local
+molecular frame define the local-to-global coordinate frame rotation matrix (see 2.2.3).
+self-consistency Eperm[{V i
+s , Gi}] and Epol[{V i
+s , Gi}] combine to give equation 4.
+Eperm+pol[{V i
+s , Gi}] = 1
+2
+NMM
+X
+i
+h
+(µi
+α(Gi) + ∆µi
+α(Gi))V i
+α(Gi)
++ (Θi
+αβ(Gi) + ∆Θi
+αβ(Gi))V i
+αβ(Gi)
++ Ωi
+αβγ(Gi)V i
+αβγ(Gi)
++ Φi
+αβγδ(Gi)V i
+αβγδ(Gi)
+i
+(4)
+The on-site self-energy (Eself) is given by equation 5 and accounts for the cost in
+energy to polarize the molecules.
+Eself[{V i
+s , Gi}] = −1
+2
+NMM
+X
+i
+
+∆µα(Gi)V i
+α(Gi) + 1
+3∆Θi
+αβ(Gi)V i
+αβ(Gi)
+
+(5)
+The induced dipole (∆µi
+α) and quadrupole (∆Θi
+αβ) moments on each molecule i are
+converged iteratively/self-consistently (SCME-SCF cycle) under the influence of the
+field of all other molecules. Given the potential field V i
+α and potential field gradient
+V i
+αβ at the center of mass of molecule i, the induced moments are given in equation
+set 6.
+∆µi
+α(Gi) = −αi
+α,β(Gi)V i
+β(Gi) −1
+3Ai
+α,βγ(Gi)V i
+βγ(Gi),
+∆Θi
+αβ(Gi) = −Ai
+γ,αβ(Gi)V i
+γ(Gi) −Ci
+γδ,αβ(Gi)V i
+γδ(Gi)
+(6)
+7
+
+
+where the external field at site i is the superposition of contributions from all other
+sites j, as given in equation 7.
+V i
+α(Gi) =
+X
+j̸=i
+h
+−T ij
+αβ
+
+µj
+β(Gj) + ∆µj
+β(Gj)
+
++ 1
+3T ij
+αβγ
+
+Θj
+βγ(Gj) + ∆Θj
+βγ(Gj)
+
+−1
+15T ij
+αβγδΩj
+βγδ(Gj) +
+1
+105T ij
+αβγδηΦj
+βγδη(Gj)
+i
+(7)
+and
+T ij = 1
+rij λ0(rij)
+is a damped zeroth-order Coulomb interaction tensor with rij the distance between
+molecules i and j, and zeroth-order damping function:
+λ0(rij) = erf(τerij)
+where τe is the electrostatic damping factor , i.e. τe ≡1/g where g is the Gaussian
+damping width used in Appendix A (equation A2); the two are the same damping
+function written in inverse-length (τe) versus length (g) form, and this identification
+is used consistently throughout. In some cases it can be beneficial to include a polar-
+ization mixing term (similar to density mixing used in practical implementation of
+KS-DFT), such that
+∆M i
+t+1 = (1 −a)∆M i
+new + a∆M i
+t; M ∈{µi
+α, Θi
+αβ}
+(8)
+where a is a mixing parameter and t is the SCF step. This has proven to stabilize the
+SCME-SCF cycle in highly symmetric arrangements of polarizable centers in periodic
+lattices. [24]
+2.2 Monomer electrostatics parameterization (Emon)
+2.2.1 Monomer potential energy surface
+The geometry-dependent monomer potential energy surface (PES) is fitted with a
+potential form closely resembling the Partridge-Schwenke PES [43] resulting in the
+expression in equation 9 where {rOHi, rHH, θHOH} = Gi.
+Emon({rOHi, rHH, θHOH}) = E({rOHi}) + E(rHH) + E({rOHi, θHOH})
+(9)
+where the terms in equation 9 are provided in equations 10, 11, and 12.
+E({rOHi}) =
+X
+i
+D
+
+e−2α(rOHi−re) −2e−α(rOHi−re)
+, rOHi = |rHi −rO|
+(10)
+E(rHH) = Ae−βrHH, rHH = |rH2 −rH1|
+(11)
+8
+
+
+Fig. 2
+Validation of the fitted potential-energy surface (Partridge-Schwenke model) for
+the H2O-monomer using reference energies obtained from PBE calculations. (a) The two-dimensional
+energy landscape is shown as a function of the OH bond length rOH and the HOH bond angle θ.
+The color map represents the fitted reference energy, while the overlaid markers indicate the sampled
+training/reference configurations used in the fit. (b) One-dimensional cut of the potential energy
+along rOH at fixed θ(= 105o), comparing the reference PBE energies with the fitted model. (c) One-
+dimensional cut of the potential energy along θ at fixed rOH (=1.13 Bohr), and comparison with
+the reference data (yellow dots). (d) Parity plot of predicted versus target energies; the dashed line
+indicates perfect agreement. The error statistics of the fit has been presented in Table 2
+E({rOHi}, θHOH) =c000 +
+Y
+i
+e−γ[(rOHi−re)2]×
+X
+abc
+cabcra
+OH1rb
+OH2(cos(θHOH) −cos(θe))c
+(12)
+9
+
+
+Fig. 3 Validation of the fitted quadrupole-quadrupole polarizability (here, Czz,zz) sur-
+face (spectral-function model) for the H2O-monomer using reference Czz,zz tensor components
+obtained from CPOL calculations. (a) The two-dimensional Czz,zz heatmap is shown as a function of
+the OH bond length rOH and the HOH bond angle θ. The color map represents the reference Czz,zz,
+while the overlaid markers indicate the sampled training/reference configurations used in the fit. (b)
+One-dimensional cut of the Czz,zz surface along rOH(= 105o) at fixed θ, comparing the reference
+Czz,zz values (black dashed line) with the three fitted models. (c) One-dimensional cut of the poten-
+tial energy along θ at fixed rOH(= 1.13 Bohr) , and comparison with the three fitted models. The
+errors for the fit presented in (b) and (c) is provided in Table 3. (d) Parity plot of predicted versus
+target values for the three models; the dashed line indicates perfect agreement. The error statistics
+for the fit are presented in Table 3
+Here, D, α, A, β, γ and the cabc are fitted parameters (additional details in section
+6, ESI). re and θe are the bond lengths and angle of the relaxed water monomer. The
+power series is limited to order 5 such that 1 ≤a + b + c ≤5 and a, b, c ≤4. The fit
+results of equation 9 are presented in Figure 2 and explained in section 4.1.
+10
+
+
+Relative percentage error (%)
+Multipole tensor
+α
+A
+C
+Φ
+Ω
+θ
+μ
+Model Group
+4-5
+6-9
+8-12
+Fig. 4 Violin plots of the relative percentage error (log scale) for the seven multipole tensor compo-
+nents (µ, θ, Ω, ϕ, α, A, C) across different model groups. The error distributions are shown for three
+model groupings based on polynomial complexity: 4–5 (teal), 6–9 (gold), and 8–12 (salmon).
+Table 1 Harmonic frequencies ν (cm−1) and IR intensities I (km mol−1) of the water monomer
+from PBE (GPAW, grid spacing 0.18 Å, corrected Hessian, see Section S6 of the ESI) and from SCME
+(fitted monomer PES and dipole surface), at the respective relaxed geometries. ∆= νSCME −νPBE.
+PBE
+SCME
+Mode
+ν
+I
+ν
+I
+∆, cm−1 (%)
+H–O–H bend
+1592.1
+68.1
+1627.7
+68.5
++35.6 (+2.2)
+Symmetric stretch
+3719.4
+2.3
+3714.1
+2.0
+−5.3 (−0.1)
+Antisymmetric stretch
+3821.4
+51.3
+3812.5
+38.8
+−8.9 (−0.2)
+2.2.2 Flexible permanent and polarizable moments
+The dipole moment and polarizability surfaces (see Section 3) are evaluated using
+electronic structure calculations performed in GPAW [44] combined with the CPOL
+package [45], which applies finite point-charge perturbations to extract response prop-
+erties . The resulting property surfaces are mapped to monomer geometries using
+spectral expansions following the functional form of Loboda et al. [46]:
+Mαβ...η({rOH1, rOH2, θHOH}) = m000,αβ...η +
+X
+a,b,c
+mabc,αβ...η(∆s1)a(∆s2)b(∆s3)c (13)
+where the symmetry-adapted coordinates (∆s1, ∆s2, ∆s3) are defined in terms of the
+internal bond displacement coordinates ∆rOHi and angular displacement ∆θHOH:
+11
+
+
+∆rOHi = rOHi −rref
+(i = 1, 2)
+(14)
+∆s1 = ∆rOH1 + ∆rOH2
+√
+2
+(15)
+∆s2 = ∆rOH1 −∆rOH2
+√
+2
+(16)
+∆s3 = θHOH −θref
+(17)
+Here, rref and θref represent the reference OH bond length and HOH bond
+angle corresponding to the relaxed geometry of the H2O monomer optimized with
+the chosen exchange-correlation (XC) functional (e.g., PBE). Equations 14-17 are
+indicative of a symmetric triatomic system. Extension of the same to asymmetric
+triatomic/triatomic-like systems (Ex. HCN, HNO, CH3OH (where -CH3 is considered
+as a single unit, hence triatomic-like)) is presented in section S4 in the ESI.
+The expansion parameters mabc,αβ...η are determined by fitting the power series
+to the generated multipole moment surfaces (see section 3.2) using three distinct
+constraint sets on the polynomial indices (a, b, c). These constraints are parameterized
+by the tuple (Cmax, Csum) such that:
+0 ≤a + b + c ≤Csum,
+a, b, c ≤Cmax
+(18)
+The constraints (Cmax, Csum) used in this work are, (4, 5), (6, 9) and (8, 12).
+Figures 4 and 3 present the model fit comparisons across all components and a focused
+analysis of the Czz,zz component, respectively (Details are in explained section 4.1).
+2.2.3 Local to global frame transformation
+Since the moment and polarizability tensor mappings (via the spectral functions, see
+section 2.2.2) are rotationally invariant, and CPOL [45] computes these tensors in
+the molecule’s local coordinate frame (see Sections 3.2), the transformation of their
+components from the local frame to the global frame must be performed explicitly.
+All components are mapped with respect to the local frame of the H2O molecule
+based on the bisector axis [23]. The local frame of the i-th H2O molecule is defined
+by the unit vectors uiC, where C ∈{X, Y, Z} denotes the type of unit vector and c
+denotes its Cartesian component. Figure 1 illustrates the principal vectors that define
+the standard orientation of the H2O molecule. The uiC
+c
+vectors are used to construct
+the rotation matrix as given in equation 19.
+Ri =
+
+
+uiX
+x
+uiX
+y
+uiX
+z
+uiY
+x
+uiY
+y
+uiY
+z
+uiZ
+x
+uiZ
+y
+uiZ
+z
+
+
+(19)
+Given the rotation matrix the flexible moment and polarizability matrices are
+rotated into the global reference frame for each COM site i using equation 20.
+M i
+α...η({rOH1, rOH2, θHOH}) = Ri
+κα . . . Ri
+σηM i′
+κ...σ({rOH1, rOH2, θHOH})
+(20)
+12
+
+
+where the primed tensor M i′
+κ...σ denotes the moment/polarizability components as
+computed by CPOL in the molecule’s local frame (Section 2.2.2), prior to rotation.
+2.3 Non-electrostatic energy term
+2.3.1 Repulsion
+A Born-Mayer-type potential is used [47], in which the pair-wise repulsion is
+represented using equation 21.
+Erep =
+n
+X
+i=1
+n
+X
+j<i
+Aαiαj
+rep
+r−kαiαj
+ij
+e−hαiαj rij,
+(21)
+where the atom types are αi, αj ∈{O, H}. The non-electrostatic parameters
+Aαβ
+rep, kαβ, hαβ are defined separately for each pair type αβ ∈{OO, OH, HH}. The
+SCME model containing the electrostatics, monomer and the repulsive energy terms
+was initially parameterized using the PBE energy dataset as described in section
+Datasets and fitting (see section 3). The error in the SCME model energy prediction
+with respected to the DFT reference energy (using PBE), is corrected by using a differ-
+ence learning approach utilizing an equivariant neural network (here, the mace-mp-0
+class of foundation models is used).
+2.3.2 Equivariant graph neural-net (EGNN) correction
+The short-range energy correction is represented by an equivariant neural network,
+i.e., an E(3)-equivariant graph neural network in which atoms are treated as nodes of
+a molecular graph and edges connect pairs of atoms. One example of such an archi-
+tecture is the Message Passing Atomic Cluster Expansion (MACE) model [42]. In
+this framework, rotational and translational symmetries are built directly into the
+network architecture through tensor-valued features that transform according to irre-
+ducible representations of the three-dimensional rotation group. Consequently, the
+predicted energies are invariant, whereas the predicted forces transform equivariantly,
+under global translations and rotations of the system. In a MACE-like implementa-
+tion, information about the local chemical environment is propagated along graph
+edges through equivariant message updates, while higher-order correlations between
+neighbouring atoms are encoded using learnable tensor-valued basis functions. This
+allows the model to capture complex many-body effects, such as cooperative hydrogen
+bonding and exchange-correlation contributions, using a compact and data-efficient
+representation. Because the network operates on local neighbourhoods and respects
+the underlying symmetry constraints, it naturally extends to systems of different sizes
+and geometries without requiring ad hoc descriptors or hand-crafted features (for
+example, a Lennard-Jones dispersion function).
+In this work, an equivariant neural network (here, the mace-mp-0 class of models)
+serves as a flexible, short-range correction layered on top of the physically motivated
+polarizable force field (SCME), which handles electrostatics, induction and the short-
+range pairwise repulsion. SCME provides an explicit and transferable description of
+permanent electrostatics and self-consistent induction, together with a pairwise repul-
+sion; it contains no dispersion term (see the note on dispersion above), while the neural
+13
+
+
+network is tasked only with learning the residual short-range interactions that are not
+captured by the long-range model. During inference, the total energy and total forces
+are decomposed additively according to Eqs. (22) and (23), respectively:
+Etotal = ESCME + EMACE
+(22)
+Ftotal = FSCME + FMACE
+(23)
+where ESCME = Eelst+Erep+Emon is the SCME energy, i.e. equation 2 without Emace.
+Here Eelst captures the permanent electrostatic and self-consistent induction energy
+from static multipoles (up to hexadecapole) and anisotropic polarizabilities referenced
+to the molecular center of mass, Erep is the short-range pairwise repulsion, and Emon is
+the intramolecular energy. The reference data are intermolecular interaction energies,
+Eint
+DFT = EDFT
+n
+−
+n
+X
+i=1
+EDFT
+mon (Gi),
+(24)
+where EDFT
+n
+is the DFT energy of the n-molecule cluster and EDFT
+mon (Gi) is the DFT
+energy of monomer i, isolated but held at its distorted geometry Gi in the cluster.
+Accordingly, EMACE is trained as a delta-learning correction to the SCME interaction
+energy,
+EMACE = Eint
+DFT −(ESCME −Emon) = Eint
+DFT −(Eelst + Erep) ,
+(25)
+The reference data are PBE-level interaction energies of (H2O)n clusters (n = 2–
+6), and each training label is the total residual of equation 25 for one cluster, so no
+monomer term enters the learned correction. At inference, however, EMACE is evalu-
+ated on the whole system and is not constrained to vanish for an isolated molecule.
+We therefore checked its effect on the monomer: for an isolated water molecule,
+SCME-MACE-L reproduces the vibrational frequencies of the standalone PS-type
+PES to within 0.1%, so the learned correction leaves the intramolecular surface essen-
+tially unchanged. The forces FSCME/MACE are analytical derivatives of ESCME/MACE.
+This decomposition targets short-range exchange-repulsion, charge-penetration, and
+residual correlation effects not captured by SCME, while avoiding double-counting
+of long-range electrostatics and polarization. The resulting hybrid potential retains
+the interpretability and transferability of SCME while achieving near-first-principles
+accuracy for condensed-phase configurations through the data-driven short-range
+correction.
+3 Dataset generation, fitting and inference
+3.1 Computational details
+All DFT calculations such as monomer potential energy surfaces, water cluster
+intermolecular interaction energies, geometry optimization, IR spectra calculation,
+14
+
+
+were performed using the grid-based projector augmented wave code [44] (GPAW-
+v26.7.0) with the PBE exchange-correlation functional unless stated otherwise. Unless
+otherwise stated the GPAW calculations used a grid-spacing, density and energy con-
+vergence cutoff of 0.18 Å, 10−8 [e/a5
+0], and 10−8 [eV ] were used respectively. Latest
+release of the official GPAWs soft (non-norm conserving) PAW setups are used, where
+the 1s2 core electrons of the oxygen are frozen.
+Liquid water: radial distribution functions and self-diffusion. Bulk liquid
+water was simulated in the NV T ensemble under three-dimensional periodic bound-
+ary conditions. Initial velocities were drawn from a Maxwell–Boltzmann distribution
+at T = 300 K, and the net centre-of-mass momentum was removed. The temperature
+was controlled with a Langevin thermostat (friction coefficient γ = 0.01 fs−1), and
+the equations of motion were integrated with a time step of 0.5 fs. Simulations with
+SCME-MACE-L and MACE-M were run under the same conditions for 100 ps start-
+ing from a thermalized PBE trajectory, with frames saved at every step. The last 40ps
+were taken for analysis.
+The oxygen–oxygen radial distribution function, gOO(r), was computed from these
+trajectories. Self-diffusion coefficients were obtained from the mean-squared displace-
+ment (MSD) of the oxygen atoms over a window of equal length, 14.3 ps, taken from
+the end of each trajectory: the last 1432 frames (10 fs apart) of the SCME-MACE-L
+trajectory and the last 73 frames (200 fs apart) of the MACE-M and DFT trajectories.
+Positions were unwrapped across the periodic boundaries using minimum-image dis-
+placements between consecutive frames, and the drift of the oxygen centre of mass was
+removed. The MSD, averaged over all oxygen atoms and time origins, was computed
+with an FFT algorithm, and D was obtained from a linear fit of MSD(t) = 6Dt + c
+between 2 and 7 ps (up to half of the window length). Within this window the local
+exponent α = d ln MSD/d ln t is still below 1 (0.47, 0.61 and 0.34 for DFT, SCME-
+MACE-L and MACE-M), partly because of the cage contribution c, so the fitted values
+are effective short-time diffusion coefficients, suitable for comparing the three methods
+rather than converged long-time values. Fits to the two halves of each window differ
+by up to 0.05×10−9 m2 s−1, which we take as the statistical uncertainty. No finite-size
+(Yeh–Hummer) correction was applied.
+Energy-volume curves:
+To assess the thermodynamic stability and equation of
+state of the ice structures, energy-volume curves were constructed by applying isotropic
+volume expansions and compressions within a range of ±1.5% relative to the equi-
+librium volume. For each strained configuration, static single-point density functional
+theory (DFT) calculations were performed using GPAW with a grid spacing of h = 0.18
+Åand the PBE exchange-correlation functional. Electronic iterations were converged
+using the Davidson eigensolver, with tolerance thresholds set to 10−6 eV for both total
+density and eigenstates. The interaction energy per unit cell (Einteraction) as a function
+of cell volume V was evaluated according to:
+Einteraction(V ) = Eice(V ) −96 × Emonomer
+(26)
+where Eice(V ) is the total potential energy of the 96-molecule ice supercell at volume
+V , and Emonomer denotes the DFT energy of an isolated, fully relaxed ground-state
+water monomer computed using the same electronic structure parameterization.
+15
+
+
+3.2 Dataset generation
+3.2.1 Monomer dataset
+To generate the energy and multipole tensor surfaces for different monomer configura-
+tions, the OH bond lengths (rOH) were varied systematically from 0.55 Å (≈1.04 a0)
+to 1.55 Å (≈2.93 a0) in steps of 0.05 Å (≈0.094 a0). Simultaneously, the θHOH angle
+was varied from 55o to 175o in increments of 5o, resulting in a total of 9600 differ-
+ent molecular geometries. This represents the coarse grid of point used as a dataset
+for finding the optimal spectral function (given in equation 13). For fitting the energy
+surface (equation 9), an additional fine grid surrounding the minimum-energy config-
+uration was created, in which both OH bond lengths were varied from r0
+OH −0.1 Å
+(≈0.189 a0) to r0
+OH + 0.1 Å in steps of 0.02 Å (≈0.038 a0), and the angle was var-
+ied from θ0
+HOH −0.1◦to θ0
+HOH + 0.1◦in steps of 0.02◦. This yields 11 values for each
+coordinate and hence 113 = 1331 additional configurations. This is done to improve
+the fit near the minimum energy configurations. The optimized values of the OH bond
+length (r0
+OH) and the HOH angle (θ0
+HOH) were obtained using the BFGS algorithm
+with a maximum-force tolerance of 0.001 eV/Å (≈1.94 × 10−5 Eh/a0). With the PBE
+exchange–correlation functional, the optimized values are r0
+OH = 0.971 Å (≈1.835 a0)
+and θ0
+HOH = 104.14◦. The molecular orientation is then fixed as given in figure 1.
+The PES and spectral function plots (reference data and the fits associated with it)
+is presented in Figure 2 and Figure 3 respectively and is detailed in section 2.2.1 and
+2.2.2.
+3.2.2 Intermolecular energy dataset
+The training data for fitting the SCME-model and MACE-based correction were gen-
+erated from GPAW simulations of water clusters ranging from dimers to hexamers.
+The dataset comprises of 28 000 configurations [48]. The dimer configurations were
+taken from scans of the dimer potential energy surface, and the trimer configurations
+from the MB-pol trimer training set. The tetramer, pentamer and hexamer config-
+urations were sampled from NVT molecular dynamics simulations of the respective
+clusters, using the same simulation parameters as for the liquid (Section 3.1).
+For each configuration, the reference DFT interaction energy (Eint
+DFT) was calcu-
+lated by subtracting the monomer energies (distorted) for each cluster from the total
+energy of the cluster, as defined in equation 24. The SCME water potential with-
+out the Emace component and without the monomer term, i.e. the SCME interaction
+energy Eelst + Erep, was fitted to the full dataset of 28 000 configurations. The fitting
+resulting in finding the optimal parameters for each component:
+1. For Eelst : The optimal electrostatic damping parameter (τe) was obtained.
+2. Fo Erep: The optimal non-electrostatic parameters Aαβ
+rep, kαβ, hαβ were obtained
+The multipoles in the Eelst term were parameterized using the spectral functions
+(Equation 13). For the fitting procedure (using the chemfit package [49]) the loss,
+based on the per-atom error, was calculated as given in equation 27.
+16
+
+
+L =
+Nconf
+X
+conf
+Eint
+DFT −(Erep + Eelst)
+Natoms
+2
+(27)
+3.3 ∆-learning approach using equivariant neural networks
+To account for short-range many-body quantum effects that are not captured by the
+SCME interaction energy (Eelst and Erep), a machine-learned correction ∆Emace(Gi)
+represented by an E(3)-equivariant MACE neural network (here, mace-mp-0 founda-
+tion model) is used.
+3.3.1 ∆-learning dataset
+For each configuration G in the reference dataset, containing the same 28 000 config-
+urations as in the preceding section, the residual is calculated as given in equation 25,
+i.e. as the total residual interaction energy of each cluster. The network is fine-tuned
+by taking the residual energies for each configuration as the reference data. For the
+training dataset we employ three disjoint extended-XYZ files (80%/10%/10% data
+split) containing residual labels ( energy=<value> in the comment line): train.xyz is
+used to optimise the network parameters, val.xyz is used for on-the-fly validation and
+early stopping, and test.xyz provides an independent benchmark of the final model.
+3.3.2 Model details
+Rather than initializing with random weights, the publicly available mace-mp-0
+foundation models were selected as the starting point. All model parameters were
+subsequently fine-tuned on our residual dataset, evaluating small, medium, and large
+architectures. This strategy leverages the chemically broad prior encoded in the foun-
+dation model while allowing the network to specialise to the specific short-range
+correlations missing from SCME. The optimisation is carried out with a learning rate
+of 10−3 and batch sizes of 64 (training) and 32 (validation), over a maximum of 500
+epochs with an early-stopping patience of 50 validation evaluations to avoid overfit-
+ting. To improve robustness and generalization of the resulting potential we employ
+stochastic weight averaging, activated in the later stages of training, and maintain an
+exponential moving average of the network parameters with decay factor 0.99. The
+atomic reference energies E0(Z) are re-estimated on our dataset, which reduces initial
+systematic offsets in the residual targets, and we use an adaptive optimiser with gra-
+dient clipping to ensure numerically stable updates. Details of the models are given in
+Table S3. The derivation of the centre-of-mass cutoffs shown in Figure 5 is described
+in Section S3, and the resulting values are listed in Table S2.
+4 Results and discussion
+4.1 Monomer parameterization
+To rigorously evaluate the accuracy and transferability of the monomer parameteriza-
+tions for energy (using Partridge–Schwenke, see section 2.2.1) and multipoles (using
+17
+
+
+4.9023 Å
+C2v (Out-of-Plane)
+Ci
+Cs
+C2v (In-plane)
+5.4956 Å
+5.1321 Å
+6.4406 Å
+7.0647 Å
+6.6450 Å
+Fig. 5 Interaction energy and error distribution for four H2O dimer configurations.
+(Top) Structures of the C2v (out-of-plane, OP), Ci, Cs and C2v (in-plane, IP) dimers; dashed
+lines indicate the intermolecular contacts. (Main) Interaction energy as a function of centre-of-
+mass (COM) distance for each configuration (colour-coded as in the top row), computed with DFT
+(solid lines), SCME-MACE-L (dashed lines) and standard MACE-M (dotted lines). Shaded bands
+mark the cutoff transition region of each model, expressed as a COM distance (see Section S3 of
+the ESI): 4.90–5.50 Å for SCME-MACE-L (grey) and 6.44–7.06 Å for MACE-M (light red). Vertical
+dashed lines mark the COM distance corresponding to each model’s cutoff, 5.13 Å for SCME-MACE-
+L (black) and 6.65 Å for MACE-M (dark red). (Insets) Distributions of the per-atom energy error,
+∆E = (EDFT −Emodel)/6 (meV atom−1), for each configuration over the points shown in the main
+panel, for SCME-MACE-L (top row) and MACE-M (bottom row), split at each model’s own cutoff
+distance (left: below; right: at or beyond). Negative values indicate underbinding relative to DFT.
+Horizontal bars indicate the mean and extrema.
+spectral functions, see section 2.2.2), we analysed the comparison plots (figures 2 and
+3), the error statistics (tables 2 and 3) and the error distributions (figure 4).
+The fitted monomer PES (figure 2), constructed using the Partridge–Schwenke
+functional form, reproduces the reference DFT energies (figure 2(a)) closely across
+the configuration space spanned by the two O–H bond lengths (rOH, figure 2(b))
+and the H–O–H bond angle (θ, figure 2(c)). The one-dimensional cross-sections along
+rOH and θ overlap almost perfectly with the reference points, with root-mean-square
+errors (RMSEs) of 4.78 × 10−3 eV and 6.86 × 10−3 eV, respectively (table 2). Over all
+configurations, the energy parity plot (0–35 eV, figure 2(d)) lies tightly along the ideal
+18
+
+
+y = x line, with an RMSE of 6.73 × 10−3 eV, a maximum absolute error of 0.059 eV
+and R2 = 0.999998.
+Table 2 Error statistics of the fitted PBE monomer energy surface (equation 9) with respect to
+the reference PBE energies, for the two one-dimensional cuts and for all configurations. Errors ε are
+defined as predicted minus reference and are given in eV; R2 is the coefficient of determination.
+Subset
+min |ε|
+max |ε|
+RMSE
+R2
+Cut along rOH
+rOH = 1.04 a0, θ = 105.0◦
+5.63 × 10−5
+1.28 × 10−2
+4.78 × 10−3
+0.999998
+Cut along θ
+rOH = 1.04 a0 and 1.13 a0
+1.77 × 10−4
+1.58 × 10−2
+6.86 × 10−3
+0.999978
+All configurations
+4.67 × 10−7
+5.90 × 10−2
+6.73 × 10−3
+0.999998
+In contrast, the representation of polarizability response properties (Czz,zz,
+figure 3) depends strongly on the order of the spectral-function expansion, (lmax, lsum).
+The low-order model (4, 5) (teal) shows pronounced systematic deviations along
+the angular coordinate θ because it fails to capture the non-linear inflection points
+(figure 3(b)); along this cut it reaches an RMSE of 0.66 a5
+0 and only R2 = 0.71 (table 3).
+The intermediate (6, 9) (gold) and high-order (8, 12) (salmon) models progressively
+resolve these features, reducing the RMSE along θ to 0.17 a5
+0 (R2 = 0.980) and 0.041 a5
+0
+(R2 = 0.999), respectively. The same trend holds over all configurations, where the
+RMSE decreases from 0.74 to 0.18 to 0.068 a5
+0, so that the (8, 12) parameter set closely
+follows the reference across the entire target domain (10–90 a5
+0, figure 3(d)).
+Table 3 Error statistics of the fitted quadrupole–quadrupole polarizability Czz,zz (spectral-function
+model) relative to the reference PBE (CPOL) values along the one-dimensional cuts and for all
+configurations of Fig. 3. Errors are defined as predicted minus reference and are given in a5
+0; R2 is
+the coefficient of determination.
+Slice along θ (Fig. 3b): rOH = 1.04 a0 and 1.13 a0
+Clmax,sum
+min |ε|
+max |ε|
+RMSE
+R2
+(4, 5)
+4.973325 × 10−2
+1.132702
+6.569942 × 10−1
+0.705891
+(6, 9)
+3.793390 × 10−3
+3.146625 × 10−1
+1.703143 × 10−1
+0.980235
+(8, 12)
+3.155595 × 10−3
+6.092480 × 10−2
+4.113604 × 10−2
+0.998847
+Slice along rOH (Fig. 3c): θ = 105.0◦, other bond fixed at rOH = 1.04 a0
+Clmax,sum
+min |ε|
+max |ε|
+RMSE
+R2
+(4, 5)
+1.754065 × 10−4
+6.865869 × 10−1
+2.548616 × 10−1
+0.997265
+(6, 9)
+6.740759 × 10−4
+4.346521 × 10−1
+1.198697 × 10−1
+0.999395
+(8, 12)
+4.096810 × 10−4
+1.539684 × 10−1
+4.363759 × 10−2
+0.999920
+All configurations (Fig. 3d)
+Clmax,sum
+min |ε|
+max |ε|
+RMSE
+R2
+(4, 5)
+1.849487 × 10−5
+6.610114
+7.423392 × 10−1
+0.994471
+(6, 9)
+4.461761 × 10−7
+2.100681
+1.753760 × 10−1
+0.999691
+(8, 12)
+2.514191 × 10−7
+1.008229
+6.819670 × 10−2
+0.999953
+This trend is further corroborated by the log-scale violin plots of relative per-
+centage errors across all seven multipole tensors (figure 4). Increasing the expansion
+19
+
+
+order systematically lowers the median relative errors by several orders of magnitude,
+from typical low-order errors exceeding 10–100% to well below 1% for the high-order
+group, while tightly compressing the spread of the error distribution. Together, these
+results establish an accurate and balanced parameterization of both the monomer
+electrostatics and the response properties. The electrostatic term (equation 3) of the
+SCME-MACE model is parameterized using the PES (equation 9) and the spectral
+functions (equation 13).
+4.2 Small clusters
+To test the accuracy and transferability of the MACE correction to the SCME model
+(refered to as SCME-MACE-L), it is systematically bench-marked across a hierarchy of
+water systems. This allows us to isolate how local structural cutoffs and explicit long-
+range electrostatics impact energy and property surfaces from small molecular scales
+to extended structures. The following sections evaluate these models across isolated
+cluster systems (dimers, intermediate trimers, and larger cluster aggregates), conclud-
+ing with an analysis of their vibrational spectra and dielectric properties. Since the
+MACE-MP-0 class of models has three variants (small, medium, and large), to select
+the appropriate models to benchmark against DFT data, each variant was trained on
+three datasets: (1) full dataset: containing 27, 749 datapoints with a repulsive (posi-
+tive energy) region spanning from a minimum energy of −0.1135 eV up to a maximum
+of 3.9703 eV (mean of −0.0149 eV), (2) 200 meV dataset: containing 27, 438 data-
+points where all datapoints with energy per atom greater than 0.1999 eV above the
+minimum were excluded, and (3) a 30 meV dataset: containing 22, 422 datapoints
+where all datapoints with energy per atom greater than 0.0300 eV above the minimum
+were excluded. The distribution of datapoints in the provided energy ranges of all
+three systems is given in Figure S1 in the ESI. The models (small, medium and large,
+with and without SCME component) were tested on the test-set obtained from the
+full dataset, where the F1 score (calculated using an error threshold of 1 meV on the
+full-dataset, see section S2 "F1 score calculation" in ESI) was used to determine the
+best model. Based on the results presented in Table S1, ESI, SCME + l-mace (refered
+as SCME-MACE-L) is selected as the optimal classification model for the 200 meV
+dataset. Specifically, SCME-MACE-L achieves a superior F1 score of 0.9738, outper-
+forming MACE-M (from the class of pure MACE models), which records an F1 score
+of 0.9301.
+4.2.1 Dimer systems
+To evaluate the short- and long-range behaviour of the SCME-MACE-L model, we
+computed the interaction-energy profiles of four water-dimer configurations, C2v (out-
+of-plane, OP), Ci, Cs and C2v (in-plane, IP), as a function of the centre-of-mass (COM)
+separation using DFT, SCME-MACE-L and the baseline MACE-M model (Fig. 5).
+Each model’s cutoff is expressed as a COM distance (see Section S3 of the ESI): 5.13 Å
+for SCME-MACE-L (mace-mp0-large based), with a transition region of 4.90–5.50 Å
+(grey band), and 6.65 Å for MACE-M (mace-mp0-medium), with a transition region of
+20
+
+
+6.44–7.06 Å (light-red band). The insets show, for each configuration, the distribution
+of the per-atom error, ∆E/atom, below and beyond each model’s own cutoff.
+Near the potential minima (∼2.9–3.3 Å), SCME-MACE-L is nearly indistinguish-
+able from DFT for all four configurations and reproduces the DFT ordering of binding
+strengths (Cs > Ci > C2v-OP > C2v-IP). MACE-M recovers the same ordering but
+underbinds, most visibly for C2v-OP (by ∼10 meV) and Cs (by ∼8 meV). The dif-
+ference between the two models becomes more pronounced at longer range. Because
+MACE-M is strictly local, its interaction energies decay to zero (and for Ci slightly
+overshoot it) on approaching the cutoff and remain flat beyond it, even though the
+DFT interaction energies are still about −8 to −12 meV at 7 Å. Consequently, MACE-
+M shows broad error distributions below its cutoff (≈−2.8 to +0.7 meV/atom) and a
+systematic underbinding of ≈−0.5 to −2.4 meV/atom beyond it, largest for the two
+C2v configurations. SCME-MACE-L, in contrast, continues to capture the long-range
+attraction through the explicit SCME multipole electrostatics and induction, so its
+energy curves pass smoothly through the cutoff region and follow the DFT tails for all
+four configurations. Its errors remain within ≈−0.9 to +0.5 meV/atom below the cut-
+off and within ≈−0.3 to +0.2 meV/atom beyond it, despite a machine-learning cutoff
+∼1.5 Å shorter than that of MACE-M. Over the range shown, the residual long-range
+error of SCME-MACE-L is therefore roughly an order of magnitude smaller than that
+of MACE-M and changes sign with configuration (slight underbinding for the C2v
+geometries, slight overbinding for Ci), rather than reflecting a truncation artefact.
+4.2.2 Trimer systems
+To evaluate the physical consistency of the potential energy surface across extended
+spatial regimes, interaction energy profiles for the water trimer systems were calcu-
+lated. This analysis was conducted to examine how the potential energy surface (PES)
+changes for molecular configurations within the nearest-neighbor cutoff radius. The
+center-of-mass of the first and third molecules (rCM1,rCM3) was fixed at three dis-
+tinct separations: 6 Å (where all atoms lie within the first cutoff radius), 10 Å (where
+all atoms are reachable within two cutoff radii), and 20 Å (where at least one monomer
+remains outside the bounds of the cutoff radii); and the PES is calculated (using
+SCME-MACE-L and MACE-M) as a result of moving the COM of the second molecule
+(rCM2) between rCM1 and rCM3 in a straight line and bench-marked against reference
+density functional theory (DFT) calculations (Fig. 6). At a compact configuration of
+6 Å (Fig. 6a), both MACE-M and SCME-MACE-L models exhibit excellent quantita-
+tive agreement with the reference DFT profile, accurately capturing the short-range
+repulsive wall and the potential minimum. However, as the spatial separation expands
+to intermediate (10 Å, Fig. 6b) and long-range scales (20 Å, Fig. 6c), MACE-M dis-
+plays non-physical energy plateaus and fails to capture the true energy decay due
+to the finite local cutoff radius inherent to its architecture (Figure 6b). In contrast,
+SCME-MACE-L effectively recovers the long-range electrostatics, maintaining contin-
+uous energy variations and closely matching the qualitative trend and magnitude of
+the reference DFT calculations across all extended separations.
+21
+
+
+4.2.3 Cluster systems
+Energy calculations: To assess the size dependence of the residual energy errors,
+we evaluated both models on water clusters with n = 3–6 molecules and analysed the
+absolute interaction-energy error per atom, |∆E|/Natoms, relative to the DFT refer-
+ence. Figure 7(a) shows the resulting distributions for MACE-M and SCME-MACE-L
+on a logarithmic scale, and the corresponding statistics are listed in Table S4. Both
+models give small errors throughout: the MAE is at most 0.71 meV/atom, and the
+median at most 0.56 meV/atom. SCME-MACE-L, however, achieves a lower MAE
+and a lower median than MACE-M at every cluster size, with non-overlapping 95%
+confidence intervals in all cases. The MAE is reduced by 35% for the trimer (0.456
+vs. 0.705 meV/atom), by 22–23% for the tetramer and pentamer, and by 10% for the
+hexamer (0.318 vs. 0.354 meV/atom). The improvement concerns the whole distribu-
+tion rather than only its mean: the interquartile range of SCME-MACE-L lies between
+0.11 and 0.58 meV/atom, compared with 0.13 to 0.99 meV/atom for MACE-M. The
+main exception is a small number of trimer configurations for which SCME-MACE-L
+gives errors of up to 87.6 meV/atom, compared with a maximum of 5.5 meV/atom
+for MACE-M. Errors above 30 meV/atom arise exclusively from configurations on the
+repulsive part of the PES (Figure S3), which lie far above the energies sampled at
+ambient conditions. For all other cluster sizes, the maximum errors of the two models
+are comparable (1.6–2.0 meV/atom). With increasing cluster size, the per-atom errors
+of both models decrease from the trimer to the pentamer and then level off, with no
+sign of error accumulation up to the hexamer. This indicates that the learned many-
+body corrections transfer consistently across cluster sizes, and that combining SCME
+with MACE improves, rather than compromises, the accuracy of the short-range
+description.
+Force calculations: The force accuracy was assessed in the same way, using the
+absolute errors of the individual Cartesian force components, |∆F| = |Fmodel −FDFT|,
+with the x, y and z components of all H and O atoms over all configurations pooled
+into one distribution per cluster size (Figure 7(b) and Table S5). For both models, the
+errors remain at a similar level across all cluster sizes, with MAEs between 14.9 and
+20.6 meV/Å and medians between 10.2 and 14.3 meV/Å, again without systematic
+growth with cluster size. The comparison between the two models is more nuanced
+than for the energies. SCME-MACE-L gives a lower median force error at every cluster
+size, clearly so for the trimer and tetramer (10.15 vs. 13.02 and 10.52 vs. 12.80 meV/Å)
+and marginally for the pentamer and hexamer (by about 0.2 meV/Å). Its MAE, how-
+ever, is lower only for the tetramer (14.92 vs. 16.00 meV/Å), indistinguishable from
+that of MACE-M for the trimer, and 1.7–2.0 meV/Å higher for the pentamer and hex-
+amer. This difference between median and mean reflects a heavier upper tail of the
+SCME-MACE-L distribution: its maximum errors exceed those of MACE-M at every
+cluster size, most strongly for the trimer (1649 vs. 429 meV/Å), and for the pentamer
+and hexamer its upper quartile is also higher. SCME-MACE-L therefore predicts the
+forces of typical configurations at least as accurately as MACE-M, while a minority
+of configurations carry larger errors. These outliers are likely to arise from the same
+compressed, repulsive configurations responsible for the largest energy errors, which
+are rarely visited during MD at ambient conditions.
+22
+
+
+6Å
+10Å
+20Å
+rCM1--rCM2 distance
+rCM1--rCM2 distance
+rCM1--rCM2 distance
+a)
+b)
+c)
+Fig. 6 Interaction energy profiles for the water trimer system: Comparison of interaction
+energies (Einteraction in eV) calculated using reference DFT (black), standard MACE-M (blue), and
+SCME-MACE-L (orange) as a function of the center-of-mass distance between the first two water
+molecules (rCM1–rCM2 distance in Å) across three distinct spacings between the first and third
+molecule: (a) 6 Å, (b) 10 Å, and (c) 20 Å. Schematic representations below each plot display
+the corresponding trimer geometric configurations and overall span distances. Scatter points denote
+single-point evaluation data, while dashed lines are provided as visual guides.
+Table 4 Comparison of directional (µx, µy, µz) and isotropic (µiso) dipole moment
+components calculated (in a.u.) via SCME (PBE) and GPAW (PBE) for water clusters
+(H2O)n.
+SCME (PBE)
+GPAW (PBE)
+(H2O)n
+µx
+µy
+µz
+µiso
+µx
+µy
+µz
+µiso
+Monomer
+0.5299
+-0.3512
+0.3172
+0.7105
+0.5298
+-0.3510
+0.3171
+0.7102
+Dimer
+-1.0119
+0.0343
+-0.0030
+1.0125
+-1.0258
+0.0340
+-0.0029
+1.0264
+Trimer
+0.1333
+0.1615
+-0.5237
+0.5640
+0.1372
+0.1556
+-0.5255
+0.5649
+Tetramer
+-0.0780
+-0.0497
+0.0452
+0.1029
+-0.0740
+-0.0439
+0.0399
+0.0949
+Pentamer
+0.1068
+-0.1139
+-0.2857
+0.3256
+0.1096
+-0.1027
+-0.2913
+0.3278
+Hexamer
+-0.8399
+0.3425
+-0.3719
+0.9803
+-0.8881
+0.3821
+-0.4047
+1.0480
+Multipole tensor calculations: Because its electrostatic component is described by
+SCME, SCME-MACE-L can also predict electrostatic properties explicitly. Tables 4
+and 5 compare the dipole moments (µ) and dipole–dipole polarizabilities (α) obtained
+with SCME against PBE reference values for water clusters (H2O)n, n = 1–6.
+SCME reproduces the PBE dipole moments closely in both magnitude and direc-
+tion (Table 4). For the monomer, the magnitude agrees to within 0.03% (0.7105
+vs. 0.7102 a.u.). For the dimer to pentamer, the absolute deviations remain below
+0.014 a.u.: the dimer is 1.4% too small (1.0125 vs. 1.0264 a.u.), and the trimer and
+pentamer agree to within 0.7%. The tetramer shows a larger relative deviation of 8.5%
+(0.1029 vs. 0.0949 a.u.), but this corresponds to only 0.008 a.u.: its net dipole is small
+23
+
+
+n = 3
+n = 4
+n = 5
+n = 6
+1e-06
+1e-05
+0.0001
+0.001
+0.01
+0.1
+1
+10
+100
+1000
+|ΔE| / Natoms (meV/atom)
+MACE-M
+SCME-MACE-L
+5.50
+8e-05
+87.6
+8.7e-05
+2.04
+0.00022
+1.88
+0.00027
+1.57
+4.9e-06
+1.89
+2.6e-05
+1.98
+3.7e-05
+1.74
+2.2e-05
+a)
+Water Cluster Size (n)
+n = 3
+n = 4
+n = 5
+n = 6
+Water Cluster Size (n)
+1e-06
+1e-05
+0.0001
+0.001
+0.01
+0.1
+1
+10
+100
+1000
+10000
+100000
+|ΔF| (meV/Å)
+MACE-M
+SCMEMACE-L
+429
+1.2e-05
+125
+3.7e-05
+162
+5.5e-05
+212
+7e-06
+1649
+0.00018
+205
+0.00026
+286
+3.8e-05
+525
+6.2e-05
+b)
+Fig. 7 Energy and force errors of MACE-M and SCME-MACE-L for water clusters
+(H2O)n, n = 3–6. (a) Absolute interaction-energy error per atom, |∆E|/Natoms (meV/atom), with
+one value per configuration. (b) Absolute force-component error, |∆F| = |Fmodel −FDFT| (meV/Å),
+pooling the x, y and z components of all H and O atoms over all configurations of a given cluster size.
+Both panels use a logarithmic scale, with MACE-M in light blue (left) and SCME-MACE-L in dark
+blue (right). The violin shapes show the error distributions, the thin vertical line spans the minimum
+to maximum error, the thick bar marks the interquartile range, the white tick the median and the
+white diamond the mean (MAE). The numbers above and below each violin give the maximum and
+minimum error, respectively. For both quantities the bulk of the two distributions is similar, while
+SCME-MACE-L shows larger maximum errors, most notably for the trimer, which arise from a small
+number of outlying configurations.
+Table 5 Eigenvalues (λ1 ≤λ2 ≤λ3), isotropic part αiso = 1
+3
+P
+k λk, and anisotropy
+∆α =
+ 1
+2
+
+(λ1 −λ2)2 + (λ2 −λ3)2 + (λ3 −λ1)2	1/2 of the dipole–dipole polarizability
+tensors of water clusters (H2O)n, in atomic units (e2a2
+0E−1
+h ). Both sets of tensors were
+obtained by finite differences of the total cluster dipole with respect to a uniform external
+field, αab = [µa(+F ˆeb) −µa(−F ˆeb)]/2F, at the same PBE-relaxed geometries. For SCME,
+the self-consistent induced moments are solved in the field; the MACE term has no field
+dependence. Eigenvalues are independent of the coordinate frame.
+SCME (finite field)
+GPAW (PBE, finite field)
+(H2O)n
+λ1
+λ2
+λ3
+αiso
+∆α
+λ1
+λ2
+λ3
+αiso
+∆α
+Monomer
+10.71
+10.73
+10.87
+10.77
+0.15
+10.70
+10.73
+10.87
+10.77
+0.16
+Dimer
+20.38
+20.50
+25.55
+22.14
+5.12
+20.28
+20.94
+24.80
+22.01
+4.23
+Trimer
+28.95
+36.38
+36.46
+33.93
+7.47
+28.57
+35.29
+35.47
+33.11
+6.82
+Tetramer
+37.52
+50.56
+50.75
+46.28
+13.14
+37.08
+48.13
+48.31
+44.50
+11.14
+Pentamer
+46.60
+64.60
+64.80
+58.67
+18.10
+46.22
+60.82
+61.00
+56.01
+14.68
+Hexamer
+65.00
+66.76
+71.97
+67.91
+6.28
+62.88
+64.62
+69.19
+65.56
+5.65
+because the molecular dipoles largely cancel in the cyclic arrangement, which magni-
+fies the relative error. The largest absolute deviation occurs for the hexamer, whose
+dipole SCME underestimates by 6.5% (0.9803 vs. 1.0480 a.u.). In all cases, the SCME
+and PBE dipole vectors point in nearly the same direction, with angles between them
+24
+
+
+of at most 2.2◦. The deviations therefore reflect small differences in magnitude rather
+than in orientation.
+The cluster polarizabilities in Table 5 provide a direct test of the self-consistent
+mutual induction in SCME. The monomer tensor is almost isotropic (∆α ≈0.15 a.u.),
+so a cluster polarizability approximated as the sum of rotated monomer tensors would
+also be nearly isotropic. The pronounced anisotropy of the cluster tensors therefore
+arises from the coupling between the induced dipoles of neighbouring molecules. For
+the monomer, SCME reproduces the PBE eigenvalues to within 0.1%. For the clusters,
+it reproduces the characteristic eigenvalue pattern of PBE: one enhanced eigenvalue
+in the dimer; one reduced and two nearly degenerate, enhanced eigenvalues in the
+cyclic trimer, tetramer and pentamer, consistent with an out-of-plane and two in-plane
+principal directions; and a much less anisotropic tensor for the hexamer (∆α = 6.28
+vs. 5.65 a.u.).
+SCME does, however, overestimate the strength of the coupling. In the cyclic clus-
+ters, the out-of-plane eigenvalue λ1 agrees with PBE to within 1.3%, whereas the two
+in-plane eigenvalues are too large by 2.8–3.1% in the trimer, 5.0% in the tetramer and
+6.2% in the pentamer. In the dimer, the enhanced eigenvalue is 3.0% too large while
+λ2 is 2.1% too small, and in the hexamer all three eigenvalues are overestimated by
+3.3–4.0%. As a result, αiso is overestimated by 0.6–4.7% and ∆α by 9.5–23%, with the
+largest deviations for the tetramer and pentamer. Per molecule, the PBE polarizabil-
+ity increases from 10.77 a.u. in the monomer to at most 11.20 a.u. in the pentamer,
+an enhancement of 4%, whereas SCME reaches 11.73 a.u., an enhancement of 9%.
+Because the monomer tensor is reproduced to within 0.1%, this deviation must origi-
+nate in the intermolecular coupling rather than in the monomer polarizability surface.
+Two plausible causes are insufficient damping of the induced fields at hydrogen-bond
+distances, since the damping parameter τe was fitted to interaction energies only, and
+the absence in SCME of the exchange (Pauli) confinement that reduces the molecu-
+lar polarizability in DFT. The full SCME and PBE tensors and an analysis of their
+principal axes are given in Section S5 and Table S6 of the SI.
+IR spectra: The system dipole (µsys) obtained from the SCME-MACE-L model can
+be used to predict the IR spectrum of the system. To assess the accuracy of the model
+in capturing vibrational dynamics (compared with DFT and MACE-M as a baseline),
+and the normalized infrared (IR) spectra (compared with the normalized DFT IR
+spectra) of cyclic water clusters (n = 3, 4, and 5) calculated using SCME-MACE-L, are
+shown in ESI Tables (Tables S7–S9) and Figure 8 (b-d). The PBE reference frequencies
+were obtained from finite-difference Hessians on the same 0.18 Å grid as all other DFT
+data. Because the grid breaks translational and rotational invariance (the egg-box
+effect), the uncorrected Hessians contain spurious rigid-body modes between 383i and
+215 cm−1 that mix with the intermolecular modes. We therefore imposed the acoustic
+sum rule and charge neutrality on the Hessians and dipole derivatives and projected
+out translations and rotations, for the monomer and the clusters alike (Section S6
+of the ESI). The monomer spectra and frequencies are compared in Figure 8(a) and
+Table 1.
+Across all cluster sizes, SCME-MACE-L reproduces the DFT spectra (Figure 8(b–
+d)) in all three spectral regions. In the O–H stretching region (3000–4000 cm−1), it
+25
+
+
+0
+500
+1000
+1500
+2000
+2500
+3000
+3500
+4000
+Wavenumber (cm
+1)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Normalized Intensity (a.u.)
+SCME-MACE-L
+DFT
+0
+500
+1000
+1500
+2000
+2500
+3000
+3500
+4000
+Wavenumber (cm
+1)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Normalized Intensity (a.u.)
+SCME-MACE-L
+DFT
+0
+500
+1000
+1500
+2000
+2500
+3000
+3500
+4000
+Wavenumber (cm
+1)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Normalized Intensity (a.u.)
+SCME-MACE-L
+DFT
+0
+500
+1000
+1500
+2000
+2500
+3000
+3500
+4000
+Wavenumber (cm
+1)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Normalized Intensity (a.u.)
+SCME-MACE-L
+DFT
+a)
+b)
+d)
+c)
+Fig. 8 Infrared (IR) spectra of the water monomer and clusters. Normalized IR intensities
+as a function of wavenumber (cm−1) calculated with SCME-MACE-L (200 meV dataset, blue) and
+with PBE density functional theory (DFT, red) for (a) the water monomer, (b) cyclic trimer, (c) cyclic
+tetramer and (d) cyclic pentamer. Each spectrum is normalized to its most intense band. The insets
+show the corresponding structures (O red, H white; dotted lines indicate hydrogen bonds). The DFT
+spectra are computed from the corrected Hessians (see text and ESI). SCME-MACE-L reproduces
+the DFT band positions across the O–H stretching, H–O–H bending and librational regions, including
+the red shift of the hydrogen-bonded O–H stretch with increasing cluster size, while overestimating
+the relative intensities of the weaker bands of the clusters.
+captures the progressive red shift and intensity enhancement of the hydrogen-bonded
+O–H stretch with cluster size [50]. In PBE, the two strong IR-active hydrogen-bonded
+stretches move from 3412–3422 cm−1 in the trimer to 3190–3194 cm−1 in the tetramer
+and 3120–3128 cm−1 in the pentamer, and SCME-MACE-L places them within +27,
+−8 and −6 cm−1 of these values, respectively. Only the lowest, weakly IR-active
+hydrogen-bonded stretch of each cluster is too high, by 39–58 cm−1. This progres-
+sive softening mirrors the empirical relationship established by Libowitzky between
+hydrogen-bond strength and the O–H stretching frequency [50], and it emerges here
+26
+
+
+from the self-consistent polarization of the SCME multipoles without fixed-charge
+corrections [42, 51]. The free O–H stretches are underestimated by 18–37 cm−1 (0.5–
+1.0%), compared with 5–9 cm−1 for the monomer (Table 1), so the cluster environment
+softens the free O–H bonds slightly more in SCME-MACE-L than in PBE.
+The H–O–H bending modes are overestimated by 26–44 cm−1 (1.6–2.8%). This off-
+set is inherited from the monomer: the fitted PES places the monomer bend 36 cm−1
+(2.2%) above PBE (Table 1). The hydrogen-bond-induced blue shift of the bend rel-
+ative to the monomer is reproduced to within about 10 cm−1: it is +7 to +30, +6 to
++56 and +5 to +67 cm−1 in PBE for the trimer, tetramer and pentamer, and +11
+to +29, +14 to +52 and +9 to +57 cm−1 in SCME-MACE-L. In the far-infrared and
+librational region (oscillation or hindered rotation, < 1100 cm−1), which is governed
+by the shallow intermolecular potential, the mean absolute deviations from PBE are
+12, 6 and 14 cm−1 for the trimer, tetramer and pentamer, with a largest deviation
+of 45 cm−1. SCME-MACE-L therefore describes the intermolecular hydrogen-bond
+potential of these clusters as accurately as the intramolecular one.
+A detailed tabulation of the vibrational modes predicted using SCME-MACE-L
+and MACE-M (baseline) and their comparison with the PBE modes is presented in
+Tables S7–S9 for the water trimer, tetramer and pentamer. Both models reproduce the
+intermolecular modes with similar accuracy (mean absolute deviations of 6–14 cm−1
+for SCME-MACE-L and 6–13 cm−1 for MACE-M). In the bending region, MACE-M
+underestimates the frequencies by 55–74 cm−1 (3.5–4.5%), whereas SCME-MACE-
+L overestimates them by 26–44 cm−1 (1.6–2.8%). For the hydrogen-bonded O–H
+stretches, which are most sensitive to the many-body polarization, SCME-MACE-L is
+clearly more accurate, with mean absolute deviations of 13–37 cm−1 compared with
+42–70 cm−1 for MACE-M, which overestimates them by 25–95 cm−1. MACE-M is
+more accurate for the free O–H stretches (1–22 cm−1, compared with 19–35 cm−1 for
+SCME-MACE-L).
+Electrostatic potential plots: Figure 9 compares the electrostatic potential (ESP)
+from the QM reference and from the MM model, evaluated on the molecular surface
+of the water dimer, trimer and tetramer. In all three cases the QM and MM potentials
+are visually almost indistinguishable: the MM model reproduces both the sign and
+the spatial distribution of the ESP, including the positive and negative lobes of the
+dimer and the uniformly negative potential surrounding the trimer. The magnitude
+of the potential decreases markedly with cluster size, from ∼10−4 for the dimer and
+trimer to ∼10−5 for the tetramer. This is consistent with the increasingly symmetric
+arrangement of the water molecules, in which the individual molecular dipoles largely
+cancel and the ESP becomes dominated by higher-order multipole contributions.
+The relative difference between the two potentials (right column) is smallest for
+the dimer, with a maximum deviation of about 1%. It is considerably larger for the
+trimer and tetramer, reaching up to about 19% and 10%, respectively. These larger
+relative errors should be interpreted in light of the much smaller absolute potentials of
+the larger clusters: because the reference ESP is close to zero, small absolute discrep-
+ancies translate into large relative deviations. In all three systems the difference varies
+smoothly across the surface, appearing as broad bands rather than localised features
+around individual atoms. This suggests that the residual error comes from a slight
+27
+
+
+misrepresentation of the overall low-order multipole moments of the cluster, such as
+the orientation or magnitude of the net dipole, rather than from errors in the local
+charge distribution. Overall, the MM model captures the electrostatic environment of
+the clusters well, with the largest relative deviations confined to regions where the
+potential itself is weak.
+4.3 Liquid
+Radial distribution function: To assess quantitatively how well the machine-
+learning potentials reproduce the structure of liquid water at 300 K, we compared the
+radial distribution functions (RDFs) obtained with SCME-MACE-L and MACE-M
+against reference RDFs from DFT NVT (Figure 10 (a)). The resulting goodness-of-fit
+statistics are summarized in Table 6. The SCME-MACE-L model demonstrates excep-
+tional agreement, achieving a very low root mean square error (RMSE) of 0.02782, a
+mean absolute error (MAE) of 0.01621, and near-perfect correlation metrics with an
+R2 score of 0.99858 and a Pearson r of 0.99939. In comparison, while the MACE-M
+model also shows strong overall correlation (R2 = 0.97114 and Pearson r = 0.98663), it
+exhibits higher error margins, including an RMSE of 0.12550 and a maximum absolute
+error (MaxAE) reaching 0.73349.
+Table 6 Goodness-of-fit statistics for the evaluated models versus the DFT
+reference data.
+Model
+RMSE
+MAE
+MaxAE
+R2 Score
+Pearson r
+SCME-MACE-L
+0.02782
+0.01621
+0.12498
+0.99858
+0.99939
+MACE-M
+0.12550
+0.05757
+0.73349
+0.97114
+0.98663
+Self-diffusion coefficient: Figure 10(b) shows the oxygen MSD obtained with
+SCME-MACE-L, MACE-M and DFT over the last 14.3 ps of each trajectory, together
+with the self-diffusion coefficients obtained from linear fits over a common window from
+2 to 7 ps. For all three methods, the MSD rises steeply during the first ∼0.3 ps, the
+ballistic regime, and then reaches about 0.3 Å2, which corresponds to rattling of each
+molecule within the cage formed by its neighbours. With SCME-MACE-L and DFT,
+the molecules escape this cage and the MSD grows nearly linearly between 2 and 7 ps,
+giving D = 0.159 × 10−9 m2 s−1 for SCME-MACE-L and D = 0.143 × 10−9 m2 s−1 for
+DFT. The two values agree to about 10%, which is within the estimated uncertainty of
+±0.05×10−9 m2 s−1. With MACE-M, by contrast, the MSD grows only slowly beyond
+the cage plateau (local exponent α = 0.34, compared with 0.61 for SCME-MACE-L
+and 0.47 for DFT), and the resulting D = 0.066 × 10−9 m2 s−1 is less than half of
+the DFT value. MACE-M water is therefore markedly more glassy, consistent with
+the over-structured first coordination shell seen in its gOO(r) (Figure 10(a)). All three
+values are well below the experimental 2.3 × 10−9 m2 s−1 at 298 K. Since the DFT
+reference itself shows this behaviour, the slow dynamics originate from the PBE func-
+tional, which is known to over-structure liquid water and slow its dynamics at ambient
+temperature [52], rather than from the machine-learning models. The Langevin ther-
+mostat (γ = 0.01 fs−1), which was used in all three simulations, is expected to reduce
+28
+
+
+D only modestly and does not affect the comparison between the methods. Because
+the windows are short and the local exponents are still below 1, these values are
+effective short-time diffusion coefficients; longer trajectories would be needed for con-
+verged values. SCME-MACE-L therefore reproduces the diffusive dynamics of its DFT
+reference, whereas MACE-M underestimates them substantially.
+4.4 Solid
+Third-order Birch–Murnaghan fits to the energy–volume curves of ice Ih (Figure 11
+and Table 7) show clear differences between the models in the volumetric and elastic
+response of the crystal. The DFT (PBE) reference gives an equilibrium volume of
+V0 = 10.24 Å3/atom, a bulk modulus of B0 = 13.96 GPa and a pressure derivative of
+B′ = 5.29. Both machine-learning potentials underestimate the equilibrium volume,
+MACE-M by 4.9% (9.74 Å3/atom) and SCME-MACE-L by 4.1% (9.82 Å3/atom), and
+both place the energy minimum about 5 meV/atom below the DFT value (−0.2164
+and −0.2166 vs. −0.2112 eV/atom). The two models differ mainly in the stiffness of the
+lattice. MACE-M is too stiff: it overestimates the bulk modulus by 35.6% (18.93 GPa)
+and its pressure derivative by 52.9% (B′ = 8.09), so that the lattice also stiffens too
+rapidly under compression. SCME-MACE-L instead underestimates the bulk modulus
+by 21.8% (10.91 GPa) and its pressure derivative by 32.9% (B′ = 3.55), giving a
+somewhat too soft lattice that also stiffens too slowly under compression. SCME-
+MACE-L thus reproduces the DFT equilibrium volume, bulk modulus and pressure
+derivative more closely than MACE-M, although neither model captures the elastic
+response of ice Ih to better than about 20–35%.
+Table 7 Equation-of-state parameters of ice Ih obtained from third-order Birch–Murnaghan fits:
+minimum energy E0, equilibrium volume V0, bulk modulus B0 and its pressure derivative B′. Values
+in parentheses are the deviations from DFT (PBE): absolute for E0 (meV/atom) and relative for V0,
+B0 and B′.
+Model
+E0 (eV/atom)
+V0 (Å3/atom)
+B0 (GPa)
+B′
+DFT (PBE)
+−0.2112
+10.24
+13.96
+5.29
+MACE-M
+−0.2171 (−5.9)
+9.74 (−4.9%)
+18.93 (+35.6%)
+8.09 (+52.9%)
+SCME-MACE-L
+−0.2159 (−4.7)
+9.82 (−4.1%)
+10.91 (−21.8%)
+3.55 (−32.9%)
+5 Conclusion and Outlook
+We have introduced SCME-MACE, a hybrid potential for water that combines the
+single-centre multipole expansion (SCME), a polarizable force field with geometry-
+dependent multipole moments up to the hexadecapole and self-consistently induced
+dipoles and quadrupoles, with an equivariant MACE network fine-tuned from the
+mace-mp-0 foundation model. The two components have clearly separated roles.
+SCME describes permanent electrostatics and many-body induction explicitly and
+without a distance cutoff, while the MACE correction is trained by difference learning
+29
+
+
+to capture only the residual short-range interactions. As a result, long-range electro-
+statics are not double counted, and the model retains the physical interpretability of
+SCME.
+At the monomer level, the flexible energy and multipole surfaces reproduce the
+PBE reference closely. The Partridge–Schwenke energy surface reaches an RMSE of
+1.96 × 10−2 eV, and the highest-order spectral-function expansion brings the median
+relative errors of all seven multipole and polarizability tensors below 1%. Building
+on this foundation, SCME-MACE-L reproduces DFT interaction energies of water
+dimers, trimers and clusters up to the hexamer with sub-meV-per-atom accuracy. For
+every cluster size it achieves a lower mean error than a purely local MACE model,
+and its errors do not grow with cluster size.
+A key observation is the physically correct behaviour of SCME-MACE beyond
+the range of the neural network. Although its machine-learning cutoff is about 1.5 Å
+shorter than that of MACE-M, SCME-MACE-L follows the DFT interaction-energy
+tails of the water dimers smoothly through and beyond the cutoff region. Its residual
+long-range errors are roughly an order of magnitude smaller than those of the purely
+local model. The trimer scans show the same picture: SCME-MACE-L recovers the
+long-range energy variation at separations of up to 20 Å, where a purely local model
+can only produce a flat energy plateau. This shows that the explicit SCME electrostat-
+ics carry the long-range physics, allowing the learned component to remain compact
+and strictly local.
+Because the electrostatics are explicit, SCME-MACE also provides direct access
+to electrostatic observables. Cluster dipole moments agree closely with DFT. The
+self-consistent cluster polarizabilities reproduce the anisotropy that arises from inter-
+molecular coupling, including the orientation of the principal axes. SCME does,
+however, overestimate the induction-driven enhancement, so that isotropic polarizabil-
+ities exceed PBE by up to 5% and the anisotropy by up to 23%. Refining the damping
+of the induced fields at hydrogen-bond distances is a natural next step. The electro-
+static potential on the molecular surfaces of small clusters is reproduced in both sign
+and spatial distribution. The infrared spectra derived from the model capture the size-
+dependent red shift and intensity enhancement of the hydrogen-bonded O–H stretch,
+as well as the H–O–H bending band, with intramolecular frequencies within 3% of
+DFT and intermolecular modes within 0.5–45 cm−1 on average. These results extend
+to the condensed phase. For liquid water, SCME-MACE lowers the RMSE relative to
+the DFT reference by a factor of about 4.5 compared with MACE-M. For ice-Ih, it
+gives a closer description of the equation of state, most notably of the bulk modulus.
+Taken together, these results show that anchoring a machine-learned short-range
+correction to an independently parameterized, polarizable multipole model is a promis-
+ing route to potentials that are accurate, physically grounded and interpretable at the
+same time. A particularly attractive application is polarizable QM/MM embedding.
+Because the SCME component represents each solvent molecule by explicit multipole
+moments and polarizabilities, the MM environment can respond self-consistently to
+the electron density of a quantum-mechanical region and polarize it in return. The
+close agreement of the model’s electrostatic potential and dipole moments with DFT,
+together with its anisotropic cluster polarizabilities, suggests that SCME-MACE can
+30
+
+
+provide a realistic electrostatic environment for solutes treated quantum mechanically,
+while the MACE correction supplies accurate short-range solvent–solvent interactions
+at low cost. The framework is also modular: the electrostatic model is parameterized
+from monomer properties, and the neural network learns only what the physical model
+leaves out. It can therefore be retrained on higher-level reference data and extended to
+other solvents and solute–solvent mixtures, as well as to interfaces and electrochemi-
+cal environments, where an explicit and transferable electrostatic response is essential.
+Ongoing work will apply SCME-MACE to the thermodynamic, structural and dielec-
+tric properties of liquid water and to polarizable QM/MM simulations of solvated
+systems.
+Acknowledgments.
+We thank Prof. Marko Melander for fruitful discussions. This
+work was supported by the Icelandic Research Fund, project grant no. 2410644.
+Computer resources, data storage, and user support were provided by the Icelandic
+Research e-Infrastructure (IREI), funded by the Icelandic Infrastructure Fund.
+Declarations
+• Funding: This work was supported by the Icelandic Research Fund, project
+grant no. 2410644. Computer resources, data storage, and user support were pro-
+vided by the Icelandic Research e-Infrastructure (IREI), funded by the Icelandic
+Infrastructure Fund.
+• Competing interests: The authors have no relevant financial or non-financial
+interests to disclose.
+• Ethics approval: Not applicable.
+• Consent to participate: Not applicable.
+• Consent for publication: Not applicable.
+• Availability of data and materials: GITLAB repo, Zenodo repo [48]
+• Code availability: Will be added before full submission.
+• Authors’ contributions: Not applicable.
+Appendix A
+Damped Interaction Tensors
+Potentials and gradients in terms of the interaction tensors will diverge when r →0,
+resulting in what is commonly known as the polarization catastrophe – as coined
+by Thole [19]. In order to avoid this, tensor damping functions are included in the
+formulation. Effectively, the functions smear out the point moments and describe a
+screened interaction as the electron densities start to overlap.
+Common choices include Thole type [19] damping functions [53–55] – based
+on an exponential decay description of point charges – or a normalized Gaussian
+description[56]. A more comprehensive comparison damping functions is beyond the
+scope of this work but can be found elsewhere.[53, 54, 57] Gaussian type damping
+functions are used in this work.
+31
+
+
+In SCME the Coulomb interaction tensors which couples the MM sites internally
+are damped using
+T ij,d = 1
+r λ0(r)
+(A1)
+where r = |rj −ri|, and
+λ0(r) = erf
+r
+g
+
+(A2)
+e.g. corresponding to normalized Gaussian type damping [56]. The damping function
+subscript denotes the order of the tensor it applies to (s = {0, 1, 2, 3 . . . }). Evaluating
+the gradient results in
+T ij,d
+α
+= −rα
+r3 λ1(r)
+(A3)
+T ij,d
+αβ =3rαrβ
+r5 λ2(r) −δαβ
+r3 λ1(r)
+(A4)
+...
+It is easy to show that starting from equation (A2) the next order damping function
+– in the series of orders {1, 2, 3, 4 . . . } – can be evaluated as
+λk(r) = λk−1(r) −
+r
+2k −1
+∂
+∂rλk−1(r)
+(A5)
+The complete set of damped interaction tensors describing all electrostatic
+interactions in the SCME-MACE model are then:
+T ij,d
+α
+= −rα
+r3 λ1(r)
+(A6)
+T ij,d
+αβ = 3rαrβ
+r5 λ2(r) −δαβ
+r3 λ1(r)
+(A7)
+T ij,d
+αβγ = −15rαrβrγ
+r7
+λ3(r)
++ 3
+r5 (rαδβγ + rβδαγ + rγδαβ) λ2(r)
+(A8)
+T ij,d
+αβγδ =105rαrβrγrδ
+r9
+λ4(r)
+−15
+r7
+
+rαrβδγδ+rαrγδβδ+rαrδδβγ
++rβrγδαδ+rβrδδαγ+rγrδδαβ
+
+λ3(r)
++ 3
+r5 (δαβδγδ + δαγδβδ + δαδδβγ) λ2(r)
+(A9)
+T ij,d
+αβγδϵ = −945rαrβrγrδrϵ
+r11
+λ5(r)
++105
+r9
+
+rαrβrγδδϵ+rαrβrδδγϵ+rαrβrϵδγδ+rαrγrδδβϵ+rαrγrϵδβδ
++rαrδrϵδβγ+rβrγrδδαϵ+rβrγrϵδαδ+rβrδrϵδαγ+rγrδrϵδαβ
+
+λ4(r)
+32
+
+
+−15
+r7
+
+
+rαδβγδδϵ+rαδβγδγϵ+rαδβϵδγδ+rβδαγδδϵ+rβδαδδγϵ
++rβδαϵδγδ+rγδαβδγϵ+rγδαδδβϵ+rγδαϵδβδ+rδδαβδγϵ
++rδδαγδβϵ+rδδαϵδβγ+rϵδαβδγδ+rϵδαγδβδ+rϵδαδδβγ
+
+λ3(r).
+(A10)
+Appendix B
+Long Range Electrostatics
+References
+[1] Bedrov, D., Piquemal, J.-P., Borodin, O., MacKerell, A.D.J., Roux, B., Schröder,
+C.: Molecular dynamics simulations of ionic liquids and electrolytes using polar-
+izable force fields. Chemical Reviews 119(13), 7940–7995 (2019) https://doi.
+org/10.1021/acs.chemrev.8b00763 https://doi.org/10.1021/acs.chemrev.8b00763.
+PMID: 31141351
+[2] Jing, Z., Liu, C., Cheng, S.Y., Qi, R., Walker, B.D., Piquemal, J.-P., Ren, P.:
+Polarizable force fields for biomolecular simulations: Recent advances and applica-
+tions. Annual Review of Biophysics 48, 371–394 (2019) https://doi.org/10.1146/
+annurev-biophys-070317-033349
+[3] Halgren, T.A., Damm, W.: Polarizable force fields. Current Opinion in Structural
+Biology 11(2), 236–242 (2001) https://doi.org/10.1016/S0959-440X(00)00196-2
+[4] Shi, Y., Ren, P., Schnieders, M., Piquemal, J.-P.: Polarizable force fields for
+biomolecular modeling. In: Reviews in Computational Chemistry vol. 28, pp.
+51–86. Wiley, ??? (2015). https://doi.org/10.1002/9781118889886.ch2 . https:
+//hal.sorbonne-universite.fr/hal-01114184
+[5] Cisneros, G.A., Wikfeldt, K.T., Ojamäe, L., Lu, J., Xu, Y., Torabifard, H.,
+Bartók, A.P., Csányi, G., Molinero, V., Paesani, F.: Modeling molecular interac-
+tions in water: From pairwise to many-body potential energy functions. Chem.
+Rev. 116(13), 7501–7528 (2016) https://doi.org/10.1021/acs.chemrev.5b00644
+[6] Yu, H., Van Gunsteren, W.F.: Accounting for polarization in molecular simula-
+tion. Comput. Phys. Commun. 172(2), 69–85 (2005)
+[7] Lopes, P.E., Roux, B., MacKerell, A.D.: Molecular modeling and dynamics studies
+with explicit inclusion of electronic polarizability: theory and applications. Theor.
+Chem. Acc. 124(1-2), 11–28 (2009)
+[8] Batista, E.: Development of a New Water-Water Interaction Potential and
+Applications to Molecular Processes in Ice. University of Washington, ??? (1999)
+[9] Wikfeldt, K.T., Batista, E.R., Vila, F.D., Jónsson, H.: A transferable h2o inter-
+action potential based on a single center multipole expansion: Scme. Phys. Chem.
+Chem. Phys. 15, 16542 (2013)
+[10] Burnham, C.J., Xantheas, S.S.: Development of transferable interaction models
+33
+
+
+for water. i. prominent features of the water dimer potential energy surface. J.
+Chem. Phys. 116(4), 1479–1492 (2002)
+[11] Fanourgakis, G.S., Xantheas, S.S.: The flexible, polarizable, thole-type interaction
+potential for water (ttm2-f) revisited. J. Phys. Chem. A 110(11), 4100–4106
+(2006)
+[12] Fanourgakis, G.S., Xantheas, S.S.: Development of transferable interaction poten-
+tials for water. v. extension of the flexible, polarizable, thole-type model potential
+(ttm3-f, v. 3.0) to describe the vibrational spectra of water clusters and liquid
+water. J. Chem. Phys. 128(7), 074506 (2008)
+[13] Burnham, C., Anick, D., Mankoo, P., Reiter, G.: The vibrational proton potential
+in bulk liquid water and ice. J. Chem. Phys. 128(15), 154519 (2008)
+[14] Medders, G.R., Babin, V., Paesani, F.: A critical assessment of two-body and
+three-body interactions in water. J. Chem. Theory Comput. 9(2), 1103–1114
+(2013)
+[15] Babin, V., Medders, G.R., Paesani, F.: Toward a universal water model: First
+principles simulations from the dimer to the liquid phase. J. Phys. Chem. Lett.
+3(24), 3765–3769 (2012)
+[16] Millot, C., Soetens, J.-C., Martins Costa, M.T.C., Hodges, M.P., Stone, A.J.:
+Revised anisotropic site potentials for the water dimer and calculated properties.
+The Journal of Physical Chemistry A 102(4), 754–770 (1998) https://doi.org/10.
+1021/jp972578+ https://doi.org/10.1021/jp972578+
+[17] Kumar,
+R.,
+Wang,
+F.-F.,
+Jenness,
+G.R.,
+Jordan,
+K.D.:
+A
+second
+gen-
+eration
+distributed
+point
+polarizable
+water
+model.
+The
+Journal
+of
+Chemical Physics 132(1), 014309 (2010) https://doi.org/10.1063/1.3276460
+https://doi.org/10.1063/1.3276460
+[18] Gilmore,
+R.A.J.,
+Dove,
+M.T.,
+Misquitta,
+A.J.:
+First-principles
+many-
+body
+nonadditive
+polarization
+energies
+from
+monomer
+and
+dimer
+calcu-
+lations only: A case study on water. Journal of Chemical Theory and
+Computation 16(1), 224–242 (2020) https://doi.org/10.1021/acs.jctc.9b00819
+https://doi.org/10.1021/acs.jctc.9b00819. PMID: 31769980
+[19] Thole, B.T.: Molecular polarizabilities calculated with a modified dipole interac-
+tion. Chem. Phys. 59(3), 341–350 (1981) https://doi.org/10.1016/0301-0104(81)
+85176-2
+[20] Jónsson, E.Ö., Dohn, A.O., Jónsson, H.: Polarizable embedding with a trans-
+ferable H2O potential function I: Formulation and tests on dimer. Journal of
+Chemical Theory and Computation 15(12), 6562–6577 (2019)
+34
+
+
+[21] Dohn, A.O., Jónsson, E.Ö., Jónsson, H.: Polarizable embedding with a transfer-
+able H2O potential function II: Application to (H2O)n clusters and liquid water.
+Journal of Chemical Theory and Computation 15(12), 6578–6587 (2019)
+[22] Naserifar, S., Goddard, W.A.: The quantum mechanics-based polarizable force
+field for water simulations. The Journal of Chemical Physics 149(17) (2018)
+[23] Jónsson, E.Ö., Rasti, S., Galynska, M., Meyer, J., Jónsson, H.: Transferable
+potential function for flexible h2o molecules based on the single-center multi-
+pole expansion. Journal of Chemical Theory and Computation 18(12), 7528–7543
+(2022) https://doi.org/10.1021/acs.jctc.2c00598
+[24] Myneni, H., Jónsson, E.Ö., Jónsson, H., Dohn, A.O.: Polarizable force field
+for acetonitrile based on the single-center multipole expansion. The Journal of
+Physical Chemistry B 126(45), 9339–9348 (2022)
+[25] Babin, V., Leforestier, C., Paesani, F.: Development of a “first principles” water
+potential with flexible monomers: Dimer potential energy surface, vrt spectrum,
+and second virial coefficient. J. Chem. Theory Comput. 9(12), 5395–5403 (2013)
+[26] Babin, V., Medders, G.R., Paesani, F.: Development of a “first principles” water
+potential with flexible monomers. ii: Trimer potential energy surface, third virial
+coefficient, and small clusters. J. Chem. Theory Comput. 10(4), 1599–1607 (2014)
+[27] Medders, G.R., Babin, V., Paesani, F.: Development of a “first-principles” water
+potential with flexible monomers. iii. liquid phase properties. J. Chem. Theory
+Comput. 10(8), 2906–2910 (2014)
+[28] Behler, J., Parrinello, M.: Generalized neural-network representation of high-
+dimensional potential-energy surfaces. Phys. Rev. Lett. 98, 146401 (2007) https:
+//doi.org/10.1103/PhysRevLett.98.146401
+[29] Bartók, A.P., Payne, M.C., Kondor, R., Csányi, G.: Gaussian approximation
+potentials: The accuracy of quantum mechanics, without the electrons. Phys. Rev.
+Lett. 104, 136403 (2010) https://doi.org/10.1103/PhysRevLett.104.136403
+[30] Behler, J.: Four generations of high-dimensional neural network potentials. Chem-
+ical Reviews 121(16), 10037–10072 (2021) https://doi.org/10.1021/acs.chemrev.
+0c00868 https://doi.org/10.1021/acs.chemrev.0c00868. PMID: 33779150
+[31] Xu, K., Liang, T., Xu, N., Ying, P., Chen, S., Wei, N., Xu, J., Fan, Z.: NEP-
+MB-pol: a unified machine-learned framework for fast and accurate prediction of
+water’s thermodynamic and transport properties. npj Computational Materials
+11(1), 279 (2025) https://doi.org/10.1038/s41524-025-01777-1
+[32] Maxson,
+T.,
+Szilvási,
+T.:
+Transferable
+water
+potentials
+using
+equiv-
+ariant
+neural
+networks.
+The
+Journal
+of
+Physical
+Chemistry
+Letters
+35
+
+
+15(14),
+3740–3747
+(2024)
+https://doi.org/10.1021/acs.jpclett.4c00605
+https://doi.org/10.1021/acs.jpclett.4c00605. PMID: 38547514
+[33] Wang, G., Wang, C., Zhang, X., Li, Z., Zhou, J., Sun, Z.: Machine learning
+interatomic potential: Bridge the gap between small-scale models and realistic
+device-scale simulations. iScience 27(5), 109673 (2024) https://doi.org/10.1016/
+j.isci.2024.109673
+[34] Parker, I.J., Hoffmann, M.J., Baldwin, W.J., Han, S., Gupta, S., Fong, K.D.,
+Michaelides, A., Schran, C., De, S., Csányi, G.: False Metallization in Short-
+Ranged Machine Learned Interatomic Potentials (2026). https://arxiv.org/abs/
+2603.04228
+[35] Cheng, B.: Latent ewald summation for machine learning of long-range inter-
+actions. npj Computational Materials 11(1), 80 (2025) https://doi.org/10.1038/
+s41524-025-01577-7
+[36] Lambros, E., Lambrakis, M., Paesani, F.: How good are polarizable and flexi-
+ble models for water: Insights from a many-body perspective. The Journal of
+Chemical Physics 153, 060901 (2020) https://doi.org/10.1063/5.0017590
+[37] Liang, Q., Yang, J.: Polarizable water model with ab initio neural net-
+work dynamic charges and spontaneous charge transfer. arXiv preprint (2024)
+arXiv:2410.19445 [physics.chem-ph]
+[38] Fu, X., Wu, Z., Wang, W., Xie, T., Keten, S., Gomez-Bombarelli, R., Jaakkola,
+T.: Forces are not enough: Benchmark and critical evaluation for machine learn-
+ing force fields with molecular simulations. Transactions on Machine Learning
+Research (2023). Survey Certification
+[39] Ji, Y., Liang, J., Xu, Z.: Accurate learning of long-range interatomic potentials
+by incorporating the sum-of-gaussians module with the cartesian atomic cluster
+expansion. The Journal of Chemical Physics 164(2), 024109 (2026)
+[40] Ko, T.W., Finkler, J.A., Goedecker, S., Behler, J.: A fourth-generation high-
+dimensional neural network potential with charge equilibration. Nature Commu-
+nications 12(1), 398 (2021)
+[41] Kim, D., Cheng, B.: Long-range electrostatics for machine learning interatomic
+potentials is easier than we thought. The Journal of Chemical Physics 164(6),
+060901 (2026) https://doi.org/10.1063/5.0316886
+[42] Batatia, I., Benner, P., Chiang, Y., et.al: A foundation model for atomistic
+materials chemistry. The Journal of Chemical Physics 163(18), 184110 (2025)
+https://doi.org/10.1063/5.0297006
+36
+
+
+[43] Partridge, H., Schwenke, D.W.: The determination of an accurate isotope depen-
+dent potential energy surface for water from extensive ab initio calculations and
+experimental data. Journal of Chemical Physics 106, 4618–4639 (1997)
+[44] Mortensen, J.J., Hansen, L.B., Jacobsen, K.W.: Real-space grid implementation
+of the projector augmented wave method. Phys. Rev. B 71, 035109 (2005)
+[45] Nair, A.A.K., Beßner, J., Jacob, T., Jónsson, E.Ö.: C-Pol: Point charge perturba-
+tion scheme for mapping tensor moment surfaces (2026). https://arxiv.org/abs/
+2409.10184
+[46] Loboda, O., Ingrosso, F., Ruiz-López, M.F., Reis, H., Millot, C.: Dipole and
+quadrupole polarizabilities of the water molecule as a function of geometry. J.
+Comp. Chem. 37(23), 2125–2132 (2016)
+[47] Born, M., Mayer, J.E.: Zur gittertheorie der ionenkristalle. Zeitschrift für Physik
+75(1), 1–18 (1932)
+[48] Nair, A.A.K., Jónsson, E.Ö.: Dft gga based datasets for h2o potential energy
+surfaces, permanent moment and polarizability tensors (2026) arXiv:2609.19469
+[physics.chem-ph]
+[49] Sallermann, M., Goswami, A., Collepardo-Guevara, R., Ocana, A., Jónsson,
+H., Jónsson, E.Ö., Espinosa, J.R.: ChemFit: A framework for automated high-
+dimensional model parameter optimization (2026). https://arxiv.org/abs/2603.
+11769
+[50] Libowitzky, E.: Correlation of o-h stretching frequencies and o-h. . . o hydrogen
+bond lengths in minerals. Monatshefte für Chemie / Chemical Monthly 130,
+1047–1059 (1999)
+[51] Cisneros, G.A., Wikfeldt, K.T., Ojamäe, L., Lu, J., Xu, Y., Torabifard, H., Bartók,
+A.P., Csányi, G., Molinero, V., Paesani, F.: Modeling molecular interactions in
+water: From pairwise to many-body potential energy functions. Chemical Reviews
+116(13), 7501–7528 (2016) https://doi.org/10.1021/acs.chemrev.5b00644
+[52] Gillan, M.J., Alfè, D., Michaelides, A.: Perspective: How good is dft for water?
+The Journal of Chemical Physics 144(13), 130901 (2016) https://doi.org/10.
+1063/1.4944633
+[53] Masia, M., Probst, M., Rey, R.: On the performance of molecular polarization
+methods. ii. water and carbon tetrachloride close to a cation. J. Chem. Phys.
+123(16), 164505 (2005) https://doi.org/10.1063/1.2075107
+[54] Masia, M., Probst, M., Rey, R.: Polarization damping in halide–water dimers.
+Chem. Phys. Lett. 420(1), 267–270 (2006) https://doi.org/10.1016/j.cplett.2005.
+12.080
+37
+
+
+[55] Burnham, C.J., Li, J., Xantheas, S.S., Leslie, M.: The parametrization of a thole-
+type all-atom polarizable water model from first principles and its application to
+the study of water clusters (n=2–21) and the phonon spectrum of ice ih. J. Chem.
+Phys. 110(9), 4566–4581 (1999) https://doi.org/10.1063/1.478797
+[56] Stone, A.J.: Electrostatic damping functions and the penetration energy. J. Phys.
+Chem. A 115(25), 7017–7027 (2011)
+[57] Sala, J., Guàrdia, E., Masia, M.: The polarizable point dipoles method with elec-
+trostatic damping: Implementation on a model system. J. Chem. Phys. 133(23),
+234101 (2010) https://doi.org/10.1063/1.3511713
+38
+
+
+-1.35e-05
+1.49e-05
+4.33e-05
+-1.35e-05
+1.49e-05
+4.33e-05
+3.83e-05
+5.13e-02
+1.03e-01
+-5.38e-04
+-4.03e-04
+-2.69e-04
+-5.38e-04
+-4.03e-04
+-2.69e-04
+6.71e-06
+9.65e-02
+1.93e-01
+-3.79e-04
+2.36e-05
+4.27e-04
+-3.79e-04
+2.36e-05
+4.27e-04
+1.40e-06
+5.37e-03
+1.07e-02
+a)
+b)
+c)
+Fig. 9 Electrostatic potential mapped onto the molecular surface of (a) the water dimer, (b) the
+water trimer, and (c) the water tetramer. Left: QM electrostatic potential. Middle: MM electrostatic
+potential. Right: relative difference |VQM −VMM|/|VQM|. For each system, the QM and MM panels
+share the same colour scale. Potentials are given in atomic units.
+39
+
+
+Fig. 10 Structure and dynamics of liquid water at 300 K from NV T molecular dynamics
+with SCME-MACE-L (blue), MACE-M (orange) and the DFT (PBE) reference (green). (a) Oxygen–
+oxygen radial distribution functions, gOO(r); the dashed line marks g(r) = 1. SCME-MACE-L closely
+follows the DFT reference over the whole range, with a slightly lower first peak. MACE-M over-
+structures the first coordination shell, giving a higher first peak and a deeper first minimum, while
+all three methods agree on the position and height of the second peak at ∼4.3 Å. (b) Mean-squared
+displacement of the oxygen atoms, MSDO(t), over the last 14.3 ps of each trajectory. Dashed black
+lines are linear fits of MSD(t) = 6Dt+c over the common window from 2 to 7 ps (vertical ticks). The
+resulting self-diffusion coefficients are given in the legend in units of 10−9 m2 s−1; their estimated
+uncertainty is about ±0.05 × 10−9 m2 s−1 (see Section 3.1).
+9.0
+9.5
+10.0
+10.5
+11.0
+11.5
+Relative volume per atom (Å³)
+−0.2175
+−0.2150
+−0.2125
+−0.2100
+−0.2075
+−0.2050
+−0.2025
+−0.2000
+−0.1975
+Relative energy per atom (eV)
+MACE-M (Data)
+MACE-M (BM Fit)
+SCME-MACE-L (Data)
+SCME-MACE-L (BM Fit)
+DFT (PBE) (Data)
+DFT (PBE) (BM Fit)
+−1.5
+−1.0
+−0.5
+0.0
+0.5
+1.0
+1.5
+Relative volume per atom (Å³)
+0.000
+0.002
+0.004
+0.006
+0.008
+0.010
+0.012
+Relative energy per atom (eV)
+MACE-M (Data)
+MACE-M (BM Fit)
+SCME-MACE-L (Data)
+SCME-MACE-L (BM Fit)
+DFT (PBE) (Data)
+DFT (PBE) (BM Fit)
+a)
+b)
+Fig. 11 Equation of state (EOS) for ice-Ih structures evaluated across different volumes using
+MACE-M, SCME-MACE-L, and DFT (PBE) models alongside their respective Birch-Murnaghan
+(BM) fits. (a) Absolute energy per atom as a function of volume per atom (Å3), with minimum energy
+states highlighted by red circles. (b) Relative energy per atom versus relative volume per atom (Å3).
+40
+
+
+Supporting Information:
+Equivariant Neural Network-Augmented
+Polarizable Force Fields for Solvent Simulations:
+Water as an Example
+Anoop Ajaya Kumar Nair,∗Moritz Sallermann, Magnus A. H. Christiansen,
+Hannes J´onsson, and Elvar ¨Orn J´onsson∗
+Science Institute and Faculty of Physical Sciences, University of Iceland VR-III, 107
+Reykjav´ık, Iceland
+E-mail: mailanoopanair@gmail.com; elvarorn@hi.is
+Contents
+1
+F1 score calculation
+S-2
+2
+Finding the cutoff
+S-4
+3
+Extension to other molecular symmetries
+S-11
+4
+Dipole-dipole polarizabilities of (H2O)n, n = 2 −6.
+S-13
+5
+GPAW Egg-Box Error Correction - PES and IR
+S-14
+S-1
+
+
+−0.12 −0.10 −0.08 −0.06 −0.04 −0.02 0.00
+0.02
+Energy per Atom (eV)
+1.0
+10.0
+100.0
+Frequency (Log Scale)
+Num. datapoints = 22422
+Min = -0.1135 eV
+Max = 0.0300 eV
+Mean = -0.0436 eV
+30mev Dataset
+−0.10 −0.05
+0.00
+0.05
+0.10
+0.15
+0.20
+Energy per Atom (eV)
+10
+100
+1000
+Frequency (Log Scale)
+Num. datapoints = 27438
+Min = -0.1135 eV
+Max = 0.1999 eV
+Mean = -0.0208 eV
+200mev Dataset
+0.0
+0.5
+1.0
+1.5
+2.0
+2.5
+3.0
+3.5
+4.0
+Energy per Atom (eV)
+1
+10
+100
+1000
+10000
+Frequency (Log Scale)
+Num. datapoints = 27749
+Min = -0.1135 eV
+Max = 3.9703 eV
+Mean = -0.0149 eV
+full Dataset
+Figure S1: Histograms showing the distribution of energy per atom (in eV) on a logarithmic
+frequency scale for three different datasets. The 30 meV dataset contains 22,422 datapoints
+with an energy range of −0.1135 eV to 0.0300 eV and a mean of −0.0436 eV. The 200 meV
+dataset includes 27,438 datapoints ranging from −0.1135 eV to 0.1999 eV with a mean of
+−0.0208 eV. Finally, the full dataset comprises 27,749 datapoints extending up to a maxi-
+mum energy of 3.9703 eV, with a minimum of −0.1135 eV and a mean of −0.0149 eV.
+1
+F1 score calculation
+To evaluate the predictive reliability of the model variants across the potential energy sur-
+face, an F1 score framework was implemented by converting energy prediction accuracy into
+a threshold-based binary classification task. Specifically, predictions on the test set were
+evaluated against reference DFT data using a strict error threshold of 1 meV per atom. A
+prediction was categorized as a success (positive) if the absolute error in energy per atom
+was ≤1 meV, and a failure otherwise. Precision (Precision) was calculated as the proportion
+of predictions within the threshold that were accurate, while recall (Recall) measured the
+proportion of valid data points successfully captured within this error bound. The F1 score
+is then computed as the harmonic mean of precision and recall:
+F1 = 2 · Precision · Recall
+Precision + Recall
+(1)
+The significance of this metric lies in its balanced assessment of model performance;
+unlike global continuous errors (such as MAE or RMSE) which can mask local deviations,
+S-2
+
+
+the F1 score penalizes both false positives (overconfident incorrect regions) and false neg-
+atives (missed high-precision states), providing a robust, threshold-constrained metric for
+identifying models that maintain strict chemical accuracy.
+Table S1: Performance comparison of MACE and SCME-augmented MACE mod-
+els. Model evaluation across 30 meV, 200 meV, and Full datasets using energy error metrics
+(MAE in meV/atom) alongside classification performance (Accuracy and F1 Score) evalu-
+ated at a 1.00 meV/atom threshold.
+Model Name
+MAE
+(meV/atom)
+Accuracy
+(%)
+F1
+Score
+— 30 meV Threshold Dataset —
+SCME + l-mace
+8.6648 (0.3298)
+93.89 (96.39)
+0.9685 (0.9816)
+l-mace
+1.6544 (0.5496)
+85.55 (86.67)
+0.9221 (0.9286)
+SCME + m-mace
+8.4560 (0.3481)
+92.82 (95.53)
+0.9628 (0.9771)
+m-mace
+2.0468 (0.5038)
+86.22 (87.73)
+0.9260 (0.9346)
+SCME + s-mace
+8.4449 (0.4176)
+89.60 (92.33)
+0.9451 (0.9601)
+s-mace
+1.1018 (0.5557)
+83.29 (84.51)
+0.9088 (0.9161)
+— 200 meV Threshold Dataset —
+SCME + l-mace
+7.9285 (0.3508)
+94.89 (95.42)
+0.9738 (0.9766)
+l-mace
+1.6188 (0.5546)
+86.01 (86.28)
+0.9248 (0.9263)
+SCME + m-mace
+7.3847 (0.3648)
+94.27 (94.82)
+0.9705 (0.9734)
+m-mace
+1.9082 (0.5149)
+86.93 (87.25)
+0.9301 (0.9319)
+SCME + s-mace
+7.6209 (0.4453)
+90.58 (91.10)
+0.9506 (0.9534)
+s-mace
+0.9334 (0.5674)
+83.71 (83.99)
+0.9113 (0.9130)
+— Full Dataset —
+SCME + l-mace
+0.7996
+73.85
+0.8496
+SCME + m-mace
+0.8080
+73.17
+0.8450
+SCME + s-mace
+0.7713
+75.06
+0.8575
+l-mace
+0.6293
+82.68
+0.9052
+m-mace
+0.6431
+79.92
+0.8884
+s-mace
+0.6569
+78.99
+0.8826
+S-3
+
+
+Table S2: Evaluation of effective center-of-mass (COM) separation corresponding to an
+interatomic cutoff distance (Rcut = 5.0 ˚A) across seven distinct water dimer symmetry con-
+figurations.
+System
+Min. Interatomic Dist. (˚A)
+COM Distance (˚A)
+c2hcyc
+4.5133
+5.0363
+c2v
+4.5087
+5.0371
+ci
+4.4908
+5.4956
+cs
+4.5140
+5.4693
+dbc2h
+4.4959
+4.9689
+pbc2v
+4.4919
+5.0151
+thb
+4.4971
+4.9023
+Average
+—
+5.1321
+2
+Finding the cutoff
+To determine the spatial threshold where two water molecules interact within the radial
+cutoff of the MACE architecture, the trajectory of each dimer geometry was analyzed as a
+function of interatomic separation. For a model trained with a pairwise cutoff of Rcut = 5.0 ˚A,
+the closest interatomic distance between Monomer 1 (atoms 0–2) and Monomer 2 (atoms
+3–5) was computed across all configurations. The frame yielding a minimum inter-molecular
+atomic distance nearest to 5.0 ˚A was identified for each water dimer system. Because the
+relative orientation of the monomers varies across symmetry configurations, the correspond-
+ing COM distance ranges from 5.3983 ˚A for the triple hydrogen bond (thb) configuration to
+6.0394 ˚A for the inverted dimer (ci), yielding an ensemble average COM distance of 5.6368 ˚A.
+Figure S2 explaination: Figure S2 systematically compares interaction energy profiles
+(eV) as a function of center-of-mass distance (˚A) for six key water dimer symmetries (C2v OP,
+Ci, Cs, C2h, C2v IP, and T-HB) calculated using reference solid DFT (solid lines), SCME-
+MACE (dashed lines), and standard MACE (dotted lines) across nine distinct model training
+regimes (panels a–i: 200meV-L, Full-L, 30meV-L, 200meV-M, 30meV-M, 30meV-S, Full-M,
+Full-S, and 200meV-S). Vertical dashed lines and grey shaded bands mark the model-specific
+radial cutoff distances (Rcut) and transition ranges, set to 5.1321 ˚A (4.9023–5.4956 ˚A) for
+S-4
+
+
+Table S3: Architectural and training hyperparameters of the fine-tuned MACE models.
+Architectural hyperparameters are inherited from the corresponding mace-mp-0 foundation
+models. COM cutoffs are the atomic cutoff rmax expressed as an equivalent water–water
+centre-of-mass distance (Section S3); the transition region is given in parentheses.
+Small
+Medium
+Large
+Architecture (mace-mp-0)
+Hidden irreps
+128x0e
+128x0e + 128x1o
+128x0e + 128x1o + 128x2e
+Max. rotation order L of hidden features
+0
+1
+2
+Message-passing layers
+2
+2
+2
+Correlation order ν
+3
+3
+3
+Max. spherical-harmonic order ℓmax
+3
+3
+3
+Channels
+128
+128
+128
+Radial basis
+10 Bessel functions, polynomial cutoff envelope
+Radial MLP
+[64, 64, 64], SiLU
+Atomic cutoff rmax (˚A)
+6.0
+6.0
+4.5
+COM cutoff (˚A)
+6.65 (6.44–7.06)
+6.65 (6.44–7.06)
+5.13 (4.90–5.50)
+Training (shared by all models)
+Initialization
+mace-mp-0 foundation weights (all parameters fine-tuned)
+Fine-tuning protocol
+single-head (naive) fine-tuning
+Optimizer
+AMSGrad (Adam), gradient clipping at 10
+Learning rate
+10−3
+Batch size (train / validation)
+64 / 32
+Max. epochs
+500
+Validation interval
+every 2 epochs
+Early-stopping patience
+50 validation evaluations
+Loss weights (energy / forces)
+100 / 100
+Stochastic weight averaging
+from epoch 200, loss weights 100 / 100
+EMA decay
+0.99
+Atomic reference energies E0(Z)
+re-estimated on training set
+Precision / random seed
+float32 / 123
+S-5
+
+
+6.4406 Å
+7.0647 Å
+6.6450 Å
+4.9023 Å
+5.4956 Å
+5.1321 Å
+4.9023 Å
+5.4956 Å
+5.1321 Å
+6.4406 Å
+7.0647 Å
+6.6450 Å
+6.4406 Å
+7.0647 Å
+6.6450 Å
+6.4406 Å
+7.0647 Å
+6.6450 Å
+6.4406 Å
+7.0647 Å
+6.6450 Å
+6.4406 Å
+7.0647 Å
+6.6450 Å
+30meV-L
+Full-L
+200meV-M
+30meV-M
+Full-M
+30meV-S
+200meV-S
+Full-S
+e)
+d)
+b)
+g)
+f)
+i)
+h)
+4.9023 Å
+5.4956 Å
+c)
+5.1321 Å
+200meV-L
+a)
+DIMER orientations
+Figure S2: Comparison of interaction energy profiles and prediction error distri-
+butions across model variants and cutoff regimes.
+S-6
+
+
+Table S4: Interaction-energy errors per atom, |∆E|/Natoms (meV/atom), of MACE-M and
+SCME-MACE-L for water clusters (H2O)n, n = 3–6. Values in brackets are 95% confidence
+intervals from a bootstrap over configurations (1000 resamples). Q1–Q3 is the interquartile
+range. For each cluster, the lower MAE or median is shown in bold where the confidence
+intervals of the two models do not overlap.
+(H2O)n
+Model
+MAE
+Median
+Q1–Q3
+Max
+n = 3
+MACE-M
+0.705 [0.692, 0.717]
+0.562 [0.547, 0.574]
+0.267–0.990
+5.50
+SCME-MACE-L 0.456 [0.435, 0.484] 0.304 [0.295, 0.311] 0.132–0.577
+87.6
+n = 4
+MACE-M
+0.404 [0.392, 0.416]
+0.334 [0.317, 0.355]
+0.157–0.584
+2.04
+SCME-MACE-L 0.310 [0.300, 0.319] 0.239 [0.228, 0.249] 0.114–0.426
+1.88
+n = 5
+MACE-M
+0.363 [0.355, 0.372]
+0.304 [0.291, 0.314]
+0.146–0.531
+1.57
+SCME-MACE-L 0.284 [0.276, 0.291] 0.231 [0.222, 0.240] 0.109–0.396
+1.90
+n = 6
+MACE-M
+0.354 [0.348, 0.361]
+0.286 [0.277, 0.295]
+0.133–0.506
+1.98
+SCME-MACE-L 0.318 [0.313, 0.324] 0.264 [0.257, 0.270] 0.122–0.452
+1.74
+Table S5: Force-component errors |∆F| = |Fmodel−FDFT| (meV/˚A) of MACE-M and SCME-
+MACE-L for water clusters (H2O)n, n = 3–6, pooling the x, y and z components of all atoms
+over all configurations. Values in brackets are 95% confidence intervals from a bootstrap over
+configurations (1000 resamples). Q1–Q3 is the interquartile range. For each cluster, the lower
+MAE or median is shown in bold where the confidence intervals of the two models do not
+overlap.
+(H2O)n
+Model
+MAE
+Median
+Q1–Q3
+Max
+n = 3
+MACE-M
+18.54 [18.35, 18.71]
+13.02 [12.90, 13.11]
+5.84–24.52
+429.0
+SCME-MACE-L
+18.34 [18.00, 18.67]
+10.15 [10.02, 10.26] 4.29–21.60 1649.0
+n = 4
+MACE-M
+16.00 [15.88, 16.12]
+12.80 [12.69, 12.90]
+5.97–22.51
+124.9
+SCME-MACE-L 14.92 [14.75, 15.10] 10.52 [10.40, 10.64] 4.67–20.17
+204.6
+n = 5
+MACE-M
+16.92 [16.83, 17.02]
+13.12 [13.05, 13.21]
+6.03–23.58
+161.8
+SCME-MACE-L
+18.61 [18.44, 18.78]
+12.88 [12.77, 13.00] 5.66–25.16
+285.8
+n = 6
+MACE-M
+18.65 [18.55, 18.73]
+14.28 [14.20, 14.36]
+6.57–26.01
+212.5
+SCME-MACE-L
+20.63 [20.50, 20.77]
+14.07 [13.97, 14.17] 6.17–27.74
+524.5
+panels (a–c) and 6.6450 ˚A (6.4406–7.0647 ˚A) for panels (d–i). Each subfigure features inset
+violin plots quantifying the distribution of per-atom energy prediction errors (∆E/atom in
+meV) for SCME-MACE (top row) and standard MACE (bottom row), evaluated separately
+in the short-range (< Rcut) and long-range (≥Rcut) regimes, complemented by structural
+schematics (bottom-right) illustrating the corresponding dimer geometries.
+S-7
+
+
+30-mace-s
+30-mace-m
+30-mace-l
+30-scmemace-s
+30-scmemace-m
+30-scmemace-l
+200-mace-s
+200-mace-m
+200-mace-l
+200-scmemace-s
+200-scmemace-m
+200-scmemace-l
+full-mace-s
+full-mace-m
+full-mace-l
+full-scmemace-s
+full-scmemace-m
+full-scmemace-l
+Dataset Name (n = 3 H2O)
+1.5e-6
+8.2e-6
+4.4e-5
+2.3e-4
+1.3e-3
+6.7e-3
+0.04
+0.19
+1.03
+5.49
+29.4
+157.33
+Error Magnitude |Error| (meV / atom)
+Neg Error (< 0)
+Pos Error (> 0)
+Min / Max Whiskers
+Median
+Figure S3: Distribution of per-atom absolute energy error magnitudes across wa-
+ter trimer configurations (n = 3 H2O). Comparison of absolute per-atom error mag-
+nitudes (|Error| in meV/atom, shown on a logarithmic scale ranging from 1.5 × 10−6 to
+157.33 meV/atom) for 18 distinct machine-learned interatomic potential variants relative
+to reference DFT-PBE calculations. For each model variant, errors are partitioned based
+on the sign of the reference DFT energy: negative reference energies (EDFT < 0, red box-
+plots) representing bound/attractive states, and positive reference energies (EDFT > 0, blue
+boxplots) representing repulsive/unbound configurations. The boxplot components define
+the interquartile range (IQR, 5th to 95th percentiles) by the solid boxes, the median values
+by the white horizontal lines, mean values by the white dots, and full extent (minimum
+to maximum error bounds) by the black whiskers. Model variants are categorized across
+three training dataset regimes (30, 200, and full), two potential architectures (mace vs.
+scmemace), and three model capacity sizes: small (-s), medium (-m), and large (-l).
+S-8
+
+
+30-mace-s
+30-mace-m
+30-mace-l
+30-scmemace-s
+30-scmemace-m
+30-scmemace-l
+200-mace-s
+200-mace-m
+200-mace-l
+200-scmemace-s
+200-scmemace-m
+200-scmemace-l
+full-mace-s
+full-mace-m
+full-mace-l
+full-scmemace-s
+full-scmemace-m
+full-scmemace-l
+Dataset Name (n = 4 H2O)
+1.9e-5
+5.9e-5
+1.9e-4
+5.9e-4
+1.8e-3
+5.8e-3
+0.02
+0.06
+0.18
+0.56
+1.76
+5.54
+Error Magnitude |Error| (meV / atom)
+Neg Error (< 0)
+Pos Error (> 0)
+Min / Max Whiskers
+Median
+Figure S4: Distribution of per-atom absolute energy error magnitudes across wa-
+ter tetramer configurations (n = 4 H2O).
+Components are explained in Figure S3
+caption.
+30-mace-s
+30-mace-m
+30-mace-l
+30-scmemace-s
+30-scmemace-m
+30-scmemace-l
+200-mace-s
+200-mace-m
+200-mace-l
+200-scmemace-s
+200-scmemace-m
+200-scmemace-l
+full-mace-s
+full-mace-m
+full-mace-l
+full-scmemace-s
+full-scmemace-m
+full-scmemace-l
+Dataset Name (n = 5 H2O)
+2.0e-6
+7.8e-6
+3.0e-5
+1.1e-4
+4.3e-4
+1.7e-3
+6.4e-3
+0.02
+0.09
+0.36
+1.36
+5.21
+Error Magnitude |Error| (meV / atom)
+Neg Error (< 0)
+Pos Error (> 0)
+Min / Max Whiskers
+Median
+Figure S5: Distribution of per-atom absolute energy error magnitudes across wa-
+ter pentamer configurations (n = 5 H2O). Components are explained in Figure S3
+caption.
+S-9
+
+
+30-mace-s
+30-mace-m
+30-mace-l
+30-scmemace-s
+30-scmemace-m
+30-scmemace-l
+200-mace-s
+200-mace-m
+200-mace-l
+200-scmemace-s
+200-scmemace-m
+200-scmemace-l
+full-mace-s
+full-mace-m
+full-mace-l
+full-scmemace-s
+full-scmemace-m
+full-scmemace-l
+Dataset Name (n = 6 H2O)
+3.0e-6
+1.1e-5
+4.2e-5
+1.6e-4
+5.9e-4
+2.2e-3
+8.4e-3
+0.03
+0.12
+0.44
+1.67
+6.26
+Error Magnitude |Error| (meV / atom)
+Neg Error (< 0)
+Pos Error (> 0)
+Min / Max Whiskers
+Median
+Figure S6: Distribution of per-atom absolute energy error magnitudes across wa-
+ter hexamer configurations (n = 6 H2O).
+Components are explained in Figure S3
+caption.
+6Å
+10Å
+20Å
+rCM1--rCM2 distance
+rCM1--rCM2 distance
+rCM1--rCM2 distance
+DFT
+MACE(M)
+SCME-MACE(L)
+DFT
+MACE(M)
+SCME-MACE(L)
+DFT
+MACE(M)
+SCME-MACE(L)
+a)
+b)
+c)
+Figure S7: Interaction energy profiles for the water trimer system (Zoomed-Out):
+Comparison of interaction energies (Einteraction in eV) calculated using reference DFT (black),
+standard MACE-M (blue), and SCMEMACE-L (orange) as a function of the center-of-
+mass distance between the first two water molecules (rCM1–rCM2 distance in ˚A) across
+three distinct spacings between the first and third molecule: (a) 6 ˚A, (b) 10 ˚A, and (c)
+20 ˚A. Schematic representations below each plot display the corresponding trimer geometric
+configurations and overall span distances. Scatter points denote single-point evaluation data,
+while dashed lines are provided as visual guides.
+S-10
+
+
+3
+Extension to other molecular symmetries
+For symmetric linear triatomic molecules such as CO2, the two bonds are equivalent, so
+the same coordinates can be used directly. The bond-length displacements are combined
+into symmetric and antisymmetric stretching coordinates, and the bending coordinate is
+unchanged:
+∆rCOi = rCOi −rref
+(i = 1, 2),
+(2)
+∆s1 = 1
+√
+2 (∆rCO1 + ∆rCO2) ,
+(3)
+∆s2 = 1
+√
+2 (∆rCO1 −∆rCO2) ,
+(4)
+∆s3 = θOCO −θref.
+(5)
+For asymmetric molecules of the general form ABC, the two bonds are no longer equiv-
+alent. Examples are linear species such as acetonitrile and bent species such as nitroxyl
+(HNO). In this case the symmetric and antisymmetric combinations in Eqs. (3) and (4)
+lose their meaning. Each bond is therefore described by its own displacement from its own
+reference length:
+∆s1 = rAB −rref
+AB,
+(6)
+∆s2 = rBC −rref
+BC,
+(7)
+∆s3 = θABC −θref.
+(8)
+S-11
+
+
+Table S6: Full dipole–dipole polarizability tensors α (in atomic units, e2a2
+0E−1
+h ) of water
+clusters (H2O)n, n = 1–6, from SCME-MACE-L (left) and PBE (right). Both were ob-
+tained by finite differences of the total cluster dipole with respect to a uniform external
+field, αab = [µa(+F ˆeb) −µa(−F ˆeb)]/2F, at the same PBE-relaxed geometries and in the
+same Cartesian frame. In SCME-MACE-L, the field response comes entirely from the self-
+consistent SCME induced moments; the MACE term has no field dependence. The PBE
+tensors are symmetrized, 1
+2(α+αT); their largest relative asymmetry before symmetrization
+is 1.4 × 10−4. The last column gives the angle θ between the unique principal axes of the
+two tensors (equation 11).
+(H2O)n
+SCME-MACE-L
+PBE
+θ (◦)
+Monomer
+
+
+
+10.72
+0.00
+0.02
+0.00
+10.80
+0.08
+0.02
+0.08
+10.79
+
+
+
+
+
+
+10.71
+0.00
+0.02
+0.00
+10.80
+0.08
+0.02
+0.08
+10.79
+
+
+
+0.1
+Dimer
+
+
+
+25.46
+−0.68
+0.06
+−0.68
+20.47
+−0.01
+0.06
+−0.01
+20.50
+
+
+
+
+
+
+24.60
+−0.94
+0.04
+−0.94
+20.49
+−0.02
+0.04
+−0.02
+20.94
+
+
+
+4.7
+Trimer
+
+
+
+36.42
+0.03
+−0.50
+0.03
+36.31
+0.72
+−0.50
+0.72
+29.06
+
+
+
+
+
+
+35.28
+0.08
+−0.54
+0.08
+35.44
+0.22
+−0.54
+0.22
+28.62
+
+
+
+3.8
+Tetramer
+
+
+
+50.42
+−0.13
+1.72
+−0.13
+50.44
+1.69
+1.72
+1.69
+37.97
+
+
+
+
+
+
+48.05
+−0.11
+1.48
+−0.11
+47.99
+1.44
+1.48
+1.44
+37.47
+
+
+
+0.1
+Pentamer
+
+
+
+64.17
+0.97
+−3.02
+0.97
+63.33
+4.64
+−3.02
+4.64
+48.50
+
+
+
+
+
+
+60.38
+0.91
+−2.70
+0.91
+59.65
+3.95
+−2.70
+3.95
+48.01
+
+
+
+1.5
+Hexamer
+
+
+
+69.38
+0.18
+3.34
+0.18
+66.69
+−0.29
+3.34
+−0.29
+67.67
+
+
+
+
+
+
+66.07
+0.22
+3.11
+0.22
+64.54
+−0.30
+3.11
+−0.30
+66.08
+
+
+
+7.2
+S-12
+
+
+4
+Dipole-dipole polarizabilities of (H2O)n, n = 2 −6.
+Principal-axis analysis.
+To compare the orientation of the polarizability response inde-
+pendently of the components in a particular frame, each tensor is diagonalized,
+α =
+3
+X
+k=1
+λk vkvT
+k ,
+λ1 ≤λ2 ≤λ3,
+(9)
+where λk are the eigenvalues listed in Table 4 of the main text and vk are the orthonormal
+principal axes. For each cluster, the unique axis k∗is the one whose eigenvalue is most
+separated from the other two,
+k∗=
+
+
+
+
+
+
+
+1,
+λ2 −λ1 > λ3 −λ2,
+3,
+otherwise.
+(10)
+For the cyclic trimer, tetramer and pentamer, k∗= 1 is the out-of-plane axis: it lies within
+12◦(trimer), 0.1◦(tetramer) and 4◦(pentamer) of the normal to the best-fit plane of the
+oxygen atoms, for both SCME-MACE-L and PBE. For the dimer, k∗= 3 is the axis of
+the single enhanced eigenvalue and lies within 7◦(SCME-MACE-L) and 12◦(PBE) of the
+O–O axis, i.e. close to the hydrogen-bond direction. The hexamer is three-dimensional (each
+oxygen has three O–O contacts shorter than 3.1 ˚A, nine in total, consistent with the prism
+isomer). Its unique axis, k∗= 3, lies within 13◦(SCME-MACE-L) and 20◦(PBE) of the
+longest principal axis of the oxygen-atom distribution. The misalignment of the SCME-
+MACE-L and PBE responses is quantified by the angle between their unique axes,
+θ = arccos
+vSCME
+k∗
+· vPBE
+k∗
+ ,
+(11)
+where the absolute value removes the arbitrary sign of an eigenvector, so that 0 ≤θ ≤90◦.
+The unique axis is used because the other two eigenvalues are nearly degenerate (they differ
+by only about 0.2 a.u. for the cyclic clusters), which makes the individual eigenvectors within
+S-13
+
+
+that pair ill-defined.
+The plane they span, however, is perpendicular to vk∗, so θ also
+measures the misalignment of that plane. The resulting angles are 0.1–7.2◦(Table S6). The
+largest value, for the hexamer, should be read with care: its eigenvalues are the least well
+separated (the ratio of the larger to the smaller eigenvalue gap is 2.6, compared with 37–80
+for the cyclic clusters), so its unique axis is less sharply defined.
+5
+GPAW Egg-Box Error Correction - PES and IR
+The two O–H bonds of water are equivalent, so the exact PES is invariant under exchange
+of the hydrogen atoms, Emon(rOH1, rOH2, θHOH) = Emon(rOH2, rOH1, θHOH). The Morse, H–H
+repulsion and damping terms satisfy this by construction, but the polynomial in equation (9),
+fitted with 1 ≤a+b+c ≤7 (119 terms), does so only if cabc = cbac. The unconstrained least-
+squares fit does not impose this. The reference energies contain small exchange-asymmetric
+errors, mainly the egg-box error of the real-space grid (the energy depends on the position of
+each atom relative to the grid points), and the configurations are not sampled symmetrically.
+Because the high-order terms are strongly correlated, the fit can absorb such noise into nearly
+cancelling, antisymmetric combinations of coefficients: the 50 pairs (cabc, cbac) with a̸ = b
+differ by 6% (median), and a few even differ in sign. We therefore enforced the symmetry
+after the fit by replacing each pair with its mean,
+csym
+abc = csym
+bac = 1
+2 (cabc + cbac) ,
+(12)
+which leaves 69 independent polynomial coefficients. Since all other terms are already sym-
+metric, this is equivalent to averaging the fitted PES over the exchange of the two bonds,
+Esym
+mon(rOH1, rOH2, θHOH) = 1
+2 [Emon(rOH1, rOH2, θHOH) + Emon(rOH2, rOH1, θHOH)] ,
+(13)
+S-14
+
+
+so the procedure only removes the antisymmetric part of the fit,
+∆Eanti = Emon −Esym
+mon = 1
+2 [Emon(rOH1, rOH2, θHOH) −Emon(rOH2, rOH1, θHOH)] ,
+(14)
+and, by the triangle inequality, it cannot change the root-mean-square error (RMSE) of
+the fit by more than the RMS of ∆Eanti. Over 0.80 ≤rOHi ≤1.30 ˚A and 80◦≤θHOH ≤
+140◦, ∆Eanti has an RMS of 0.09 meV and a maximum of 0.31 meV, about two orders of
+magnitude below the RMSE of the fit (6.7 meV for both the training and the test set).
+The symmetrization therefore does not degrade the fit.
+It makes the minimum exactly
+symmetric (rOH1 = rOH2 = 0.97034 ˚A, compared with 0.97032 and 0.97035 ˚A before, and
+θHOH = 104.373◦), and leaves the harmonic frequencies unchanged to within 0.01 cm−1
+(1627.66, 3714.08 and 3812.52 cm−1).
+Reference DFT frequencies.
+The PBE frequencies were obtained by finite differences of
+the GPAW forces (δ = 0.01 ˚A, grid spacing 0.18 ˚A). On a real-space grid, the energy depends
+weakly on the position of each atom relative to the grid (the egg-box effect), which breaks
+translational and rotational invariance. This dependence can be expressed as
+Egrid(R1, . . . , RN) = E(R1, . . . , RN) +
+N
+X
+a=1
+ε(Ra),
+ε(R + hˆek) = ε(R),
+(15)
+The term breaks translational and rotational invariance, so the six rigid-body modes acquire
+spurious frequencies and mix with the soft intermolecular modes (in this work the six rigid-
+body modes appear between 383i and 215 cm−1).
+Each Cartesian coordinate Rai (atom a, direction i = x, y, z) is displaced by ±δ, and
+the forces F and the dipole moment µ are computed at each displaced geometry. With the
+S-15
+
+
+two-point central stencil,
+Hai,bj = −∂Fbj
+∂Rai
+≈Fbj(−δ) −Fbj(+δ)
+2 δ
+,
+(16)
+Zα,ai = ∂µα
+∂Rai
+≈−µα(−δ) + µα(+δ)
+2 δ
+,
+(17)
+Because each ε(Ra) depends on the coordinates of a single atom, its second derivatives
+enter only the diagonal 3×3 blocks Haa of the Hessian. Before diagonalization, we therefore
+imposed the acoustic sum rule, P
+b Hab = 0, by rebuilding each atom’s self block Haa from
+its off-diagonal blocks.
+Acoustic sum rule.
+For an isolated system, a rigid translation does not change the forces,
+which requires
+N
+X
+b=1
+Hab = 0
+for every atom a,
+(18)
+where Hab is the 3 × 3 block with elements Hai,bj. Since the egg-box error, equation 15,
+contaminates only the self blocks, the sum rule is imposed by rebuilding each self block from
+the off-diagonal blocks of the same row,
+Haa ←−
+X
+b̸=a
+Hab,
+(19)
+followed by a second symmetrization. If the grid error is exactly of the form of equation 15,
+this removes it completely.
+Projection of translations and rotations.
+The corrected Hessian is mass-weighted,
+˜H = M−1/2HM−1/2, with M the diagonal 3N × 3N matrix of atomic masses. The mass-
+weighted translations and infinitesimal rotations are
+ tk
+
+a = √ma ˆek,
+ rk
+
+a = √ma ˆek ×
+ Ra −RCOM
+
+,
+k = x, y, z,
+(20)
+S-16
+
+
+where (·)a denotes the three components belonging to atom a and RCOM is the centre of
+mass. These six vectors are orthonormalized (by a singular value decomposition) into the
+columns of Q (3N ×6, or 3N ×5 for a linear molecule), and the projector onto the vibrational
+subspace is
+P = I −QQT.
+(21)
+The vibrational frequencies and mass-weighted normal modes then follow from the eigenvalue
+problem
+P ˜HP vn = λnvn,
+˜νn = sign(λn)
+p
+|λn|
+2πc
+,
+(22)
+in which the six eigenvectors lying in the rigid-body subspace (∥QTvn∥≈1, λn = 0) are
+discarded. A negative λn is reported as an imaginary frequency. For H in eV ˚A−2 and masses
+in amu,
+p
+|λn|/2πc = 521.47
+p
+|λn| cm−1.
+The monomer was treated in the same way. The correction removes the rigid-body con-
+tamination and restores the degeneracies required by symmetry (e.g. the doubly degenerate
+bend and hydrogen-bonded O–H stretch of the S4 tetramer, which are split by 22 and 21 cm−1
+in the uncorrected Hessian and by 0.1 and 3.7 cm−1 after correction). SCME-MACE-L and
+MACE-M have no grid and were analyzed in the same way, with translations and rotations
+omitted.
+Charge neutrality of the dipole derivatives.
+For a neutral system, a rigid translation
+does not change the dipole moment, so the atomic polar tensors must satisfy
+N
+X
+a=1
+Zα,ak = 0
+(α, k = x, y, z),
+(23)
+which is imposed by subtracting the mean over atoms, Zα,ak ←Zα,ak −1
+N
+P
+b Zα,bk.
+S-17
+
+
+IR intensities.
+With the Cartesian normal-mode displacements Ln = M−1/2vn, the inte-
+grated IR intensity of mode n is
+In =
+NA
+12 ε0c2
+
+∂µ
+∂Qn
+
+2
+=
+NA
+12 ε0c2
+X
+α
+X
+a,i
+Zα,aiLai,n
+2
+,
+(24)
+which gives 974.86 km mol−1 per e2 amu−1 (equivalently 42.255 km mol−1 per (D/˚A)2 amu−1,
+the unit used by ASE).
+Table S7: Harmonic vibrational frequencies (cm−1) of the cyclic water trimer from PBE
+(corrected Hessian, see text), MACE-M and SCME-MACE-L, with the signed deviations
+from PBE, ∆= νmodel −νPBE, in cm−1 and in percent. Modes are matched by frequency
+order within each region; the six rigid-body modes are omitted.
+MACE-M
+SCME-MACE-L
+Mode
+PBE
+ν
+∆
+∆(%)
+ν
+∆
+∆(%)
+Intermolecular
+6
+190.3
+189.5
+−0.8
+−0.4
+198.5
++8.2
++4.3
+7
+195.7
+200.7
++5.0
++2.6
+207.7
++12.0
++6.1
+8
+212.2
+214.8
++2.6
++1.2
+229.5
++17.3
++8.2
+9
+218.0
+224.2
++6.2
++2.8
+235.9
++17.9
++8.2
+10
+223.9
+227.1
++3.2
++1.4
+238.9
++15.0
++6.7
+11
+260.1
+261.8
++1.7
++0.7
+268.9
++8.8
++3.4
+12
+382.7
+370.9
+−11.8
+−3.1
+378.9
+−3.8
+−1.0
+13
+395.5
+382.3
+−13.2
+−3.3
+390.0
+−5.5
+−1.4
+14
+482.1
+473.9
+−8.2
+−1.7
+479.7
+−2.4
+−0.5
+15
+640.1
+613.7
+−26.4
+−4.1
+618.8
+−21.3
+−3.3
+16
+709.1
+694.4
+−14.7
+−2.1
+697.4
+−11.7
+−1.6
+17
+947.3
+926.5
+−20.8
+−2.2
+929.4
+−17.9
+−1.9
+H–O–H bend
+18
+1599.4
+1539.3
+−60.1
+−3.8
+1638.9
++39.5
++2.5
+19
+1602.5
+1542.7
+−59.8
+−3.7
+1642.7
++40.2
++2.5
+20
+1622.3
+1559.3
+−63.0
+−3.9
+1656.7
++34.4
++2.1
+Hydrogen-bonded O–H stretch
+21
+3322.8
+3417.3
++94.5
++2.8
+3381.0
++58.2
++1.8
+22
+3411.9
+3470.0
++58.1
++1.7
+3438.9
++27.0
++0.8
+23
+3421.5
+3477.6
++56.1
++1.6
+3447.7
++26.2
++0.8
+Free O–H stretch
+24
+3777.1
+3778.2
++1.1
+0.0
+3759.5
+−17.6
+−0.5
+25
+3780.2
+3780.1
+−0.1
+0.0
+3761.7
+−18.5
+−0.5
+26
+3783.4
+3780.2
+−3.2
+−0.1
+3762.6
+−20.8
+−0.5
+S-18
+
+
+Table S8: Harmonic vibrational frequencies (cm−1) of the cyclic water tetramer (S4) from
+PBE (corrected Hessian, see text), MACE-M and SCME-MACE-L, with the signed devia-
+tions from PBE, ∆= νmodel−νPBE, in cm−1 and in percent. Modes are matched by frequency
+order within each region; the six rigid-body modes are omitted.
+MACE-M
+SCME-MACE-L
+Mode
+PBE
+ν
+∆
+∆(%)
+ν
+∆
+∆(%)
+Intermolecular
+6
+49.6
+55.0
++5.4
++10.9
+55.9
++6.3
++12.7
+7
+94.9
+101.7
++6.8
++7.2
+103.4
++8.5
++9.0
+8
+219.3
+214.1
+−5.2
+−2.4
+212.1
+−7.2
+−3.3
+9
+241.0
+241.3
++0.3
++0.1
+252.8
++11.8
++4.9
+10
+262.0
+272.4
++10.4
++4.0
+269.6
++7.6
++2.9
+11
+264.5
+272.5
++8.0
++3.0
+269.6
++5.1
++1.9
+12
+281.8
+277.5
+−4.3
+−1.5
+285.8
++4.0
++1.4
+13
+283.8
+277.6
+−6.2
+−2.2
+285.8
++2.0
++0.7
+14
+287.3
+291.6
++4.3
++1.5
+288.9
++1.6
++0.6
+15
+323.6
+315.6
+−8.0
+−2.5
+324.1
++0.5
++0.2
+16
+443.9
+438.8
+−5.1
+−1.1
+449.1
++5.2
++1.2
+17
+480.5
+489.9
++9.4
++2.0
+497.2
++16.7
++3.5
+18
+491.4
+494.8
++3.4
++0.7
+502.8
++11.4
++2.3
+19
+493.9
+494.9
++1.0
++0.2
+502.8
++8.9
++1.8
+20
+806.4
+810.0
++3.6
++0.4
+810.6
++4.2
++0.5
+21
+896.4
+890.2
+−6.2
+−0.7
+895.1
+−1.3
+−0.1
+22
+900.9
+890.2
+−10.7
+−1.2
+895.1
+−5.8
+−0.6
+23
+1071.1
+1060.2
+−10.9
+−1.0
+1070.7
+−0.4
+0.0
+H–O–H bend
+24
+1597.9
+1542.5
+−55.4
+−3.5
+1642.0
++44.1
++2.8
+25
+1615.6
+1551.3
+−64.3
+−4.0
+1653.2
++37.6
++2.3
+26
+1615.7
+1551.4
+−64.3
+−4.0
+1653.2
++37.5
++2.3
+27
+1648.0
+1581.7
+−66.3
+−4.0
+1680.5
++32.5
++2.0
+Hydrogen-bonded O–H stretch
+28
+3049.4
+3124.6
++75.2
++2.5
+3090.5
++41.1
++1.3
+29
+3189.9
+3222.4
++32.5
++1.0
+3185.6
+−4.3
+−0.1
+30
+3193.6
+3222.4
++28.8
++0.9
+3185.7
+−7.9
+−0.2
+31
+3245.8
+3294.1
++48.3
++1.5
+3242.9
+−2.9
+−0.1
+Free O–H stretch
+32
+3775.8
+3755.5
+−20.3
+−0.5
+3742.5
+−33.3
+−0.9
+33
+3776.5
+3755.5
+−21.0
+−0.6
+3742.6
+−33.9
+−0.9
+34
+3778.0
+3759.2
+−18.8
+−0.5
+3747.2
+−30.8
+−0.8
+35
+3779.4
+3763.0
+−16.4
+−0.4
+3747.3
+−32.1
+−0.8
+S-19
+
+
+Table S9: Harmonic vibrational frequencies (cm−1) of the cyclic water pentamer from PBE
+(corrected Hessian, see text), MACE-M and SCME-MACE-L, with the signed deviations
+from PBE, ∆= νmodel −νPBE, in cm−1 and in percent. Modes are matched by frequency
+order within each region; the six rigid-body modes are omitted.
+MACE-M
+SCME-MACE-L
+Mode
+PBE
+ν
+∆
+∆(%)
+ν
+∆
+∆(%)
+Intermolecular
+6
+21.4
+27.1
++5.7
++26.6
+28.3
++6.9
++32.2
+7
+41.8
+44.0
++2.2
++5.3
+44.5
++2.7
++6.5
+8
+75.9
+88.9
++13.0
++17.1
+86.6
++10.7
++14.1
+9
+79.0
+90.5
++11.5
++14.6
+88.8
++9.8
++12.4
+10
+187.3
+216.3
++29.0
++15.5
+221.7
++34.4
++18.4
+11
+224.8
+227.3
++2.5
++1.1
+226.0
++1.2
++0.5
+12
+236.2
+230.3
+−5.9
+−2.5
+237.0
++0.8
++0.3
+13
+253.0
+253.3
++0.3
++0.1
+261.4
++8.4
++3.3
+14
+256.1
+282.2
++26.1
++10.2
+284.8
++28.7
++11.2
+15
+265.9
+297.6
++31.7
++11.9
+297.4
++31.5
++11.8
+16
+304.1
+302.1
+−2.0
+−0.7
+306.1
++2.0
++0.7
+17
+326.1
+316.7
+−9.4
+−2.9
+323.9
+−2.2
+−0.7
+18
+327.3
+370.7
++43.4
++13.3
+371.3
++44.0
++13.4
+19
+331.7
+375.2
++43.5
++13.1
+376.5
++44.8
++13.5
+20
+458.8
+448.5
+−10.3
+−2.2
+459.5
++0.7
++0.2
+21
+467.2
+464.7
+−2.5
+−0.5
+476.5
++9.3
++2.0
+22
+495.4
+495.5
++0.1
+0.0
+505.2
++9.8
++2.0
+23
+503.2
+510.6
++7.4
++1.5
+519.1
++15.9
++3.2
+24
+581.5
+564.1
+−17.4
+−3.0
+577.1
+−4.4
+−0.8
+25
+772.6
+783.5
++10.9
++1.4
+785.8
++13.2
++1.7
+26
+841.7
+846.3
++4.6
++0.5
+850.2
++8.5
++1.0
+27
+925.1
+941.2
++16.1
++1.7
+945.6
++20.5
++2.2
+28
+956.7
+957.9
++1.2
++0.1
+963.2
++6.5
++0.7
+29
+1058.4
+1065.1
++6.7
++0.6
+1073.5
++15.1
++1.4
+H–O–H bend
+30
+1597.1
+1535.6
+−61.5
+−3.9
+1636.8
++39.7
++2.5
+31
+1610.9
+1545.3
+−65.6
+−4.1
+1647.1
++36.2
++2.2
+32
+1625.6
+1556.4
+−69.2
+−4.3
+1658.4
++32.8
++2.0
+33
+1647.2
+1575.7
+−71.5
+−4.3
+1677.5
++30.3
++1.8
+34
+1658.9
+1584.6
+−74.3
+−4.5
+1685.1
++26.2
++1.6
+Hydrogen-bonded O–H stretch
+35
+2990.7
+3061.3
++70.6
++2.4
+3030.1
++39.4
++1.3
+36
+3119.5
+3150.9
++31.4
++1.0
+3120.1
++0.6
+0.0
+37
+3128.0
+3152.5
++24.5
++0.8
+3122.2
+−5.8
+−0.2
+38
+3196.1
+3240.6
++44.5
++1.4
+3190.2
+−5.9
+−0.2
+39
+3203.9
+3242.4
++38.5
++1.2
+3192.1
+−11.8
+−0.4
+Free O–H stretch
+40
+3778.3
+3753.4
+−24.9
+−0.7
+3741.4
+−36.9
+−1.0
+41
+3779.6
+3755.2
+−24.4
+−0.6
+3743.6
+−36.0
+−1.0
+42
+3781.5
+3758.1
+−23.4
+−0.6
+3746.5
+−35.0
+−0.9
+43
+3782.3
+3762.9
+−19.4
+−0.5
+3748.8
+−33.5
+−0.9
+44
+3783.7
+3764.5
+−19.2
+−0.5
+3750.1
+−33.6
+−0.9
+S-20

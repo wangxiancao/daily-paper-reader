@@ -1,0 +1,7470 @@
+Finite-Temperature Potential Energy Surfaces for Universal Machine Learning
+Interatomic Potentials
+Abhishek Ojha,1 Hafijullah Rajaullah Khan,1 Shubham Sharma,1 Michael Wolloch,2 Ferenc
+Karsai,2 Martijn Marsman,2 Georg Kresse,2, 3, ∗Martin Schlipf,2, † and Sudarshan Vijay1, ‡
+1Department of Chemical Engineering, Indian Institute of Technology Bombay, Powai, Mumbai, Maharashtra 400076, India
+2VASP Software GmbH, Berggasse 21, 1090 Vienna, Austria
+3Faculty of Physics and Center for Computational Materials Science,
+University of Vienna, Kolingasse 14-16, A-1090 Vienna, Austria
+(Dated: December 10, 2026)
+Universal machine learning interatomic potentials (uMLIPs) are trained on large databases of
+density functional theory (DFT) calculations, which are dominated by relaxed structures. uMLIPs
+trained on such data underestimate the forces on atoms away from equilibrium, an effect known as
+potential softening. Finite-temperature configurations reduce this softening and are obtained either
+by rattling the atoms at random or by selecting snapshots from millions of molecular dynamics
+(MD) steps. In this work, we show that MD sampling can be replaced by a single configuration per
+material, which we generate with the one-shot frozen-phonon method. The atoms of each material
+are displaced along all phonon modes at once, at a temperature set from its own phonon spectrum.
+Using this method, we construct the FiTPES dataset and train a MACE model on it from scratch.
+To illustrate its use in materials discovery, we test the model on unrelaxed structures from the
+generative model MatterGen and compare it with the MatPES model, a model fine-tuned on MD-
+sampled configurations. We find that both models are of comparable accuracy for energies, forces
+and stresses, relax most structures to the DFT minimum and reproduce DFT vibrational frequencies.
+The FiTPES model reaches this accuracy after training from scratch on a single configuration per
+material, which enables the fast generation of training data for uMLIPs.
+I.
+INTRODUCTION
+Density functional theory (DFT) calculations coupled
+with machine learning interatomic potentials (MLIPs)
+are fast becoming the workhorse of large-scale atom-
+istic simulations in chemistry and materials science.1–3
+These MLIPs are trained on DFT calculations and re-
+produce their energies and forces at a small fraction
+of the computational cost.
+This decrease in cost has
+made it possible to predict properties such as melting
+points,4 self-diffusion constants,5 phase stability6 and ac-
+tivation barriers7 at first principles accuracy.
+Recent
+efforts have extended MLIPs to span most elements of
+the periodic table.8–10 These so-called universal MLIPs
+(uMLIPs)8,9,11–18 are trained on databases containing
+millions of DFT calculations.6,19–22
+The accuracy of a uMLIP is bound to the configura-
+tions contained in its training database.22–24 Databases
+such as the Materials Project25 and Alexandria26 are
+dominated by relaxed, zero-temperature (T
+= 0 K)
+structures and the intermediate steps of their relax-
+ations, which are often constrained by the symmetry of
+the initial structure.9,24 uMLIPs trained on such data
+underestimate the forces that arise when atoms move
+away from their equilibrium positions.24 This underes-
+timation, known as potential softening, makes chemical
+bonds appear too soft and leads to underestimated sur-
+face energies, defect formation energies and vibrational
+frequencies.23,24
+To avoid potential softening, a uMLIP must also be
+trained on configurations away from equilibrium.
+Re-
+cent databases provide such configurations either from
+the first relaxation steps of unrelaxed candidate struc-
+tures selected by active learning (MP-ALOE)27 or by
+sampling structures at finite temperature. The simplest
+way to obtain such structures is to rattle the atoms, i.e.
+to displace them at random, often together with a strain
+of the cell, as in OMat24.22 A more physical alternative is
+finite-temperature molecular dynamics (MD), which fol-
+lows the collective motion of the atoms and is used in the
+Materials Potential Energy Surface (MatPES) and Mat-
+terSim datasets.14,23 Since ab-initio MD is too expensive
+across the periodic table, MatPES runs MD with a pre-
+trained uMLIP and selects ∼435,000 configurations for
+DFT from ∼281 million snapshots.23,28
+Neither
+of
+these
+routes
+to
+generating
+finite-
+temperature structures is ideal.
+Rattling displaces
+each atom independently of its neighbours. The result-
+ing configurations therefore do not reflect the collective
+vibrations of the material.
+The rattling amplitude is
+also chosen by hand rather than set by the stiffness
+of the material.
+At large amplitudes, atoms can end
+up unphysically close to one another.
+MD sampling
+avoids these problems and is effective against potential
+softening, but it requires the choice of a temperature, a
+run length and a sampling interval. MD also generates
+millions of snapshots, from which a selection step must
+remove the correlated ones.
+In this work, we show that MD sampling can be re-
+placed by a single configuration per material, generated
+with the one-shot frozen-phonon method,29–31 without
+loss in the quality of the finite-temperature training data.
+The one-shot method displaces atoms along all phonon
+modes at once.
+The amplitudes are chosen such that
+arXiv:2612.14588v1  [cond-mat.mtrl-sci]  9 Dec 2026
+
+
+2
+MD sampling
+seed
+structure
+MD at a fixed
+temperature
+millions of
+snapshots
+selection
+(clustering)
+One-shot sampling (FiTPES)
+seed
+structure
+phonons with
+MACE-OMAT (»15 s)
+T = ħ̄ω/kB
+one displaced
+structure
+lowest 5% of modes removed
+no MD, no selection
+DFT
+single points
+DFT
+single points
+FIG. 1. Comparison of MD sampling (top) with one-shot sampling, as used for FiTPES (bottom). In MD sampling, MD is run
+with a universal potential at a fixed temperature, and the configurations for DFT are selected from the resulting snapshots. In
+one-shot sampling, the phonons of each seed structure are computed with MACE-OMAT, and a single displaced configuration
+is generated at the temperature T = ℏ¯ω/kB (Eq. (4)), with the lowest 5% of modes removed.
+one configuration reproduces the thermal average of the
+harmonic ensemble.
+Using this method, we construct
+the Finite-Temperature Potential Energy Surface (FiT-
+PES) dataset across 64 elements.
+Our approach has
+three advantages: (1) the atoms move collectively, as
+in MD, but neither MD nor a selection step is needed,
+(2) the phonons are computed with a pre-trained uM-
+LIP in seconds, and (3) the temperature is set from the
+phonon spectrum of each material. To assess the qual-
+ity of FiTPES, we train a MACE model3 on it and com-
+pare it with a MACE model trained on MatPES, an MD-
+sampled dataset. To test both models as far as possible
+out of sample, we use new crystal structures proposed
+by the generative model MatterGen.32 In a materials
+discovery workflow, a uMLIP relaxes and screens such
+structures before any DFT calculation. Since the gener-
+ated structures are unrelaxed, they probe exactly the off-
+equilibrium forces that finite-temperature data are meant
+to describe.
+We find that FiTPES and MatPES give
+comparable energies, forces, stresses, relaxed structures
+and vibrational frequencies. The FiTPES model reaches
+this accuracy after training from scratch on 268,487 DFT
+calculations, without MD or a selection step. This re-
+sult suggests that one configuration per material captures
+much of the off-equilibrium information that a uMLIP
+otherwise learns from MD sampling. The manuscript is
+organised as follows: we describe the generation of FiT-
+PES and the training of the model in Section II.
+We
+then compare FiTPES with MatPES in Section III. In
+Section IV, we test both models on the relaxations and
+vibrational frequencies of a materials discovery workflow.
+II.
+DATASET GENERATION
+In this section, we describe our method to gener-
+ate finite-temperature configurations of FiTPES. Our
+objective is to obtain, for each seed structure, an off-
+equilibrium configuration that is representative of the
+atomic displacements at finite temperature.
+Fig. 1 shows an overview of two routes to such con-
+figurations. The established route is MD sampling (top
+row, blue).14,23 In MD sampling, MD is run with a uni-
+versal potential at a fixed temperature, which produces
+millions of snapshots, and a selection step then picks the
+configurations for DFT.28 In this work, we use one-shot
+sampling instead (bottom row, red). One-shot sampling
+is based on the one-shot frozen-phonon method, which
+was developed to include the effect of temperature on
+electronic and optical properties with a single supercell
+calculation.29,31 In this method, the phonons of each seed
+structure are computed with a universal potential, and
+the atoms are displaced along all modes at once to give
+a single configuration, which is passed directly to DFT.
+We describe the method in detail in Section II B.
+In the remainder of this section, we select the seed
+structures (Section II A) and generate the one-shot con-
+figurations from them (Section II B). We then describe
+the DFT settings (Section II C). Finally, we describe the
+training of the MACE model (Section II D) and the Mat-
+terGen test set (Section II E).
+
+
+3
+pattern e1 × Q1
+pattern e2 × Q2
+displacement u
++
+=
+(a)
+0
+1
+2
+3
+4
+5
+6
+ων/̄ω
+0.0
+0.5
+1.0
+1.5
+2.0
+2.5
+Occupation of mode ν
+zero point
+ων =̄ ω
+one-shot
+(quantum)
+MD
+(classical)
+(b)
+MD
+snapshot
+one-shot
+displacements 5×
+(c)
+0.0
+0.2
+0.4
+|uκ| (Å)
+Fraction of atoms
+(d)
+MD
+MD, kept modes
+one-shot
+FIG. 2. Schematic of one-shot sampling. (a) Two phonon modes of a chain of four atoms, with red arrows showing the pattern
+of each mode, and the displacement obtained by adding the two patterns with amplitudes Q1 and Q2 (dashed circles mark
+the equilibrium positions). (b) Occupation of a mode against its frequency relative to the mean frequency ¯ω, at the one-shot
+temperature T = ℏ¯ω/kB, from quantum statistics as used in one-shot sampling (red, nν,T + 1
+2) and from classical statistics as
+sampled by MD (blue, dashed, kBT/ℏων = ¯ω/ων); the dotted line marks the zero-point occupation of 1
+2, and the vertical line
+a mode at the mean frequency. (c) Snapshot from a classical MD trajectory (left, blue) and one-shot configuration (right, red)
+of a two-dimensional model crystal of 64 atoms with the masses of Na (yellow) and Cl (grey), both at T = ℏ¯ω/kB, with the
+lowest 5% of the modes removed in the one-shot configuration; the small grey dots mark the equilibrium positions, and the
+displacements are enlarged five times. (d) Distribution of the atomic displacements |uκ| over 200 one-shot configurations with
+independent random signs (red), over 200 snapshots of the MD trajectory (light blue), and over the same snapshots restricted
+to the modes kept in one-shot sampling (blue).
+A.
+Seeding structures
+We randomly sample primitive and conventional unit
+cells from the Materials Project (47,153 structures) and
+the Alexandria database (1,009,577 structures) to con-
+struct our foundational dataset. These initial structures
+contain at most 24 atoms and lie within 0.2 eV/atom of
+the convex hull. We exclude structures containing no-
+ble gases, Tc, lanthanides other than La and Ce, and
+elements heavier than Bi, so that the dataset covers 64
+elements.
+Since these primitive cells are too small to
+capture long-range vibrational modes, we expand them
+into supercells containing at least 64 atoms. Each super-
+cell is constructed by repeatedly extending the cell along
+its shortest lattice vector until this minimum is reached,
+which gives supercells of 64–126 atoms. This minimum
+size constraint ensures adequate spatial volume and nu-
+merical convergence for subsequent phonon calculations.
+B.
+Finite-temperature structure generation
+The aim of one-shot sampling is to generate a single
+configuration that looks like a typical snapshot of the ma-
+terial at a temperature T. We generate this configuration
+with the one-shot frozen-phonon method,29–31 which we
+illustrate in Fig. 2 and describe in this section.
+The method describes the displacements of the atoms
+in terms of the phonon modes of the supercell. Fig. 2(a)
+illustrates this idea for a chain of four atoms of two el-
+ements (grey and yellow). In the first mode, all atoms
+move towards the centre of the chain, the outer atoms
+more than the inner ones (red arrows, top row).
+In
+the second mode, neighbouring atoms move towards each
+other in pairs (red arrows, middle row). Adding the two
+patterns, each multiplied by its amplitude, gives the dis-
+placed chain (bottom row), in which the dashed circles
+mark the equilibrium positions.
+In general, any small
+displacement is a sum of the mode patterns, each with
+its own amplitude,
+uκα =
+∑︂
+ν
+(︃Mp
+Mκ
+)︃1/2
+eκα,ν Qν
+(1)
+where uκα is the displacement of atom κ along the Carte-
+sian direction α, eκα,ν is the pattern of mode ν and Qν
+is a single number that gives the amplitude of this pat-
+tern. The factor (Mp/Mκ)1/2, where Mκ is the mass of
+atom κ and Mp is the proton mass, ensures that heavy
+atoms move less than light atoms. It appears because the
+patterns eκα,ν are the eigenvectors of the mass-weighted
+dynamical matrix, and we express the amplitudes Qν in
+units of a proton-mass oscillator, so that Qν has the di-
+mension of a length.
+The patterns eκα,ν and their frequencies ων are fixed
+by the material. We obtain them by diagonalising the
+dynamical matrix of each supercell, which we compute
+from the interatomic force constants using finite differ-
+ences. To make this step inexpensive, we compute the
+
+
+4
+forces with the pre-trained MACE-OMAT potential3,22
+instead of DFT. In the harmonic approximation, each
+mode then behaves as an independent oscillator, and only
+the amplitudes Qν change with temperature.
+In thermal equilibrium, the amplitude of each mode
+of this oscillator fluctuates around zero with a Gaussian
+distribution.
+Since each mode is a quantum harmonic
+oscillator, the variance of this distribution is given by,
+σ2
+ν,T =
+ℏ
+2Mpων
+(2nν,T + 1)
+(2)
+where nν,T = 1/(eℏων/kBT −1) is the Bose-Einstein occu-
+pation of mode ν and kB is Boltzmann’s constant. The
+term 2nν,T describes the thermal motion of the mode,
+and the term 1 describes its zero-point motion, which
+remains at T = 0.
+Fig. 2(b) compares how strongly the one-shot method
+and classical MD occupy a mode as a function of its fre-
+quency, at the temperature used in one-shot sampling,
+T = ℏ¯ω/kB (Eq. (4)), for which ℏων/kBT = ων/¯ω. The
+occupation is the mean energy of the mode in units of
+ℏων, and it sets the amplitude with which the mode is
+displaced. The one-shot method uses quantum statistics,
+in which the occupation is nν,T + 1
+2 (red, Eq. (2)). Classi-
+cal MD instead treats the nuclei as classical particles, so
+that by equipartition each mode carries a mean energy
+of kBT, i.e. an occupation of kBT/ℏων (blue, dashed).
+For modes much softer than the mean (ων ≪¯ω),
+both occupations agree. For modes stiffer than the mean
+(right of the vertical line), the classical occupation goes
+to zero, while the quantum occupation levels off at the
+zero-point value of 1
+2 (grey, dotted). Classical MD there-
+fore hardly displaces the atoms along the high-frequency
+modes, so that these modes are sampled poorly.
+The
+one-shot method instead displaces the atoms along every
+mode by at least its zero-point motion.
+The resulting
+configurations are therefore better suited to describe the
+quantum statistics of the nuclei.
+MD and the one-shot method also differ in how they
+sample the distribution of the mode amplitudes.
+MD
+uses many snapshots along a trajectory. In the harmonic
+approximation, the amplitude Qν of every mode varies
+at random from snapshot to snapshot, following a Gaus-
+sian distribution with the classical variance. Beyond the
+harmonic approximation, MD also captures anharmonic
+effects, which make this distribution deviate from a Gaus-
+sian. The one-shot method instead uses a single configu-
+ration. Rather than drawing each amplitude at random,
+it displaces every mode by exactly one standard deviation
+of Eq. (2),
+Qν = sν σν,T
+(3)
+where sν = ±1 is a sign. Inserting Eq. (3) into Eq. (1)
+gives the displacement of every atom in a single configu-
+ration. Ref. 29 showed that this configuration reproduces
+thermal averages of properties to second order in the dis-
+placements, since the remaining error terms carry mixed
+signs and cancel in large supercells. In their method, the
+modes are sorted by frequency, the sign of each eigenvec-
+tor is fixed and the signs sν alternate. In this work, we
+apply the implementation in the Vienna ab-initio Simu-
+lation Package (VASP).31,33–35 This implementation also
+alternates the signs, but leaves the sign of each eigen-
+vector arbitrary, so sν are effectively random. Note that
+only the displacements of the one-shot configuration are
+chosen in the harmonic approximation. The DFT ener-
+gies and forces of the displaced configuration contain the
+full anharmonic response of the material. The one-shot
+training data therefore include anharmonic effects, and
+they miss only the deviation of the amplitude distribu-
+tion from a Gaussian, which MD samples.
+For training data, the most important property of the
+one-shot configuration is that it represents a typical ther-
+mal snapshot. Fig. 2(c) illustrates this property for a two-
+dimensional model crystal of 64 atoms with the masses of
+Na (yellow) and Cl (grey), connected by harmonic springs
+(see Section VIII of the Supporting Information for de-
+tails). The left configuration is a snapshot from a classi-
+cal MD trajectory of the same crystal at the same tem-
+perature (blue). The right configuration is the one-shot
+configuration at the same temperature (red).
+By eye, the two configurations cannot be told apart.
+Fig. 2(d) compares the atomic displacements over 200
+one-shot configurations, each with its own random signs
+(red), with the displacements over 200 MD snapshots
+(light blue). MD has a slightly longer tail, since it also
+displaces the atoms along the soft modes that one-shot
+sampling removes. Restricted to the same modes (blue),
+the MD distribution and the one-shot distribution co-
+incide, with 1.2% of the displacements above 0.25 ˚A in
+both. Since each atom takes part in many modes, the in-
+dividual mode amplitudes average out, and every atom is
+displaced by a typical thermal amount. A single one-shot
+configuration is therefore as representative of the thermal
+ensemble as a single MD snapshot, and it also includes
+the zero-point motion that classical MD misses.
+Con-
+secutive MD snapshots are strongly correlated, so that
+MD requires a selection step, while the one-shot method
+builds a single typical snapshot directly.
+We make two modifications to the one-shot method.
+First, instead of using a fixed temperature for all mate-
+rials, we set the temperature of each supercell from its
+own phonon spectrum,
+T = ℏ¯ω
+kB
+(4)
+where ¯ω is the mean of the real eigenfrequencies of the
+supercell. With this choice, the amplitude of each mode
+depends only on its frequency relative to the mean, ων/¯ω,
+so that all materials are sampled in the same way.
+A
+fixed temperature would instead displace the atoms of
+soft materials much more than the atoms of stiff mate-
+rials. The temperature is then fixed by a single factor
+between kBT and ℏ¯ω, which we set to one for all mate-
+rials. A factor of two or one half would give larger or
+
+
+5
+smaller displacements, in the same way as a higher or
+lower temperature in MD. Second, we remove the lowest
+5% of the modes. The amplitudes of these low-frequency
+modes grow without bound as their frequency approaches
+zero, so that they would bring atoms unphysically close
+to one another. Note that modes far above ¯ω, such as
+the stretching modes of stiff bonds, are displaced by lit-
+tle more than their zero-point motion (Eq. (2)). We re-
+turn to this point in Section III E. For each supercell, we
+generate a single displaced configuration.
+C.
+Computational settings
+All DFT calculations are performed with VASP
+(version 6.5.1) using the projector augmented-wave
+(PAW) method36,37 with the PAW-PBE potentials rec-
+ommended by VASP and the PBE exchange–correlation
+functional.38 All calculations in this work are run through
+the Python plugin infrastructure of VASP.39 The plugins
+evaluate the machine-learned models within VASP, i.e.
+MACE-OMAT for the phonon calculations of Section II B
+and the FiTPES and MatPES models for the relaxations
+and phonon calculations of Section IV. We use a plane-
+wave cutoff of 520 eV, consistent with Materials Project
+defaults, a k-point spacing of 0.25 ˚A−1, and a Gaussian
+smearing of the electronic occupations with a width of
+0.1 eV. All calculations use accurate precision, aspher-
+ical gradient corrections inside the PAW spheres, and
+projection operators evaluated in real space (LREAL =
+Auto). Relaxations of the test structures use a conjugate-
+gradient algorithm and stop when all forces are below
+0.01 eV/˚A, and vibrational frequencies are obtained by
+central finite differences with displacements of 0.015 ˚A.
+Electronic self-consistency is converged to 10−8 eV for all
+test-set calculations and for the non-magnetic training
+configurations, and to 10−6 eV for the magnetic training
+configurations. No Hubbard-U correction is applied, so
+that all configurations are described by the same func-
+tional.
+This choice gives a single, consistent potential
+energy surface across the dataset. It also avoids mixing
+PBE and PBE+U energies, which would require empir-
+ical corrections to make the energies of different com-
+pounds comparable. In contrast to MPtrj and OMat24,
+which contain a mixture of PBE and PBE+U data, Mat-
+PES also uses PBE without a Hubbard-U correction.23
+Both datasets are therefore computed with the same
+functional, while the plane-wave cutoff and k-point spac-
+ing of MatPES differ from ours (680 eV and 0.22 ˚A−1,
+respectively), and MatPES uses a different list of PAW
+potentials.23
+We split the generated structures into magnetic and
+non-magnetic categories based on their ground-state
+configuration in the Materials Project and Alexandria
+databases. Non-magnetic structures are computed with-
+out spin polarisation.
+For magnetic structures, we
+perform spin-polarised calculations and screen collinear
+spin configurations with an initial moment magnitude of
+3.0 µB per magnetic site using Γ-point-only calculations.
+For structures with up to four magnetic sites, we con-
+sider all collinear arrangements of the moments.
+For
+larger structures, we consider the ferromagnetic and an
+antiferromagnetic arrangement. A non-magnetic config-
+uration is included in all cases. The screening ranks the
+candidate configurations by non-self-consistent Γ-point
+calculations that start from a superposition of atomic
+charge densities. A self-consistent Γ-point calculation of
+the lowest-energy configuration then provides the charge
+density that initialises the calculation on the full k-point
+mesh. This screening strategy enables an efficient treat-
+ment of magnetic structures. All calculations are single-
+point evaluations, and none of the structures are relaxed
+with our settings. Calculations that do not reach the elec-
+tronic convergence criterion within the maximum num-
+ber of self-consistent field steps are excluded from the
+dataset.
+In addition to the displaced supercells, we compute
+a separate set of zero-Kelvin configurations. These zero-
+Kelvin configurations are unit cells (1–24 atoms) sampled
+from the Materials Project and Alexandria databases
+with the same criteria as above, computed without any
+displacement and with the same DFT settings. The zero-
+Kelvin configurations are a separate sample of materials,
+i.e. they are not the seed structures of the one-shot su-
+percells without displacements. Only ∼18% of their com-
+positions also appear in the one-shot finite-temperature
+configurations, so that the two splits largely cover dif-
+ferent materials. Because the parent structures were re-
+laxed with different settings (e.g. GGA+U in the Materi-
+als Project), the zero-Kelvin configurations carry residual
+forces, with a root-mean-square value of 0.12 eV/˚A.
+We remove all configurations in which the force on any
+atom is 4 eV/˚A or larger.
+This force cap removes six
+zero-Kelvin configurations, all of which contain stiff co-
+valent bonds such as N–N, N–O, P–O, B–O and S–O. The
+final FiTPES dataset contains 268,487 configurations, of
+which 174,347 are one-shot finite-temperature configura-
+tions and 94,140 are zero-Kelvin configurations.
+D.
+Model training
+To assess the quality of FiTPES as training data,
+we train a MACE model3 from scratch on the FiTPES
+dataset using the mace code (v0.3.15). No pre-trained
+weights are used, so that the model learns only from the
+configurations described above.
+The model consists of two message-passing layers with
+128 scalar and 128 vector channels per atom (hidden ir-
+reps 128x0e+128x1o). The atomic environments are ex-
+panded in spherical harmonics up to lmax = 3, and the
+messages are constructed with a correlation order of 3,
+i.e. with up to four-body terms in each layer. Interatomic
+distances within a cutoff radius of 5.0 ˚A are expanded in
+eight Bessel functions multiplied by a polynomial cutoff
+envelope and passed through a radial multilayer percep-
+
+
+6
+tron with three hidden layers of 64 units. The training set
+contains 64 elements, with an average of 22.3 neighbours
+per atom within the cutoff radius.
+The model is trained by minimising a weighted sum of
+the mean squared errors of the energies per atom, the
+forces and the stresses, with weights λE, λF and λS,
+respectively. All three terms include both the one-shot
+finite-temperature and the zero-Kelvin configurations.
+The parameters are optimised with the AMSGrad
+variant40 of the Adam optimiser41 with a batch size of
+64, an initial learning rate of 0.01 and a weight decay of
+5 × 10−7. The learning rate is kept constant during the
+first stage, and gradients are clipped at a norm of 10. An
+exponential moving average of the weights with a decay
+of 0.99 is used for evaluation. Training is carried out in
+two stages, following the standard MACE protocol. In
+the first stage, the weights are λE = 1, λF = 100 and
+λS = 1. In the second stage, which covers the final 15
+epochs, the energy and stress weights are increased to
+λE = 1000 and λS = 10 and the learning rate is lowered
+to 0.001. This second stage refines the total energies once
+the forces are converged.
+To monitor training, we hold out ∼5% of the compo-
+sitions as a validation set. The split is made by reduced
+chemical formula, so that no composition appears in both
+the training set (255,194 configurations) and the valida-
+tion set (13,293 configurations). The model is trained for
+100 epochs, with energies, forces and stresses included
+from the first epoch.
+All calculations are performed
+in double precision on four NVIDIA A100 GPUs with
+data parallelism and the cuEquivariance kernels, and the
+training takes ∼6 h.
+The final model is the second-
+stage model with the lowest validation loss.
+The final
+model has root-mean-square errors on the validation set
+of 20.0 meV/atom for the energies, 79.3 meV/˚A for the
+forces and 5.1 meV/˚A3 for the stresses. The second stage
+lowers the energy error from 56.9 to 20.0 meV/atom,
+while the force error increases slightly from 75.4 to
+79.3 meV/˚A (see Section VI of the Supporting Informa-
+tion for the errors against epoch). We use this second
+stage model for all benchmarks in Sections III and IV,
+where it is evaluated on the independent MatterGen test
+set described in Section II E.
+E.
+Test set generation
+To test FiTPES as it would be used in a materials
+discovery workflow, we construct a test set from new
+structures generated by MatterGen.32 MatterGen is a
+diffusion-based generative model that proposes stable,
+compositionally diverse crystal structures across the pe-
+riodic table.32 We train MatterGen from scratch on the
+28,496 Materials Project structures of the zero-Kelvin
+set (Section II C). We use the GemNet-T denoiser with
+a hidden dimension of 32, a batch size of 8 and a learning
+rate of 10−4, and train for 50 epochs. We then sample
+1,000 structures without property conditioning and use
+them as generated, i.e. without relaxation. These struc-
+tures have distorted bond lengths and strained cells, and
+the forces on their atoms reach ∼4 eV/˚A (Fig. 4), as in
+a high-throughput discovery workflow.
+From the generated structures, we remove (1) struc-
+tures with unphysical geometries, (2) structures with a
+repeated composition, (3) structures whose relaxation
+does not converge, and (4) structures with a DFT force
+above 4 eV/˚A on any atom, the same force cap as for
+the training data. The final test set contains 962 struc-
+tures, which are computed with the DFT settings of Sec-
+tion II C. Since MatterGen is trained on part of our zero-
+Kelvin data, some test structures resemble training struc-
+tures, i.e. 36% of them share their composition with a
+FiTPES configuration (17% with a MatPES-PBE struc-
+ture), and 15% match a zero-Kelvin training structure.
+The difference between the two models is the same on
+the test structures whose composition is in neither train-
+ing set (see Section IX of the Supporting Information).
+For the magnetic test structures, the spin-polarised cal-
+culations use the magnetic screening of Section II C and
+start from its lowest-energy configuration. For 341 test
+structures, we also compute the DFT dynamical matrix
+at the DFT-relaxed structure (Section IV B). This subset
+is not random: it contains only structures whose formu-
+las sort alphabetically before Hg4Li2Tl2, so that it over-
+represents elements early in the alphabet and contains
+no Mn (see Section IV of the Supporting Information).
+III.
+PERFORMANCE BENCHMARK
+In this section, we compare FiTPES with the MD-
+sampled MatPES dataset and the models trained on
+them. MatPES is the natural reference for FiTPES. Both
+datasets contain finite-temperature configurations com-
+puted with PBE, but MatPES obtains them from MD,
+while FiTPES obtains them from one-shot sampling. A
+comparison of the two therefore tests whether one-shot
+sampling can replace MD sampling.
+We first compare the generation of the two datasets
+(Section III A).
+We then compare the elemental
+composition and the forces of FiTPES with the el-
+emental composition and the forces of the Matter-
+Gen test set (Sections III B and III C).
+Finally,
+we compare the FiTPES model with the MatPES
+model,
+i.e. the publicly released MACE foundation
+model MACE-matpes-pbe-omat-ft,3,10 which was ob-
+tained by fine-tuning the MACE-OMAT-0 model, trained
+on OMat24,22 on the PBE subset of MatPES.23 We
+choose this model as the reference because it is a widely
+used, publicly available model whose fine-tuning data
+are sampled with MD, not to compare the size of the
+training data. Note that the two models differ in their
+training, i.e. the FiTPES model is trained from scratch
+on 268,487 configurations, while the MatPES model is
+pre-trained on OMat24 before the fine-tuning. Our com-
+parison therefore does not separate the contributions of
+
+
+7
+TABLE I. Generation of the MatPES and FiTPES datasets. Both datasets are labelled with single-point PBE calculations.
+The MatPES entries are taken from Refs. 23 and 28.
+MatPES
+FiTPES
+Sampling
+MD with a uMLIP
+one-shot displacement
+Temperature
+300 K for all materials
+ℏ¯ω/kB per material
+Configurations before DFT
+∼281 million
+one per material
+Selection step
+clustering
+none
+Sampling parameters
+temperature, run length,
+sampling interval,
+selection
+temperature factor,
+fraction of truncated
+modes
+DFT configurations
+∼435,000
+268,487
+the pre-training and of the MD-sampled fine-tuning data
+to the accuracy of the MatPES model. Both models are
+compared against DFT as the reference. We compare the
+energies, forces and stresses of both models on the unre-
+laxed test structures (Sections III D and III E). Relax-
+ations and vibrational frequencies are treated separately
+in Section IV.
+A.
+One-shot sampling replaces MD and selection
+with a single calculation
+Table I compares the generation of MatPES and FiT-
+PES step by step. Both datasets are labelled with single-
+point PBE calculations, so that the two approaches differ
+only in the choice of configurations for DFT. The first two
+rows of Table I describe the sampling. MatPES runs MD
+with a universal potential at 300 K for every material.23
+FiTPES instead displaces each supercell once along its
+phonon modes (Section II B), at a temperature ℏ¯ω/kB
+set by the phonon spectrum of the material. With this
+choice of temperature, stiff materials with high phonon
+frequencies are sampled at a higher temperature than soft
+materials, whereas MD at 300 K samples all materials at
+the same temperature.
+The next two rows describe the selection.
+MD pro-
+duces far more snapshots than can be labelled with
+DFT, so MatPES selects ∼435,000 configurations from
+∼281 million snapshots with a clustering-based sampling
+scheme.23,28 In FiTPES, every generated configuration is
+labelled, and no selection step is required. The only cal-
+culation before DFT is one phonon calculation per mate-
+rial with MACE-OMAT, which typically takes ∼15 s per
+structure.
+The fifth row lists the parameters that must be chosen
+in each approach. Both approaches require a tempera-
+ture, i.e. 300 K for MatPES and the factor between kBT
+and ℏ¯ω for FiTPES (Eq. (4)).
+In addition, MD sam-
+pling requires a run length, a sampling interval and the
+settings of the selection step. FiTPES requires only the
+fraction of truncated low-frequency modes, which we fix
+at the lowest 5% for all materials.
+The last row gives the size of both datasets. FiTPES
+contains 268,487 configurations (174,347 one-shot finite-
+temperature and 94,140 zero-Kelvin configurations), i.e.
+38% fewer than MatPES. Note that the one-shot config-
+urations are supercells of 64–126 atoms, whereas most
+MatPES structures are small cells with 9 atoms on aver-
+age. FiTPES therefore contains about four times more
+atoms than MatPES (15.0 and 3.9 million), and each of
+its DFT calculations is more expensive. The advantage
+of one-shot sampling lies instead in the generation of the
+configurations, which needs neither MD trajectories nor
+a selection step.
+B.
+FiTPES spans 64 elements of the periodic table
+Before comparing the models, we compare the chem-
+istry of the test set with the chemistry of the training
+data. This check serves two purposes. First, errors on
+elements that are absent from the training data would
+reflect missing chemistry rather than the quality of the
+sampling.
+Second, differences in the abundance of an
+element between training and test data help to explain
+where the model errors are largest (Section III E).
+To make this comparison, we compute the fraction of
+atoms of each element in the three splits used in this
+work, i.e. the 0 K training split, the one-shot finite-
+temperature training split and the MatterGen test set.
+Fig. 3 shows these fractions on the periodic table. Each
+element tile is divided into three horizontal bands, i.e.
+the 0 K training split (top, dotted), the one-shot finite-
+temperature training split (middle, solid) and the test set
+(bottom, striped), as shown in the key above the transi-
+tion metals. The colour of a band gives the fraction of
+atoms of that element within the split, from dark purple
+for rare elements through blue and green to yellow for
+the most abundant element (Li in the test set, 13.8%).
+Elements that are absent from all three splits are shown
+in grey.
+We find that all three splits cover the same 64 elements,
+so that every element in the test set is also present in the
+training data.
+The splits differ in their relative abun-
+dances. Li and Mg are enriched in the test set (∼14%
+and ∼7%, respectively) compared with either training
+split.
+O makes up ∼8.5% of the 0 K training split
+and the test set, but only ∼2% of the one-shot finite-
+temperature training split. Every element of the test set
+is thus present in the training data, but the test set con-
+
+
+8
+H
+He
+Li
+Be
+B
+C
+N
+O
+F
+Ne
+Na
+Mg
+Al
+Si
+P
+S
+Cl
+Ar
+K
+Ca
+Sc
+Ti
+V
+Cr
+Mn
+Fe
+Co
+Ni
+Cu
+Zn
+Ga
+Ge
+As
+Se
+Br
+Kr
+Rb
+Sr
+Y
+Zr
+Nb
+Mo
+Tc
+Ru
+Rh
+Pd
+Ag
+Cd
+In
+Sn
+Sb
+Te
+I
+Xe
+Cs
+Ba
+La
+Hf
+Ta
+W
+Re
+Os
+Ir
+Pt
+Au
+Hg
+Tl
+Pb
+Bi
+Po
+At
+Rn
+Fr
+Ra
+Ac
+Rf
+Db
+Sg
+Bh
+Hs
+Mt
+Ds
+Rg
+Cn
+Nh
+Fl
+Mc
+Lv
+Ts
+Og
+Ce
+Pr
+Nd
+Pm
+Sm
+Eu
+Gd
+Tb
+Dy
+Ho
+Er
+Tm
+Yb
+Lu
+Th
+Pa
+U
+Np
+Pu
+Am
+Cm
+Bk
+Cf
+Es
+Fm
+Md
+No
+Lr
+H
+0 K training split
+One-shot finite-temperature training split
+MatterGen test set
+Fraction of atoms (%)
+0
+2
+4
+6
+8
+10
+12
+FIG. 3. Elemental abundance across the dataset splits. Each element tile is divided into three bands: 0 K training split (top,
+dotted hatching), one-shot finite-temperature training split (middle, solid) and MatterGen test set (bottom, striped hatching).
+The colour gives the fraction of atoms of each element within a split, from 0 (dark purple) to 13.8% (yellow; Li in the test set).
+Elements absent from all splits are shown in grey.
+tains relatively more Li, Mg and O than the one-shot
+finite-temperature training split. We return to the low O
+content of the one-shot finite-temperature training split
+in Section III E.
+Since the FiTPES seed structures are randomly
+sampled from the Materials Project and Alexandria
+databases, we also verify that this random sampling pre-
+serves the chemical coverage of the parent databases.
+Fig. S1 uses the same representation, with the three
+bands of each tile showing FiTPES (top, dotted), Alexan-
+dria (middle, solid) and the Materials Project (bottom,
+striped). All three span the same 64 elements, since no-
+ble gases, Tc, lanthanides other than La and Ce, and
+elements heavier than Bi are excluded when sampling
+the seed structures (Section II A). The main difference
+in relative abundance is oxygen, which makes up ∼26%
+of the Materials Project but only ∼6% of Alexandria and
+∼2% of FiTPES. FiTPES thus retains the full chemical
+breadth of its parent databases without inheriting the
+strong oxide bias of the Materials Project.
+C.
+One-shot displacements sample forces far from
+equilibrium
+The one-shot displacements are meant to expose the
+model to forces far from equilibrium, which are rare in
+databases of relaxed structures.
+Fig. 4 shows the dis-
+10−3
+10−2
+10−1
+100
+101
+102
+Per-atom force norm |Fi| (eV/Å)
+0.00
+0.04
+0.08
+0.12
+Fraction of atoms
+0 K
+One-shot finite-T
+MatPES-PBE
+MatterGen test
+FIG. 4. Distribution of the force on each atom, |Fi|, in the 0 K
+training split (black), the one-shot finite-temperature training
+split (green), the MatPES-PBE training data23 (blue, dashed)
+and the MatterGen test set (orange). The bins are 0.1 decade
+wide, and each curve gives the fraction of atoms in each bin.
+In the 0 K split, 22% of the atoms lie below the plotted range
+(20% sit on symmetric sites with a force below 10−5 eV/˚A),
+as do 6% of the MatPES atoms.
+tribution of the force on each atom, |Fi|, in the two
+training splits, the test set and the MatPES-PBE train-
+ing data, on a logarithmic axis. The 0 K training split
+
+
+9
+−2
+−1
+0
+1
+2
+Emodel −EDFT (eV)
+100
+101
+102
+103
+Number of structures
+(a)
+FiTPES
+MatPES
+0
+1
+2
+3
+4
+|Fmodel −FDFT| (eV/Å)
+100
+101
+102
+103
+104
+Number of atoms
+(b)
+FiTPES
+MatPES
+−0.10
+−0.05
+0.00
+0.05
+0.10
+Smodel −SDFT (eV/Å3)
+100
+101
+102
+103
+104
+Number of components
+(c)
+FiTPES
+MatPES
+FIG. 5. Errors of FiTPES (red) and MatPES (blue) with respect to DFT for 962 test structures. (a) Total-energy errors
+Emodel −EDFT per structure, for the 946 test structures without Ba (see text). (b) Norm of the force error on each atom,
+|∆F| = |Fmodel −FDFT|. (c) Stress-component errors Smodel −SDFT. The count axes are logarithmic. In (a) and (c), values
+outside the plotted range are counted in the outermost bins, while (b) includes all atoms. The force errors resolved by element
+are shown in Fig. S2 of the Supporting Information.
+(black) peaks at ∼0.02 eV/˚A, as expected for near-
+equilibrium structures.
+These residual forces arise be-
+cause the parent structures were relaxed with settings
+different from ours (see Section II C). We find that the
+one-shot finite-temperature split (green) lies more than
+an order of magnitude higher, with a narrow peak at
+∼0.5 eV/˚A. It ends at 4 eV/˚A, where it is truncated by
+the force cap (Section II C). The MatPES-PBE training
+data (blue, dashed) have a broader distribution with a
+peak at ∼0.8 eV/˚A. Compared with the one-shot finite-
+temperature split, MatPES contains more atoms close to
+equilibrium as well as more atoms above 1 eV/˚A (25%
+compared with 16%), and 1.7% of its atoms lie above
+4 eV/˚A. The test set (orange) peaks at ∼0.2 eV/˚A, be-
+tween the 0 K and the one-shot finite-temperature split,
+and 5% of its atoms carry a force above 1 eV/˚A. Both
+finite-temperature training sets therefore cover the range
+of forces in the test set.
+D.
+FiTPES and MatPES have comparable energy,
+force and stress errors
+The central question of this work is whether a deter-
+ministic one-shot protocol matches the accuracy of ex-
+tensive MD sampling. To answer this question, we com-
+pare the energies, forces and stresses of the FiTPES and
+MatPES models on the unrelaxed test structures. Again,
+MatPES is a natural baseline, since it was constructed to
+mitigate potential softening24 by sampling configurations
+from MD.23
+Fig. 5(a) shows the distribution of the total-energy er-
+rors. For this comparison, we leave out the 16 test struc-
+tures that contain Ba. The MatPES model was trained
+with a different PAW potential for Ba (Section II C),
+which shifts its total energies by about −1.5 eV per Ba
+atom with respect to our DFT reference.
+Forces and
+stresses are not affected by such a constant shift, so that
+all 962 structures are kept in Figs. 5(b,c). The different
+potentials of 12 further elements and the higher cutoff of
+MatPES shift its energies by smaller amounts, of up to
+∼0.15 eV per atom of these elements, which we do not
+correct. We find that both models give a sharply peaked
+distribution, and almost nine out of ten structures lie
+within 0.5 eV of DFT for both FiTPES (red) and Mat-
+PES (blue).
+Both models predict energies slightly be-
+low DFT on average, by 20 meV/atom (FiTPES) and
+12 meV/atom (MatPES). The spread is slightly smaller
+for MatPES, with standard deviations of 0.50 and 0.42 eV
+and mean absolute errors of 26 and 24 meV/atom for
+FiTPES and MatPES, respectively.
+Since both offsets
+are small and no large positive tail appears, they are un-
+likely to affect relative energies.
+Fig. 5(b) shows the norm of the force error on each
+atom. Both distributions peak at small errors, with a
+median of 64 meV/˚A for FiTPES and 66 meV/˚A for Mat-
+PES, and 94% and 96% of the atoms, respectively, have
+an error below 0.5 eV/˚A. The mean error is 151 meV/˚A
+for FiTPES and 129 meV/˚A for MatPES. The differ-
+ence lies in the tail, i.e. 168 atoms have an error above
+1 eV/˚A with FiTPES, compared with 64 with MatPES.
+These large errors are on light main-group elements, most
+strongly on O, S, Se and Si (see Fig. S2 of the Support-
+ing Information for the errors resolved by element). We
+analyse the origin of the larger FiTPES errors on O, S,
+Se and H in Section III E.
+Fig. 5(c) shows the stress errors. Both distributions
+are narrow and centred at zero, with about 98% of the
+
+
+10
+H
+O
+S
+Se
+Element
+10−3
+10−2
+10−1
+100
+101
+|ΔF| (eV/Å)
+mean + 3σ = 1.35 eV/Å
+FiTPES
+MatPES
+H8I4N2RbS [7]
+CN = 1
+H5Li7N3 [4]
+CN = 1
+B2O3Sr [3]
+CN = 2
+H3O13Se4 [15]
+CN = 2
+Mg3O6 [6]
+CN = 5
+AlOP3S10Si [10]
+CN = 2
+AlOP3S10Si [13]
+CN = 2
+F3NaO4Se2 [9]
+CN = 4
+H3O13Se4 [19]
+CN = 4
+FIG. 6. Distribution of the per-atom force-error magnitude |∆F| = ∥Fmodel −FDFT∥of FiTPES (red, left) and MatPES
+(blue, right) for all 1,399 H, O, S and Se atoms of the test set, on a logarithmic axis. The vertical bar inside each violin
+spans the interquartile range, and the black tick marks the median; errors below 10−3 eV/˚A (four atoms per model) are shown
+at 10−3 eV/˚A. Open circles mark the 63 instances above the threshold of 1.35 eV/˚A (dotted line), i.e. the mean plus three
+standard deviations of |∆F| over all atoms shown and both models, coloured by model. Up to three of the largest errors above
+the threshold are labelled per element by parent composition, atom index (in brackets) and coordination number.
+components within ±0.025 eV/˚A3 for both models. The
+mean absolute errors are 4.7 meV/˚A3 for FiTPES and
+3.6 meV/˚A3 for MatPES. FiTPES has a slightly longer
+tail towards negative errors, i.e. it predicts a slightly more
+tensile stress than DFT for a few structures, since pos-
+itive stresses are compressive in the sign convention of
+VASP. This tail contains only 2% of the components, so
+that both models are equally suitable for shape relax-
+ations.
+E.
+The largest force errors stem from weakly
+sampled stiff bonds
+While most force errors are small (Section III D), a few
+O, S, Se and H atoms show large errors. Understanding
+the origin of these errors points to two direct improve-
+ments of the one-shot method.
+Fig. 6 shows the distribution of the force error on the
+H, O, S and Se atoms of the test structures that contain
+these elements, measured as the norm of the error vector,
+|∆F|. FiTPES is less accurate than MatPES on H and O,
+with median errors of 0.16 vs. 0.11 eV/˚A for H and 0.27
+vs. 0.20 eV/˚A for O, and a longer tail of large errors. On S
+and Se, the two distributions nearly coincide (medians of
+0.14–0.17 eV/˚A for both models). To identify unusually
+large errors, we use a threshold of the mean plus three
+standard deviations of |∆F| over these atoms and both
+models, i.e. 1.35 eV/˚A (dotted line). This threshold is
+much larger than the mean force error of all atoms in
+Section III D (0.15 and 0.13 eV/˚A), since it is set by the
+tail of the errors on the elements with the largest errors.
+Only 63 errors exceed the threshold (open circles), and
+they occur in only 15 structures. Most of them are on
+O atoms, and four out of five come from FiTPES. The
+largest errors (2.5–3.9 eV/˚A) are on Se, O and S atoms
+in oxoanions and bridging groups, which are labelled in
+Fig. 6. Further large errors occur on O atoms in Cl–O,
+O–H and O–O groups, and on two N–H hydrogens with
+FiTPES (see Section II of the Supporting Information).
+The common feature of these large errors is a short,
+stiff covalent bond (Se–O, S–O, B–O, O–O, O–H or N–H)
+at low coordination (CN ≤4 for 62 of the 63 instances),
+rather than an ionic, metal-coordinated environment. A
+decomposition by bonding environment supports this in-
+terpretation (see Section II of the Supporting Informa-
+tion). Errors are largest for oxoanion, peroxide, polyan-
+ion and hydroxyl environments, while both models are
+nearly indistinguishable for O2−, S2−, Se2−and H−an-
+ions coordinated only by metals (Figs. S3 and S4). Nor-
+malised by the DFT force, the median relative errors of
+FiTPES on O, S and H (0.54–0.59) lie at the upper end of
+the range of the other elements (0.31–0.58, Fig. S5(c)), so
+the large absolute errors on these atoms largely reflect the
+
+
+11
+large forces they experience in the unrelaxed structures.
+FiTPES nevertheless remains less accurate than MatPES
+on H and O, both in absolute terms (mean per-atom er-
+rors of 0.29 vs. 0.14 and 0.42 vs. 0.28 eV/˚A, Fig. S5(a))
+and relative to the DFT force (median relative errors of
+0.59 vs. 0.29 and 0.54 vs. 0.37).
+We attribute the larger FiTPES errors in covalent en-
+vironments to two choices in the data generation, rather
+than to the one-shot method itself. First, the tempera-
+ture of each supercell is set from the mean of its eigen-
+frequencies (Eq. (4)). Modes far above this mean, such
+as the stretching modes of O–H, S–O and Se–O bonds,
+are therefore displaced by little more than their zero-
+point amplitude.
+The stiff bonds in FiTPES are thus
+sampled only close to their equilibrium length, while the
+test structures distort them strongly (Section II E). Note
+that this amplitude is still larger than in classical MD at
+the same temperature (Section II B), so that the MD-
+sampled fine-tuning data of MatPES at 300 K do not
+displace these bonds more. The advantage of the Mat-
+PES model for stiff bonds likely stems instead from its
+pre-training on OMat24, which contains rattled struc-
+tures, whose displacements do not depend on the stiffness
+of the bond, and ab-initio MD at 1000 and 3000 K.22
+Second, O makes up only ∼2% of the one-shot finite-
+temperature training split, compared with ∼8.5% of the
+test set (Fig. 3). Oxoanion and hydroxide chemistries are
+therefore under-represented in the off-equilibrium data.
+The vibrational analysis in Section IV B supports both
+interpretations.
+For chemistries dominated by stiff covalent bonds, such
+as oxoanions and hydroxides, we suggest larger ampli-
+tudes for the high-frequency modes, for example by set-
+ting the temperature from the upper end of the phonon
+spectrum rather than from its mean. We also suggest
+including more oxygen-containing seed structures in the
+one-shot finite-temperature configurations, so that the
+composition of the off-equilibrium data matches that of
+the zero-Kelvin data. Neither change requires MD or a
+selection step, so that each material still contributes a
+single configuration.
+IV.
+APPLICATION TO MATERIALS
+DISCOVERY
+In this section, we test both models in the steps that
+follow a single-point evaluation in a materials discovery
+workflow. Once a generative model has proposed a candi-
+date structure, a uMLIP is used to relax it and to assess
+its dynamical stability from its vibrational frequencies.
+Both tasks probe the potential energy surface beyond
+a single geometry. We first compare the structures re-
+laxed with both models with the structures relaxed with
+DFT (Section IV A). We then compare the vibrational
+frequencies of both models with DFT (Section IV B).
+A.
+FiTPES relaxes most structures to the same
+minimum as DFT
+The generative model MatterGen produces unrelaxed
+structures, so each candidate must be relaxed before its
+stability can be assessed. The generated structures are
+far from equilibrium, and several local minima can lie
+close to their starting geometry.
+Small differences be-
+tween the forces of a model and of DFT can therefore
+steer a relaxation into a different local minimum, even
+when the model is accurate at the starting geometry.
+To test whether both models reach the DFT mini-
+mum, we compare the structures relaxed with each model
+with the structure relaxed with DFT. For each atom i,
+we take the difference ∆si between its fractional coordi-
+nates in the model-relaxed and in the DFT-relaxed struc-
+ture, wrapped into the cell.
+Since the two structures
+may be shifted rigidly against each other, we subtract
+the mean difference ⟨∆s⟩, i.e. the translation that min-
+imises the difference.
+Following the structure compar-
+ison in pymatgen,42 we write the remaining differences
+in Cartesian form with the average ¯L of the two lattices,
+di = (∆si−⟨∆s⟩) ¯L, and normalise the root-mean-square
+(RMS) displacement per atom by the typical interatomic
+distance ( ¯V /N)1/3,
+∆RMS =
+(︃N
+¯V
+)︃1/3
+⌜⃓⃓
+⎷1
+N
+N
+∑︂
+i=1
+|di|2
+(5)
+where N is the number of atoms in the cell and ¯V is
+the volume of the average cell. ∆RMS has no units, and
+a value of 0.1 means that the atoms are displaced on
+average by a tenth of the interatomic distance and a value
+close to zero means that the model reaches the same local
+minimum as DFT. Since the volume cancels in Eq. (5),
+∆RMS measures the arrangement of the atoms in the cell,
+and we report the error in the relaxed lattice separately.
+All relaxations are converged to forces below 0.01 eV/˚A.
+We perform three sets of relaxations. First, we relax
+all 962 test structures with each model and with DFT,
+allowing the atomic positions as well as the cell shape
+and volume to change (shape relaxation).
+Second, we
+repeat these relaxations with the cell held fixed at its
+initial shape for 54 high-norm structures from the first
+test. These are the structures for which the first relax-
+ation of either model ends far from the DFT structure.
+We select them by the total displacement of the atoms,
+√︁∑︁
+i |∆siLDFT|2 > 3 ˚A, with LDFT the lattice of the
+DFT structure, which corresponds to ∆RMS ≈0.35 for a
+typical cell of ten atoms. Of the 55 structures that meet
+this criterion, we leave out MoO7SbTi, whose fixed-cell
+DFT relaxation does not converge. Third, we relax each
+test structure with both models starting from the DFT-
+relaxed structure, which tests whether the DFT mini-
+mum is also a minimum of the model.
+We find that both models reach the DFT minimum
+for most test structures. Fig. 7(a) shows the distribu-
+tion of ∆RMS after the shape relaxation of all 962 test
+
+
+12
+structures with FiTPES (red) and MatPES (blue). The
+two distributions nearly coincide. For 70% of the struc-
+tures relaxed with either model, ∆RMS is below 0.05,
+and the median ∆RMS is 0.013 for FiTPES and 0.014
+for MatPES. For 162 structures, three quarters of them
+cells of at most four atoms, ∆RMS is below 10−3 with
+both models.
+The relaxed lattices agree with DFT to
+a median volume error of 1.6% for FiTPES and 1.2%
+for MatPES (see Section VII of the Supporting Informa-
+tion). A minority of the structures ends in a different ar-
+rangement, with ∆RMS > 0.2 (dotted line) for 108 struc-
+tures with FiTPES and 101 with MatPES. When started
+from the DFT-relaxed structure, both models keep it for
+most structures, and only 50 (FiTPES) and 32 (MatPES)
+structures end with ∆RMS > 0.2 (Fig. S28). The DFT
+minimum is therefore also a minimum of both models
+for most test structures, and most of the large differ-
+ences after the first relaxation stem from relaxations into
+a neighbouring minimum from the distorted generated
+geometry.
+Fig. 7(b,c) shows the distributions of ∆RMS for the 54
+high-norm structures with shape relaxation (grey) and
+with a fixed cell (red for FiTPES and blue for MatPES).
+Fixing the cell lowers the median ∆RMS from 0.38 to
+0.25 for FiTPES and from 0.32 to 0.19 for MatPES, and
+it lowers ∆RMS for about three quarters of these struc-
+tures with both models (Fig. S27).
+With a fixed cell,
+∆RMS is below 0.2 for 22 (FiTPES) and 30 (MatPES)
+of the 54 structures. For the other high-norm structures,
+both models relax the atoms into an arrangement differ-
+ent from DFT even within the same cell, likely because
+soft degrees of freedom allow the structure to settle in a
+neighbouring local minimum of a shallow energy surface.
+These structures make up only about 3% of the test set.
+FiTPES and MatPES give nearly the same relaxed
+structures in all three sets of relaxations. We therefore
+suggest that the one-shot finite-temperature configura-
+tions describe the potential energy surface around the
+minima as well as extensive MD sampling does.
+B.
+FiTPES and MatPES reproduce DFT
+vibrational frequencies with comparable accuracy
+In this section, we compare the vibrational frequen-
+cies of both models with DFT. Vibrational frequencies
+are a direct test of potential softening. A softened po-
+tential makes the bonds too soft, so that the model pre-
+dicts frequencies that are too low for most modes.
+If
+we fit the model frequencies against the DFT frequencies
+with a straight line through the origin, potential soften-
+ing therefore appears as a slope below one. Vibrational
+frequencies depend on the curvature of the potential en-
+ergy surface, so that accurate forces near equilibrium are
+necessary but not sufficient to reproduce them.
+To compare both models with DFT, we compute the
+dynamical matrix of each test structure by finite differ-
+ences and diagonalise it. Three modes of each structure
+10−4
+10−3
+10−2
+10−1
+100
+ΔRMS, shape relaxation, all 962 structures
+0
+20
+40
+60
+Number of structures
+≤10−4
+(a)
+FiTPES (median 0.013; 108 > 0.2)
+MatPES (median 0.014; 101 > 0.2)
+0
+2
+4
+6
+8
+10
+12
+14
+16
+18
+Number of structures
+(b)
+FiTPES, 54 high-norm structures
+Shape relaxation (median 0.38)
+Fixed cell (median 0.25)
+0.0
+0.2
+0.4
+0.6
+0.8
+Normalised RMS displacement ΔRMS
+0
+2
+4
+6
+8
+10
+12
+Number of structures
+(c)
+MatPES, 54 high-norm structures
+Shape relaxation (median 0.32)
+Fixed cell (median 0.19)
+FIG. 7.
+Distributions of the RMS displacement ∆RMS
+(Eq. (5)) between the model- and the DFT-relaxed struc-
+ture.
+(a) Shape relaxations of all 962 test structures with
+FiTPES (red) and MatPES (blue), on a logarithmic axis; val-
+ues below 10−4 are counted in the first bin, and the dotted
+line marks ∆RMS = 0.2. (b,c) The 54 high-norm test struc-
+tures with shape relaxation (grey) and with a fixed cell (red
+and blue, respectively) for (b) FiTPES and (c) MatPES (bin
+width 0.04).
+The medians are given in the legends.
+The
+structure-by-structure comparison is shown in Fig. S27 of the
+Supporting Information.
+are rigid translations, whose frequency is zero in theory
+but comes out slightly real or imaginary through numer-
+ical noise in the finite-difference forces. We remove these
+acoustic modes by projecting the rigid translations out
+of each dynamical matrix, and analyse the remaining op-
+tical modes. Fig. 8(a) compares the distribution of the
+frequencies of each model at its own relaxed structure
+with the distribution of DFT, which tests the model as it
+would be used in a discovery workflow. Fig. 8(b) shows
+the errors of individual modes, with both models eval-
+
+
+13
+0
+1000
+2000
+3000
+4000
+Optical-mode frequency f (cm−1)
+100
+101
+102
+103
+104
+Number of modes
+(a)
+each at its own
+relaxed structure
+DFT
+FiTPES
+MatPES
+−200
+−100
+0
+100
+200
+fmodel −fDFT (cm−1)
+100
+101
+102
+103
+104
+Number of modes
+(b)
+at the DFT-relaxed
+structure
+FiTPES
+MatPES
+FIG. 8. Optical-mode frequencies at the Γ point for 335 test structures (6,834 modes). (a) Distribution of the frequencies of
+DFT (black), FiTPES (red) and MatPES (blue), each at its own relaxed structure. (b) Distribution of the frequency errors
+fmodel −fDFT of FiTPES (red) and MatPES (blue) at the DFT-relaxed structure, with each model mode paired with a DFT
+mode by its eigenvector. The three acoustic modes of each structure are removed (Section IV B), imaginary frequencies are
+negative, and the bins are 50 and 5 cm−1 wide, respectively; 81 FiTPES and 23 MatPES modes in (b) lie outside the plotted
+range.
+uated at the DFT-relaxed structure, so that only the
+curvature of the potential energy surface is compared.
+To compare the same mode in both calculations, we pair
+each model mode with a DFT mode by the overlap of
+their eigenvectors, rather than by sorting both sets of
+frequencies.
+We find that the frequency distributions of both mod-
+els closely follow the distribution of DFT (Fig. 8(a)).
+Most modes (98%) lie between 0 and ∼1000 cm−1, and
+the mean frequency is 240 (FiTPES) and 235 cm−1 (Mat-
+PES), compared with 241 cm−1 for DFT. The few modes
+above 2000 cm−1 are almost all stretching modes of
+bonds to H, and they differ between the three calcula-
+tions by up to several hundred cm−1.
+At the DFT-relaxed structure (Fig. 8(b)), most mode
+errors are small for both models. 84% of the FiTPES
+modes and 80% of the MatPES modes lie within 20 cm−1
+of DFT, and the median error is 5 and 7 cm−1, respec-
+tively.
+The distribution of MatPES is shifted towards
+negative errors, i.e. MatPES underestimates the frequen-
+cies slightly across the whole spectrum. The distribution
+of FiTPES is narrower around zero but has slightly longer
+tails. A least-squares fit of the model frequencies against
+DFT through the origin gives a slope of 0.91 for FiTPES
+and 0.96 for MatPES. The small difference stems from
+the 153 modes dominated by H atoms (2% of all modes),
+and for all other modes both models give the same slope
+of 0.95.
+Both models therefore underestimate the fre-
+quencies by a similar small amount, i.e. FiTPES is not
+softer than MatPES.
+The largest FiTPES errors occur in a few hydrides.
+For example, FiTPES places the N–H stretching modes
+of H5Li7N3 at ∼1800–2000 cm−1 instead of ∼3200 cm−1.
+N–H bonds occur in 173 configurations of the training
+data, all of them in the 0 K split, so that FiTPES never
+samples an N–H bond away from equilibrium. These few
+modes make the root-mean-square error larger for FiT-
+PES (64 cm−1) than for MatPES (36 cm−1), while the
+median per-structure error is smaller for FiTPES (9 com-
+pared with 11 cm−1). Grouping the mode errors by the
+element that dominates each DFT eigenvector (Figs. S6–
+S8 of the Supporting Information) confirms that the large
+errors are modes of light atoms. The frequencies of all
+test structures are compared in Section IV of the Sup-
+porting Information (Figs. S9–S25).
+DFT gives 68 imaginary optical modes in 31 structures
+(see Section III of the Supporting Information). At the
+DFT-relaxed structure, FiTPES and MatPES reproduce
+46 and 44 of them as imaginary, respectively. Both mod-
+els also predict imaginary frequencies for modes that are
+real in DFT (54 modes for FiTPES and 45 for MatPES),
+so that both classify the dynamical stability of a struc-
+ture with similar reliability (see Section III of the Sup-
+porting Information). The few strongly imaginary modes
+likely indicate structures that relax to a saddle point of
+the potential energy surface, since the symmetry of the
+generated structure is preserved during the relaxation.
+The vibrational analysis therefore mirrors the force
+analysis of Section III E.
+FiTPES describes the lat-
+tice dynamics with an accuracy comparable to MatPES,
+and its largest errors are on a few stretching modes of
+bonds to H, which one-shot sampling displaces least (Sec-
+tion III E).
+Overall, the FiTPES model performs comparably to
+
+
+14
+the MatPES model in all three tests of a materials discov-
+ery workflow. It predicts the energies, forces and stresses
+of unrelaxed generated structures with similar accuracy
+(Section III D), relaxes most of them to the DFT min-
+imum (Section IV A) and reproduces their vibrational
+frequencies (Section IV B).
+Its largest errors are con-
+fined to a few stiff covalent bonds of light atoms, such as
+O–H, Se–O and N–H, which one-shot sampling displaces
+least.
+FiTPES reaches this performance after training
+from scratch on 268,487 DFT calculations, without MD
+or a selection step.
+V.
+CONCLUSION
+In
+this
+work,
+we
+introduce
+FiTPES,
+a
+finite-
+temperature dataset for universal machine learning in-
+teratomic potentials in which each material contributes
+a single configuration. The configurations are generated
+with the one-shot frozen-phonon method, which displaces
+the atoms along all phonon modes at once, at a tempera-
+ture set from the phonon spectrum of each material. We
+show that the resulting configurations sample forces far
+from equilibrium.
+To test FiTPES in a materials dis-
+covery workflow, we train a MACE model on it from
+scratch and evaluate it on unrelaxed structures gener-
+ated by MatterGen.
+We find that the FiTPES model
+is of comparable accuracy to the MatPES model for en-
+ergies, forces and stresses, with somewhat larger mean
+force and stress errors, relaxes most generated structures
+to the DFT minimum and reproduces DFT vibrational
+frequencies. We trace its largest force errors to the small
+sampled amplitudes of stiff covalent bonds and to the low
+oxygen content of the one-shot finite-temperature config-
+urations, both of which are direct targets for improve-
+ment.
+The FiTPES model reaches this accuracy without MD
+or a selection step, which makes one-shot sampling an
+efficient way to create finite-temperature training data.
+Every DFT calculation adds a new material to the
+dataset rather than a correlated MD snapshot, and the
+phonons that define the displacements take seconds with
+a pre-trained uMLIP. The method will be available in a
+future VASP release and requires only a few input tags
+(see Section V of the Supporting Information). We envi-
+sion its use in fine-tuning universal potentials for specific
+chemistries, where a small number of one-shot configura-
+tions are computed with the settings of the target appli-
+cation. Overall, we find that one-shot sampling enables
+the fast generation of finite-temperature training data for
+universal potentials.
+ACKNOWLEDGMENTS
+We acknowledge support from EuroHPC Joint Un-
+dertaking
+for
+awarding
+us
+access
+to
+Leonardo
+at
+CINECA, Italy. S.V. acknowledges funding from ANRF
+MATRICS (ANRF/ARGM/2025/000139/TS), the seed
+grant (RD/0524-IRCCSH0-023) and the SCPP grant
+(RD/0525-IOE00I0-040) at IIT Bombay, and the IIT
+Bombay-HTRI research grant. AO, HK, SS and SV ac-
+knowledge compute resources from NSM PARAM Rudra
+HPC facility at IIT Bombay, which is implemented by C-
+DAC and supported by the Ministry of Electronics and
+Information Technology (MeitY) and Department of Sci-
+ence and Technology (DST), Government of India.
+∗Corresponding author: georg.kresse@univie.ac.at
+† Corresponding author: martin.schlipf@vasp.at
+‡ Corresponding author: sudarshan.vijay@iitb.ac.in
+1 J. Behler, Chemical Reviews 121, 10142 (2021).
+2 A. V. Shapeev, Multiscale Modeling & Simulation 14, 1153
+(2016).
+3 I. Batatia, D. P. Kovacs, G. N. Simm, C. Ortner,
+and
+G. Cs´anyi, Advances in Neural Information Processing Sys-
+tems 35, 11423 (2022).
+4 J. H. Jung, P. Srinivasan, A. Forslund, and B. Grabowski,
+npj Computational Materials 9, 3 (2023).
+5 Y. Ou, Y. Ikeda, L. Scholz, S. Divinski, F. Fritzen,
+and
+B. Grabowski, Physical Review Materials 8, 115407 (2024).
+6 A. Merchant, S. Batzner, S. S. Schoenholz, M. Aykol,
+G. Cheon, and E. D. Cubuk, Nature 624, 80 (2023).
+7 M. Schreiner, A. Bhowmik, T. Vegge, P. B. Jørgensen, and
+O. Winther, Machine Learning: Science and Technology 3,
+045022 (2022).
+8 C. Chen and S. P. Ong, Nature Computational Science 2,
+718 (2022).
+9 B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J.
+Bartel, and G. Ceder, Nature Machine Intelligence 5, 1031
+(2023).
+10 I. Batatia et al., arXiv preprint arXiv:2401.00096 (2025).
+11 T. Li, W. Li, A. Peng, J. Xue, L. Zhang, D. Zhang, and
+H. Wang, arXiv preprint arXiv:2606.02419 (2026).
+12 Y. Zhou, S. Hu, X. Zhang, H. Wang, G. Tan, and W. Jia,
+arXiv preprint arXiv:2603.02002 (2026).
+13 B. Yin, J. Wang, W. Du, P. Wang, P. Ying, H. Jia,
+Z. Zhang, Y. Du, C. P. Gomes, C. Duan, et al., arXiv
+preprint arXiv:2501.07155 (2025).
+14 H. Yang,
+C. Hu,
+Y. Zhou,
+X. Liu,
+Y. Shi,
+J. Li,
+G. Li, Z. Chen, S. Chen, C. Zeni, et al., arXiv preprint
+arXiv:2405.04967 (2024).
+15 D. Zhang, A. Peng, C. Cai, W. Li, Y. Zhou, J. Zeng,
+M. Guo, C. Zhang, B. Li, H. Jiang, et al., npj Compu-
+tational Materials (2026).
+16 K. Yan, M. Bohde, A. Kryvenko, Z. Xiang, K. Zhao,
+S. Zhu, S. Kolachina, D. Sarıt¨urk, J. Xie, R. Arroyave,
+et al., arXiv preprint arXiv:2503.05771 (2025).
+17 S. Takamoto, C. Shinagawa, D. Motoki, K. Nakago, W. Li,
+I. Kurata, T. Watanabe, Y. Yayama, H. Iriguchi, Y. Asano,
+T. Onodera, T. Ishii, T. Kudo, H. Ono, R. Sawada, R. Ishi-
+tani, M. Ong, T. Yamaguchi, T. Kataoka, A. Hayashi,
+
+
+15
+N. Charoenphakdee,
+and T. Ibuka, Nature Communica-
+tions 13, 2991 (2022).
+18 B. M. Wood, M. Dzamba, X. Fu, M. Gao, M. Shuaibi,
+L. Barroso-Luque, K. Abdelmaqsoud, V. Gharakhanyan,
+J. R. Kitchin, D. S. Levine, K. Michel, A. Sriram, T. Co-
+hen, A. Das, A. Rizvi, S. J. Sahoo, Z. W. Ulissi, and C. L.
+Zitnick, arXiv preprint arXiv:2506.23971 (2025).
+19 O. Allam, B. Wander, S. Kim, R. Plesch, T. Sours, J.-M.
+Chu, T. Ludwig, J. Kim, R. Wang, S. Agarwal, et al., npj
+Computational Materials (2026).
+20 L. Chanussot, A. Das, S. Goyal, T. Lavril, M. Shuaibi,
+M. Riviere, K. Tran, J. Heras-Domingo, C. Ho, W. Hu,
+et al., Acs Catalysis 11, 6059 (2021).
+21 R. Tran, J. Lan, M. Shuaibi, B. M. Wood, S. Goyal, A. Das,
+J. Heras-Domingo, A. Kolluru, A. Rizvi, N. Shoghi, et al.,
+Acs Catalysis 13, 3066 (2023).
+22 L. Barroso-Luque, M. Shuaibi, X. Fu, B. M. Wood,
+M. Dzamba, M. Gao, A. Rizvi, M. Uyttendaele, C. L. Zit-
+nick, and Z. W. Ulissi, Nature Computational Science , 1
+(2026).
+23 A. D. Kaplan, R. Liu, J. Qi, T. W. Ko, B. Deng, J. Riebe-
+sell, G. Ceder, K. A. Persson,
+and S. P. Ong, arXiv
+preprint arXiv:2503.04070 (2025).
+24 B. Deng, K. J. Jun,
+and G. Ceder, npj Computational
+Materials 10, 1 (2024).
+25 A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D. Richards,
+S. Dacek, S. Cholia, D. Gunter, D. Skinner, G. Ceder,
+et al., APL materials 1 (2013).
+26 J. Schmidt, N. Hoffmann, H.-C. Wang, P. Borlido, P. J.
+Carri¸co, T. F. Cerqueira, S. Botti,
+and M. A. Marques,
+Advanced Materials 35, 2210788 (2023).
+27 M. C. Kuner, A. D. Kaplan, K. A. Persson, M. Asta,
+and D. C. Chrzan, npj Computational Materials 11, 352
+(2025).
+28 J. Qi, T. W. Ko, B. C. Wood, T. A. Pham, and S. P. Ong,
+npj Computational Materials 10, 43 (2024).
+29 M. Zacharias and F. Giustino, Physical Review B 94,
+075125 (2016).
+30 M. Zacharias and F. Giustino, Physical Review Research
+2, 013357 (2020).
+31 F. Karsai, M. Engel, E. Flage-Larsen, and G. Kresse, New
+Journal of Physics 20, 123008 (2018).
+32 C. Zeni, R. Pinsler, D. Z¨ugner, A. Fowler, M. Hor-
+ton, X. Fu, S. Shysheya, J. Crabbe, L. Sun, J. Smith,
+R. Tomioka, and T. Xie, Nature 639, 625 (2025).
+33 G. Kresse and J. Hafner, Phys. Rev. B 47, 558 (1993).
+34 G. Kresse and J. Furthm¨uller, Comput. Mater. Sci. 6, 15
+(1996).
+35 G. Kresse and J. Furthm¨uller, Phys. Rev. B 54, 11169
+(1996).
+36 P. E. Bl¨ochl, Phys. Rev. B 50, 17953 (1994).
+37 G. Kresse and D. Joubert, Phys. Rev. B 59, 1758 (1999).
+38 J. P. Perdew, K. Burke,
+and M. Ernzerhof, Phys. Rev.
+Lett. 77, 3865 (1996).
+39 S. Vijay, M. Marsman, G. Kresse, and M. Schlipf, Journal
+of Physics: Condensed Matter 38, 415501 (2026).
+40 S. J. Reddi, S. Kale, and S. Kumar, in 6th International
+Conference on Learning Representations (ICLR) (2018).
+41 D. P. Kingma and J. Ba, in 3rd International Con-
+ference
+on
+Learning
+Representations
+(ICLR)
+(2015)
+arXiv:1412.6980.
+42 S. P. Ong, W. D. Richards, A. Jain, G. Hautier, M. Kocher,
+S. Cholia, D. Gunter, V. L. Chevrier, K. A. Persson, and
+G. Ceder, Computational Materials Science 68, 314 (2013).
+
+
+APS/123-QED
+Supporting Information: FiTPES: Finite-Temperature Potential
+Energy Surfaces for Universal Machine Learning Interatomic
+Potentials
+Abhishek Ojha,1 Hafijullah Rajaullah Khan,1 Shubham Sharma,1 Michael Wolloch,2 Ferenc
+Karsai,2 Martijn Marsman,2 Georg Kresse,2, 3, ∗Martin Schlipf,2, † and Sudarshan Vijay1, ‡
+1Department of Chemical Engineering,
+Indian Institute of Technology Bombay,
+Powai, Mumbai, Maharashtra 400076, India
+2VASP Software GmbH, Berggasse 21, 1090 Vienna, Austria
+3Faculty of Physics and Center for Computational Materials Science,
+University of Vienna, Kolingasse 14-16, A-1090 Vienna, Austria
+1
+
+
+I.
+ELEMENTAL COVERAGE OF THE DATASETS
+Fig. S1 compares the elemental composition of FiTPES with the elemental composition
+of its two parent databases, the Materials Project and Alexandria, from which the FiTPES
+seed structures are randomly sampled. Each element tile is divided into three horizontal
+bands showing FiTPES (top, dotted), Alexandria (middle, solid) and the Materials Project
+(bottom, striped). As in Fig. 3 of the main text, the colour of a band gives the fraction of
+atoms of that element, from dark purple for rare elements to yellow for the most abundant
+element. All three span the same 64 elements, since noble gases, Tc, lanthanides other than
+La and Ce, and elements heavier than Bi are excluded when sampling the seed structures
+(Section II A of the main text). The main difference in relative abundance is oxygen, which
+makes up ∼26% of the Materials Project (the only yellow band) but only ∼6% of Alexandria
+and ∼2% of FiTPES. FiTPES thus retains the full chemical breadth of its parent databases
+without inheriting the strong oxide bias of the Materials Project.
+H
+He
+Li
+Be
+B
+C
+N
+O
+F
+Ne
+Na
+Mg
+Al
+Si
+P
+S
+Cl
+Ar
+K
+Ca
+Sc
+Ti
+V
+Cr
+Mn
+Fe
+Co
+Ni
+Cu
+Zn
+Ga
+Ge
+As
+Se
+Br
+Kr
+Rb
+Sr
+Y
+Zr
+Nb
+Mo
+Tc
+Ru
+Rh
+Pd
+Ag
+Cd
+In
+Sn
+Sb
+Te
+I
+Xe
+Cs
+Ba
+La
+Hf
+Ta
+W
+Re
+Os
+Ir
+Pt
+Au
+Hg
+Tl
+Pb
+Bi
+Po
+At
+Rn
+Fr
+Ra
+Ac
+Rf
+Db
+Sg
+Bh
+Hs
+Mt
+Ds
+Rg
+Cn
+Nh
+Fl
+Mc
+Lv
+Ts
+Og
+Ce
+Pr
+Nd
+Pm
+Sm
+Eu
+Gd
+Tb
+Dy
+Ho
+Er
+Tm
+Yb
+Lu
+Th
+Pa
+U
+Np
+Pu
+Am
+Cm
+Bk
+Cf
+Es
+Fm
+Md
+No
+Lr
+H
+FiTPES
+Alexandria
+Materials Project
+Fraction of atoms (%)
+0
+5
+10
+15
+20
+25
+FIG. S1. Elemental abundance in FiTPES (top band, dotted hatching), Alexandria (middle, solid)
+and the Materials Project (bottom, striped hatching). The colour gives the fraction of atoms of
+each element within a database, from 0 (dark purple) to 26.1% (yellow; O in the Materials Project).
+Elements absent from all databases are shown in grey.
+2
+
+
+II.
+ANALYSIS OF HIGH FORCE ERRORS ON O, S, SE AND H
+This section provides the detailed analysis underlying Section III E of the main text.
+All quantities refer to the unrelaxed MatterGen test structures; force errors are per-atom
+magnitudes |∆F| = ∥Fmodel−FDFT∥evaluated at the same initial geometry for both models.
+The analysis covers 773 O, 279 S, 201 Se and 146 H atoms in 253 test structures.
+A.
+Force errors by element
+Fig. S2 shows the force-component errors of all 962 test structures resolved by element, as
+a complement to the per-atom force errors in Fig. 5(b) of the main text. For the alkali and
+alkaline-earth metals, the transition metals and the heavy p-block elements, both models
+give tightly clustered errors within ±0.5 eV/˚A, and overall 98% of all force components lie
+within this range. Larger errors appear on light main-group elements, most strongly on O, S,
+Se and Si, where FiTPES (red) has a wider spread than MatPES (blue). The mean absolute
+error of the force components is 71 meV/˚A for FiTPES and 61 meV/˚A for MatPES.
+H Be C O Na Al P Cl Ca Ti Cr Fe Ni Zn Ge Se Rb Y Nb Ru Pd Cd Sn Te Cs La Hf W Os Pt Hg Pb
+Li B N F Mg Si S K Sc V MnCo Cu Ga As Br Sr Zr MoRh Ag In Sb I Ba Ce Ta Re Ir Au Tl Bi
+−3
+−2
+−1
+0
+1
+2
+3
+ΔF (eV/Å)
+FiTPES
+MatPES
+FIG. S2. Force-component errors ∆F = Fmodel −FDFT of FiTPES (red) and MatPES (blue) for
+the 962 test structures, resolved by element and ordered by atomic number. MatPES and FiTPES
+points are offset to the left and right of each element position, respectively.
+3
+
+
+B.
+Structures with the largest force errors
+Errors above the threshold of 1.35 eV/˚A (the mean plus three standard deviations of
+|∆F|; 63 errors across both models, Fig. 6 of the main text) occur in 15 structures. Most
+of these large errors are on O, and most of them come from FiTPES (red), i.e. 43 of the
+52 O errors, compared with 9 from MatPES (blue). The largest O error belongs to a two-
+coordinated bridging O in B2O3Sr (3.56 eV/˚A with FiTPES and 1.21 eV/˚A with MatPES).
+The next largest is a two-coordinated O bonded to two Se atoms in the hydrogen selenite
+H3O13Se4 (2.91 and 1.87 eV/˚A). In the perchlorate Cl2O8, all terminal O atoms have FiTPES
+errors of 1.46–2.35 eV/˚A, while the MatPES errors remain below 0.84 eV/˚A. For Se, a four-
+coordinated Se bonded to O and F in the oxofluoroselenate F3NaO4Se2 has a large error
+with both models (3.87 eV/˚A for FiTPES and 2.54 eV/˚A for MatPES), and FiTPES also
+exceeds the threshold for a four-coordinated Se in H3O13Se4 (1.44 eV/˚A). The S atoms
+with large errors are two-coordinated S in the S–S and S–P units of the thiophosphate
+AlOP3S10Si, where both models fail to a similar extent (1.60–2.88 eV/˚A for FiTPES and
+1.38–2.63 eV/˚A for MatPES). Only two H atoms have errors above 1.35 eV/˚A, i.e. N–H
+hydrogens in H8I4N2RbS (2.04 eV/˚A) and H5Li7N3 (1.45 eV/˚A), both with FiTPES, and
+no H atom exceeds this value with MatPES.
+C.
+Dependence on bonding environment
+Fig. S3 groups all O, S, Se and H atoms by bonding environment (left column) and,
+for anions coordinated only by metals, by the type of nearest cation (right column). The
+largest errors occur where the atom participates in a covalent bond, i.e. oxoanion centres
+(S–O and Se–O, median DFT force |F| ≈0.8 and 1.6 eV/˚A), oxoanion O (X–O), peroxide
+O–O, hydroxide O–H and other X–H hydrogen. In these environments FiTPES errors (red)
+are systematically higher than the MatPES errors (blue), whereas for the polyanionic S–
+S and Se–Se environments the two models are comparable. For isolated O2−, S2−, Se2−
+and H−anions coordinated only by metals, the median DFT force is much smaller (≈
+0.15–0.45 eV/˚A) and the two models are nearly indistinguishable, with median errors of
+∼0.05–0.2 eV/˚A irrespective of whether the neighbouring cation is an alkali, alkaline-earth,
+transition, post-transition or lanthanide metal.
+4
+
+
+other X–H
+34/9, med|F| = 0.65
+O–H
+29/9, med|F| = 0.66
+H–H
+4/2, med|F| = 0.71
+H− (metal only)
+77/28, med|F| = 0.16
+(a)
+H
+alkali
+10/8, med|F| = 0.27
+alkaline earth
+8/3, med|F| = 0.05
+transition metal
+47/17, med|F| = 0.20
+lanthanide
+12/2, med|F| = 0.12
+(b)
+H
+O–O (peroxide)
+34/12, med|F| = 1.07
+O–H (hydroxide/water)
+25/9, med|F| = 1.21
+X–O (oxoanion)
+251/43, med|F| = 0.68
+O2 − (metal only)
+462/95, med|F| = 0.43
+(c)
+O
+post-transition metal
+64/17, med|F| = 0.42
+transition metal
+292/55, med|F| = 0.47
+lanthanide
+20/7, med|F| = 0.35
+alkaline earth
+38/15, med|F| = 0.39
+alkali
+48/19, med|F| = 0.29
+(d)
+O
+S–O (oxoanion centre)
+5/3, med|F| = 0.76
+S–S (poly-anion)
+26/5, med|F| = 1.07
+S–X (thio-anion)
+70/12, med|F| = 0.39
+S2 − (metal only)
+175/44, med|F| = 0.24
+isolated
+3/3, med|F| = 0.19
+(e)
+S
+alkaline earth
+9/3, med|F| = 0.34
+transition metal
+93/29, med|F| = 0.33
+lanthanide
+9/4, med|F| = 0.25
+post-transition metal
+39/10, med|F| = 0.16
+alkali
+25/11, med|F| = 0.13
+(f)
+S
+10−2
+100
+102
+|ΔF| (eV/Å)
+Se–O (oxoanion centre)
+10/4, med|F| = 1.64
+Se–Se (poly-anion)
+32/8, med|F| = 0.43
+Se–X (thio-anion)
+32/9, med|F| = 0.30
+Se2 − (metal only)
+126/33, med|F| = 0.33
+(g)
+Se
+10−2
+100
+102
+|ΔF| (eV/Å)
+alkaline earth
+5/2, med|F| = 0.46
+transition metal
+94/24, med|F| = 0.34
+alkali
+9/5, med|F| = 0.28
+post-transition metal
+18/7, med|F| = 0.24
+(h)
+Se
+FiTPES
+MatPES
+FIG. S3. Per-atom force-error magnitude |∆F| of FiTPES (red) and MatPES (blue) on (a),(b)
+H, (c),(d) O, (e),(f) S and (g),(h) Se atoms, evaluated at the initial (unrelaxed) test structures.
+Left column: atoms grouped by bonding environment. Right column: anions coordinated only by
+metals, grouped by the class of the nearest cation. Boxes show the interquartile range with the
+median (black line); points are outliers. Each category label gives the number of atoms / number
+of structures and the median DFT force med|F| (eV/˚A) on those atoms.
+5
+
+
+D.
+Dependence on coordination number
+Fig. S4 shows the force error as a function of the CrystalNN coordination number of the
+atom in the initial structure. Errors above 2 eV/˚A occur almost exclusively at CN = 1–4 (19
+of 20 instances; the exception is a five-coordinated peroxide O in Mg3O6), corresponding to
+terminal H and O and to O, S and Se within oxoanions and polyanions. The error envelope
+narrows with increasing coordination, and for CN ≥7, typical of densely packed ionic or
+metallic environments, errors remain below ∼0.6 eV/˚A for both models (FiTPES in red and
+MatPES in blue).
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10 11 12
+Coordination number (CrystalNN)
+0
+1
+2
+3
+4
+|ΔF| (eV/Å)
+H (146)
+O (773)
+S (279)
+Se (201)
+FiTPES
+MatPES
+FIG. S4.
+Per-atom force-error magnitude |∆F| of H, O, S and Se atoms as a function of the
+CrystalNN coordination number in the initial structure. Marker shape denotes the element (number
+of atoms in the legend) and colour the model (FiTPES, red; MatPES, blue).
+E.
+Absolute versus relative force errors
+Fig. S5 places the O, S, Se and H errors in the context of all elements. Panel (b) shows
+that, across the whole test set and for both models (FiTPES left, MatPES right), the force
+error grows approximately in proportion to the DFT force itself, and that O, S, Se and
+H atoms (orange, green, purple and gold, respectively) populate the high-force end of the
+distribution (|FDFT| ∼1–4 eV/˚A). When the error is normalised by the DFT force (panel
+c), the median relative errors of FiTPES on H, S and O (0.59, 0.55 and 0.54) are among the
+6
+
+
+highest, together with La (0.58), and lie at the upper end of the range spanned by the other
+elements (0.31–0.58). The median for Se (0.40) lies in the middle of this range. The large
+absolute errors of FiTPES on O, S, Se and H therefore largely reflect the large forces these
+atoms experience in the unrelaxed structures. The median relative errors of MatPES on H
+and O (0.29 and 0.37) are lower, while both models are comparable on S (0.55 vs. 0.48) and
+Se (0.40 vs. 0.45). The mean per-atom error (panel a) also shows that FiTPES (red) is less
+accurate than MatPES (blue) on H (0.29 vs. 0.14 eV/˚A), N (0.40 vs. 0.22 eV/˚A), O (0.42
+vs. 0.28 eV/˚A) and C (0.37 vs. 0.27 eV/˚A), as well as on the early transition metals Mo and
+V, while the two models are comparable on S, P, F, Cr and Zr.
+III.
+VIBRATIONAL MODE ERRORS BY DOMINANT ELEMENT
+Fig. S6 decomposes the eigenfrequency errors of Fig. 8 of the main text by the element that
+dominates each DFT eigenvector. H-dominated modes carry by far the largest mean error
+for both models (∼189 cm−1 for FiTPES, red, and ∼93 cm−1 for MatPES, blue), followed by
+modes dominated by C and B. FiTPES also shows larger errors than MatPES for Na- and
+V-dominated modes, while MatPES shows larger errors for F-, S- and Be-dominated modes.
+For modes dominated by heavier elements, which constitute the bulk of the spectrum, the
+mean errors of the two models are comparable, and for 47 of the remaining 58 elements both
+are below 25 cm−1. This decomposition confirms that the higher eigenfrequency RMSE of
+FiTPES originates from the high-frequency modes of light atoms, consistent with the small
+amplitudes at which one-shot sampling displaces these modes (Section III E of the main
+text). Although only 153 of the 6,834 optical modes are H-dominated, these modes account
+for most of the difference between the pooled RMSEs of 63.9 (FiTPES) and 35.5 cm−1
+(MatPES). Without them, the RMSEs are 35.7 and 24.5 cm−1. Figures S7 and S8 resolve
+this result further.
+A.
+Per-element eigenfrequency parity
+Fig. S7 shows the eigenfrequency parity separately for each element, with every mode
+assigned to the atom that dominates its DFT eigenvector. For most elements, including
+the alkaline-earth and late transition metals and the heavy p-block elements, both models
+7
+
+
+0
+0.2 0.4 0.6 0.8
+Mean |ΔF| (eV/Å)
+Cr
+Mo
+O
+B
+N
+V
+Nb
+C
+H
+W
+P
+F
+Ti
+Zr
+S
+(a)
+FiTPES
+MatPES
+10−4
+10−2
+100
+|FDFT| (eV/Å)
+10−4
+10−2
+100
+|ΔF| (eV/Å)
+FiTPES
+|ΔF| = |FDFT|
+(b)
+10−4
+10−2
+100
+|FDFT| (eV/Å)
+MatPES
+other
+H (146)
+O (773)
+S (279)
+Se (201)
+H
+La
+S
+O
+Tl
+Al
+In
+Cl Ga Mg Sc Te
+Li Cd Hg Sn
+F
+Se Zn Pt Pd Br Au Cu Ag
+10−2
+10−1
+100
+101
+|ΔF|/|FDFT|
+(c)
+FiTPES
+MatPES
+FIG. S5. Absolute and relative force errors. (a) Mean per-atom force error |∆F| of FiTPES (red)
+and MatPES (blue) for the 15 elements with the largest errors, with the atoms of the model and
+DFT structures paired by position. (b) Force error versus DFT force for all atoms, for FiTPES
+(left) and MatPES (right); H, O, S and Se are highlighted and all other elements are shown in
+grey. The dashed line marks |∆F| = |FDFT|. (c) Relative force error |∆F|/|FDFT| of FiTPES (red)
+and MatPES (blue) per element for atoms with |FDFT| > 0.05 eV/˚A, for the 25 most abundant
+elements with at least 20 such atoms, sorted by the FiTPES median.
+(FiTPES in red and MatPES in blue) lie tightly on the parity line and their RMSEs differ
+by only a few cm−1, for example Ag (3.7 vs. 6.4), Al (12.2 vs. 11.6), Mg (7.5 vs. 9.4), Au
+(5.6 vs. 6.9) and Cd (3.0 vs. 5.0 cm−1) for FiTPES and MatPES, respectively. FiTPES is
+more accurate for F (18.6 vs. 37.0), S (12.2 vs. 32.1), Cl (47.2 vs. 69.1) and Be (25.5 vs.
+8
+
+
+H
+C
+B Os O Cl Ir Be Na V
+F
+Ti N
+S Cr Mo K Hf Se Si Ta P Ru Li Ni Ge Ce Zr Sn La
+0
+50
+100
+150
+FiTPES
+MatPES
+Y Co Sc As Sr Nb Sb Ba Al W Rh Ca Rb Cs Zn Pt Br Ga Bi Mg In Pb Pd Hg Cu Tl Au Ag Cd
+Dominant element
+0
+4
+8
+12
+Mean |fmodel −fDFT| (cm−1)
+FIG. S6. Mean absolute error of the optical-mode eigenfrequencies at the DFT-relaxed structure,
+|fmodel −fDFT|, with each model mode paired with a DFT mode by eigenvector, for FiTPES (red)
+and MatPES (blue), grouped by the element that dominates the DFT eigenvector of each mode
+(elements with at least five modes).
+45.9 cm−1). MatPES is more accurate for H (356.1 vs. 173.6), C (138.1 vs. 64.3), B (83.3
+vs. 50.6), O (60.0 vs. 41.7), Li (37.7 vs. 16.9), Na (63.8 vs. 14.6) and Ni (28.2 vs. 9.3 cm−1).
+The elements with few modes (e.g. Fe, Te, I, Re) are dominated by individual structures
+and should be interpreted with caution. Several panels also show modes near zero frequency
+that one model predicts as weakly imaginary and the other as weakly real (e.g. Au, F, K,
+Ga); these low-frequency modes are sensitive to small errors in the force constants for both
+models.
+B.
+Eigenfrequency and eigenvalue parity by dominant element
+Fig. S8 separates the pooled parity plots of the two models and highlights the modes
+dominated by H (green), O (orange) and C (purple), the three elements with the largest
+contribution to the squared error. In the eigenfrequency representation (top row), all 13
+9
+
+
+0
+500
+0
+400
+Li (1503)
+37.7
+16.9
+0
+600
+0
+400
+800
+O (535)
+60.0
+41.7
+0
+100
+0
+80
+160
+Ag (447)
+3.7
+6.4
+0
+400
+0
+250
+500
+F (349)
+18.6
+37.0
+0
+250
+0
+200
+400
+Al (231)
+12.2
+11.6
+0
+80
+160
+0
+60
+120
+Au (224)
+5.6
+6.9
+0
+200
+400
+150
+300
+Mg (223)
+7.5
+9.4
+0
+150
+300
+0
+150
+Ga (211)
+6.4
+12.8
+0
+150
+0
+100
+200
+Pd (199)
+7.0
+10.2
+0
+2000 4000
+0
+1500
+3000
+H (153)
+356.1
+173.6
+0
+200
+0
+150
+Sc (153)
+24.6
+20.5
+0
+600
+0
+400
+800
+B (147)
+83.3
+50.6
+0
+80
+160
+50
+100
+150
+Cd (145)
+3.0
+5.0
+−200
+0
+200
+0
+150
+Ca (137)
+12.4
+10.9
+0
+150
+100
+200
+As (118)
+12.4
+16.1
+0
+200
+0
+150
+Zn (117)
+10.6
+12.5
+0
+800
+1600
+600
+1200
+C (113)
+138.1
+64.3
+0
+150
+0
+100
+200
+Ge (110)
+22.4
+24.4
+0
+300
+0
+200
+400 Si (100)
+18.2
+28.5
+200
+400
+150
+300
+450
+Co (97)
+12.0
+16.4
+100
+200
+80
+160
+Pt (93)
+8.7
+9.4
+150
+300
+100
+200
+300
+S (89)
+12.2
+32.1
+80
+160
+60
+120
+180
+Rh (88)
+11.9
+12.5
+100
+200
+80
+160
+Cu (86)
+5.8
+6.5
+0
+150
+0
+100
+Se (64)
+32.3
+40.0
+0
+150
+0
+100
+200
+Bi (63)
+5.9
+9.1
+0
+200
+0
+150
+300
+Y (60)
+19.7
+13.7
+0
+80
+160
+60
+120
+Br (54)
+7.3
+9.0
+150
+300
+150
+300
+Ti (52)
+27.7
+30.5
+100
+200
+80
+160
+240
+Zr (52)
+16.1
+14.7
+0
+400
+250
+500
+N (51)
+41.8
+33.0
+0
+200
+400
+0
+150
+300
+Cl (47)
+47.2
+69.1
+0
+100
+0
+80
+160
+Sb (44)
+10.6
+14.7
+0
+150
+0
+150
+Sr (44)
+20.4
+24.7
+60
+120
+180
+100
+150
+In (43)
+5.6
+7.8
+fDFT (cm−1)
+fmodel (cm−1)
+FiTPES
+MatPES
+FIG. S7. Eigenfrequency parity per element. FiTPES is shown in red and MatPES in blue, and
+the numbers in the lower right of each panel give the per-element RMSE (cm−1) of FiTPES (red)
+and MatPES (blue). The dashed line marks perfect agreement; negative values denote imaginary
+frequencies.
+10
+
+
+0
+200
+0
+150
+300
+Ni (40)
+28.2
+9.3
+0
+100
+0
+80
+La (39)
+14.8
+15.1
+0
+400
+0
+300
+600
+Be (37)
+25.5
+45.9
+0
+100
+0
+80
+Sn (37)
+24.8
+18.8
+100
+200
+80
+160
+240
+Nb (36)
+10.8
+12.8
+150
+300
+150
+300
+V (34)
+38.3
+19.3
+30
+60
+90
+25
+50
+75
+Tl (33)
+4.3
+4.8
+0
+60
+0
+50
+100
+Hg (32)
+5.5
+9.7
+0
+60
+0
+50
+100
+Rb (32)
+11.8
+8.0
+0
+150
+0
+100
+200
+Ce (30)
+8.2
+16.5
+80
+160
+120
+180
+Ru (30)
+17.2
+21.6
+0
+100
+0
+80
+160
+K (27)
+32.2
+25.6
+300
+600
+250
+500
+750
+P (24)
+26.3
+12.3
+100
+200
+80
+160
+240
+Mo (18)
+22.4
+26.8
+0
+150
+0
+100
+200
+Hf (17)
+34.6
+21.3
+100
+200
+300
+160
+240
+Cr (16)
+36.6
+22.1
+40
+60
+45
+60
+Cs (16)
+11.2
+4.0
+60
+120
+180
+100
+150
+Ta (16)
+19.2
+17.1
+60
+90
+120
+75
+100
+Ba (15)
+7.2
+11.6
+0
+150
+0
+100
+Na (13)
+63.8
+14.6
+40
+80
+50
+75
+100
+Pb (13)
+6.8
+3.5
+0
+80
+0
+60
+Ir (12)
+69.6
+53.7
+80
+160
+100
+150
+Os (7)
+67.2
+59.0
+100
+150
+80
+120
+160
+W (6)
+13.6
+9.0
+75
+100
+80
+100
+Re (4)
+13.7
+8.2
+50
+100
+150
+80
+120
+160
+I (3)
+16.6
+10.2
+60
+80
+100
+60
+75
+90
+Te (3)
+5.0
+11.9
+200
+250
+300
+240
+280
+Fe (2)
+63.1
+15.6
+fDFT (cm−1)
+fmodel (cm−1)
+FiTPES
+MatPES
+FIG. S7. (Continued.)
+modes above 3000 cm−1 are H-dominated, and the FiTPES outliers in this range, which
+are underestimated by up to ∼1360 cm−1, are exclusively H modes. FiTPES also softens
+the C-dominated modes (slope 0.86, compared with 0.94 for MatPES), while O-dominated
+modes follow the parity line for both models, as do the modes of all other elements (grey).
+11
+
+
+The eigenvalue representation, sign(f) f 2 on a symmetric logarithmic scale (bottom row),
+resolves the low-frequency and imaginary modes. Of the 51 strongly imaginary DFT modes
+(|f 2| > 103 cm−2), 37 are also imaginary with each model, while modes close to zero are
+scattered along the axes for both models, reflecting the numerical sensitivity of nearly flat
+directions of the PES rather than a systematic failure of either model.
+−1000
+0
+1000
+2000
+3000
+4000
+fDFT (cm−1)
+−1000
+0
+1000
+2000
+3000
+4000
+FiTPES f (cm−1)
+(a)
+0
+1000
+2000
+3000
+4000
+fDFT (cm−1)
+0
+1000
+2000
+3000
+4000
+MatPES f (cm−1)
+(b)
+−106
+−103
+0
+103
+106
+DFT sign(f)f2 (cm−2)
+−106
+−103
+0
+103
+106
+FiTPES sign(f)f2 (cm−2)
+(c)
+−106
+−103
+0
+103
+106
+DFT sign(f)f2 (cm−2)
+−106
+−103
+0
+103
+106
+MatPES sign(f)f2 (cm−2)
+(d)
+H (153)
+O (535)
+C (113)
+Other (6033)
+FIG. S8. Parity of (a),(b) eigenfrequencies f and (c),(d) eigenvalues sign(f) f2 (symmetric logarith-
+mic scale) for (a),(c) FiTPES and (b),(d) MatPES. Modes are coloured by the element dominating
+the DFT eigenvector (H, green; O, orange; C, purple; all other elements, grey); the number of
+modes is given in the legend. The dashed line marks perfect agreement.
+12
+
+
+C.
+Imaginary modes and dynamical stability
+In a materials discovery workflow, imaginary frequencies flag a structure as dynamically
+unstable. Table S1 compares the imaginary optical modes of both models at the DFT-relaxed
+structure with those of DFT, using the eigenvector pairing of the main text. A mode counts
+as found if it is imaginary in DFT and in the model, as missed if it is imaginary only in
+DFT, and as spurious if it is imaginary only in the model. At the level of structures, a
+structure counts as unstable if it has at least one imaginary optical mode.
+Of the 68 imaginary DFT modes, FiTPES finds 46 and MatPES 44. Both models also
+predict imaginary frequencies for modes that are real in DFT, i.e. 54 spurious modes for
+FiTPES and 45 for MatPES, most of them with small magnitude. Restricting the compari-
+son to strongly imaginary modes (f < −31.6 cm−1, i.e. f 2 < −103 cm−2), both models find
+33 of the 51 DFT modes, while FiTPES predicts 43 spurious modes and MatPES 23. At
+the level of structures, both models flag 24 of the 304 structures that are stable in DFT
+as unstable, and they find 18 (FiTPES) and 20 (MatPES) of the 31 unstable structures.
+Both models therefore classify the dynamical stability of the test structures with similar
+reliability, and a predicted instability should be confirmed with DFT in either case.
+TABLE S1.
+Imaginary optical modes of FiTPES and MatPES at the DFT-relaxed structure
+compared with DFT, for the 335 test structures with DFT phonons.
+Modes
+Structures
+found
+missed
+spurious
+found
+missed
+spurious
+f < 0 (68 modes and 31 structures in DFT)
+FiTPES
+46
+22
+54
+18
+13
+24
+MatPES
+44
+24
+45
+20
+11
+24
+f < −31.6 cm−1 (51 modes and 22 structures in DFT)
+FiTPES
+33
+18
+43
+15
+7
+17
+MatPES
+33
+18
+23
+15
+7
+14
+13
+
+
+IV.
+PER-STRUCTURE EIGENFREQUENCY PARITY
+Per-structure eigenfrequency parity plots for all 335 test structures are shown in Figs. S9–
+S25. Panels are ordered alphabetically by chemical formula and read from left to right and
+top to bottom; the title of each panel gives the formula, the number of atoms and the
+number of optical modes, and the legend gives the per-structure RMSE of FiTPES (red)
+and MatPES (blue). As in Fig. 8 of the main text, the models are evaluated at the DFT-
+relaxed structure, each model mode is paired with a DFT mode by eigenvector, and the three
+acoustic modes are removed. The DFT phonon calculations are not a random subset of the
+test set: they exist only for structures whose formulas sort alphabetically before Hg4Li2Tl2,
+and for about half of those.
+The subset therefore over-represents elements early in the
+alphabet and contains no Mn. The molecular crystals C2H4 and H6N2, and C2Ca2O6, whose
+DFT phonon calculation used a different crystal structure, are not part of the 341 structures
+with phonons of all three methods. Of these 341, we leave out the one-atom cell of Cs, which
+has no optical modes, and the structures removed by the force filter (Section II E of the main
+text). For a typical intermetallic such as Ag2Al2 (Fig. S9), both models reproduce all modes
+within a few cm−1 (RMSE 4.5 and 2.8 cm−1), which is representative of the bulk of the test
+set. The largest FiTPES errors arise in H-containing structures with covalent X–H bonds. In
+the lithium amide-imide H5Li7N3 (Fig. S25), FiTPES reproduces all modes below 1000 cm−1
+but softens the four N–H stretching modes at 3140–3260 cm−1 to 1810–2020 cm−1 (RMSE
+491.3 versus 37.3 cm−1 for MatPES). In the carbonate C2Cs2O6 (Fig. S18), FiTPES softens
+the C–O stretching modes at 1350–1410 cm−1 to ∼980–1030 cm−1, whereas MatPES places
+them at ∼1160–1240 cm−1 (RMSE 217.1 and 95.8 cm−1). Both models fail for the hydride
+H2Mg2 (Fig. S25), where they soften the two H modes at 665 cm−1 to 384 (FiTPES) and
+248 cm−1 (MatPES). FiTPES also turns the two H modes at 389 and 396 cm−1 imaginary
+(−253 and −234 cm−1), which MatPES reproduces within 2 cm−1, so that the RMSE is
+larger for FiTPES (332.2 and 199.8 cm−1). Across the full set, the high-frequency errors of
+both models are concentrated in a small number of X–H-containing structures, and FiTPES
+is primarily affected for N–H and O–H stretching modes and for C–O modes, which are
+displaced by little more than their zero-point amplitude in the one-shot finite-temperature
+training data.
+14
+
+
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+4.5
+2.8
+Ag2Al2
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.7
+14.1
+Ag2AlLi3
+(6 atoms, 15 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+6.1
+6.4
+Ag2Au2Li3
+(7 atoms, 18 modes)
+80
+120
+fDFT (cm−1)
+80
+120
+fmodel (cm−1)
+RMSE
+1.7
+2.1
+Ag2Cd2
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.5
+11.0
+Ag2CdLi6
+(9 atoms, 24 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+6.4
+22.4
+Ag2Ga2S4
+(8 atoms, 21 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+12.3
+3.7
+Ag2KO
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+6.1
+8.5
+Ag2Li5Pb
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.7
+6.7
+Ag2Li6Zn
+(9 atoms, 24 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+6.3
+3.7
+Ag2LiPt
+(4 atoms, 9 modes)
+120
+180
+240
+fDFT (cm−1)
+120
+180
+240
+fmodel (cm−1)
+RMSE
+15.1
+8.5
+Ag2LiSb
+(4 atoms, 9 modes)
+160
+240
+fDFT (cm−1)
+160
+240
+fmodel (cm−1)
+RMSE
+7.6
+3.2
+Ag2LiSn
+(4 atoms, 9 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+6.4
+10.6
+Ag2LiTe
+(4 atoms, 9 modes)
+100
+150
+200
+fDFT (cm−1)
+100
+150
+200
+fmodel (cm−1)
+RMSE
+9.5
+6.7
+Ag2PbSc
+(4 atoms, 9 modes)
+150
+175
+fDFT (cm−1)
+150
+175
+fmodel (cm−1)
+RMSE
+5.1
+3.3
+Ag2Pd2
+(4 atoms, 9 modes)
+80
+160
+fDFT (cm−1)
+80
+160
+fmodel (cm−1)
+RMSE
+8.1
+17.0
+Ag2Sb2Se4
+(8 atoms, 21 modes)
+80
+160
+fDFT (cm−1)
+80
+160
+fmodel (cm−1)
+RMSE
+8.7
+4.8
+Ag2Sc2Sn2
+(6 atoms, 15 modes)
+100
+125
+150
+fDFT (cm−1)
+100
+125
+150
+fmodel (cm−1)
+RMSE
+2.7
+4.5
+Ag3Cd
+(4 atoms, 9 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+2.8
+5.0
+Ag3Cd2Li2
+(7 atoms, 18 modes)
+300
+600
+fDFT (cm−1)
+300
+600
+fmodel (cm−1)
+RMSE
+33.1
+33.2
+Ag3Cr2O8V
+(14 atoms, 39 modes)
+FIG. S9. Eigenfrequency parity for individual test structures (part 1 of 17). Panels are ordered
+alphabetically by chemical formula, left to right and top to bottom; each title gives the number of
+atoms and modes. FiTPES is shown in red and MatPES in blue, and the numbers below “RMSE”
+give the per-structure RMSE (cm−1) of FiTPES (red) and MatPES (blue). The dashed line marks
+perfect agreement; negative values denote imaginary frequencies (shaded).
+15
+
+
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+3.4
+8.7
+Ag3Li
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+9.7
+9.3
+Ag3LiS4Y2
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.5
+3.6
+Ag3LiZn6
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.6
+8.1
+Ag4BiLi5
+(10 atoms, 27 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+2.8
+3.9
+Ag4Cd6Li2
+(12 atoms, 33 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+1.9
+6.4
+Ag4CdLiMg2
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.8
+5.8
+Ag4HfLi
+(6 atoms, 15 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.6
+9.2
+Ag4InLi5
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+1.8
+8.2
+Ag4Li6Zn
+(11 atoms, 30 modes)
+100
+200
+fDFT (cm−1)
+100
+200
+fmodel (cm−1)
+RMSE
+3.4
+3.7
+Ag5LiPbTl
+(8 atoms, 21 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+2.1
+3.8
+Ag5LiPd6
+(12 atoms, 33 modes)
+120
+180
+fDFT (cm−1)
+120
+180
+fmodel (cm−1)
+RMSE
+2.2
+3.6
+Ag5Mg
+(6 atoms, 15 modes)
+60
+120
+180
+fDFT (cm−1)
+60
+120
+180
+fmodel (cm−1)
+RMSE
+1.3
+3.6
+Ag6Ca
+(7 atoms, 18 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.2
+3.9
+Ag6Cu2Li4
+(12 atoms, 33 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.3
+6.1
+Ag6CuLi2
+(9 atoms, 24 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+16.2
+10.4
+Ag6CuLi9
+(16 atoms, 45 modes)
+300
+600
+fDFT (cm−1)
+300
+600
+fmodel (cm−1)
+RMSE
+15.7
+11.5
+Ag6IO7
+(14 atoms, 39 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+4.2
+3.5
+Ag6LiSb
+(8 atoms, 21 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+2.1
+4.4
+Ag7InLi2
+(10 atoms, 27 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+3.3
+5.6
+Ag7Li2Pd
+(10 atoms, 27 modes)
+FIG. S10. Eigenfrequency parity for individual test structures (part 2 of 17).
+16
+
+
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+6.4
+8.1
+Ag7LiY2
+(10 atoms, 27 modes)
+80
+120
+fDFT (cm−1)
+80
+120
+fmodel (cm−1)
+RMSE
+2.1
+2.8
+Ag7Sb
+(8 atoms, 21 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+2.1
+5.9
+Ag8Li3Mg
+(12 atoms, 33 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+2.3
+6.4
+Ag9Cd3Li4
+(16 atoms, 45 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+43.5
+37.0
+AgBLiRh2
+(5 atoms, 12 modes)
+60
+120
+180
+fDFT (cm−1)
+60
+120
+180
+fmodel (cm−1)
+RMSE
+2.0
+2.3
+AgCd3Hg3Mg
+(8 atoms, 21 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+4.4
+2.2
+AgCdLiPt
+(4 atoms, 9 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+6.5
+54.2
+AgF8Li6
+(15 atoms, 42 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.1
+29.8
+AgGaInLiS4
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+14.2
+18.6
+AgGe2S4Sn
+(8 atoms, 21 modes)
+100
+150
+200
+fDFT (cm−1)
+100
+150
+200
+fmodel (cm−1)
+RMSE
+1.7
+6.4
+AgHgMg
+(3 atoms, 6 modes)
+80
+160
+fDFT (cm−1)
+80
+160
+fmodel (cm−1)
+RMSE
+6.7
+13.0
+AgInSe2
+(4 atoms, 9 modes)
+200
+300
+400
+fDFT (cm−1)
+200
+300
+400
+fmodel (cm−1)
+RMSE
+2.5
+8.5
+AgIrLiMg
+(4 atoms, 9 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+13.4
+22.0
+AgLi6Si
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+5.0
+11.3
+AgLiMg2
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+11.0
+15.4
+AgLiNbPd
+(4 atoms, 9 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+7.1
+4.3
+AgNiSc2
+(4 atoms, 9 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+10.0
+24.2
+AgO2Sc
+(4 atoms, 9 modes)
+0
+300
+600
+fDFT (cm−1)
+0
+300
+600
+fmodel (cm−1)
+RMSE
+28.5
+51.0
+AgO5Ta2
+(8 atoms, 21 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+4.7
+3.8
+AgRhSc2
+(4 atoms, 9 modes)
+FIG. S11. Eigenfrequency parity for individual test structures (part 3 of 17).
+17
+
+
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+10.8
+16.9
+AgS2Sn
+(4 atoms, 9 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+5.2
+5.8
+Al10Y
+(11 atoms, 30 modes)
+200
+300
+fDFT (cm−1)
+200
+300
+fmodel (cm−1)
+RMSE
+16.1
+14.9
+Al11Re
+(12 atoms, 33 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+7.3
+7.6
+Al2Co3Ge4
+(9 atoms, 24 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+5.0
+19.2
+Al2Cu2Ga4Sc2
+(10 atoms, 27 modes)
+300
+600
+900
+fDFT (cm−1)
+300
+600
+900
+fmodel (cm−1)
+RMSE
+11.8
+13.7
+Al2GaO6Sr2
+(11 atoms, 30 modes)
+160
+240
+fDFT (cm−1)
+160
+240
+fmodel (cm−1)
+RMSE
+6.6
+11.0
+Al2HgLi
+(4 atoms, 9 modes)
+240
+320
+fDFT (cm−1)
+240
+320
+fmodel (cm−1)
+RMSE
+5.8
+8.1
+Al2Li2Mg2
+(6 atoms, 15 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+5.0
+7.5
+Al2Li5Mg2Zn
+(10 atoms, 27 modes)
+300
+400
+fDFT (cm−1)
+300
+400
+fmodel (cm−1)
+RMSE
+8.1
+11.7
+Al2LiRh
+(4 atoms, 9 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+36.3
+19.7
+Al2N2Ti3
+(7 atoms, 18 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+8.3
+6.2
+Al2RhZn
+(4 atoms, 9 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+9.2
+14.5
+Al2Ti2
+(4 atoms, 9 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+7.7
+13.6
+Al3Au4Li
+(8 atoms, 21 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+15.6
+13.9
+Al3B3Nb3V
+(10 atoms, 27 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+9.1
+5.1
+Al3Cu4Li
+(8 atoms, 21 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+6.9
+9.6
+Al3Ru2Sc5
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+11.3
+14.4
+Al5GeTi2
+(8 atoms, 21 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+6.1
+7.8
+Al6Ce2
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+5.5
+5.8
+Al8LiSc2Zn
+(12 atoms, 33 modes)
+FIG. S12. Eigenfrequency parity for individual test structures (part 4 of 17).
+18
+
+
+120
+180
+fDFT (cm−1)
+120
+180
+fmodel (cm−1)
+RMSE
+12.9
+13.0
+AlAu2Hf
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.9
+3.7
+AlAu6Li5
+(12 atoms, 33 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+6.3
+6.2
+AlAuMgPt
+(4 atoms, 9 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+2.2
+4.1
+AlCuMg2
+(4 atoms, 9 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+7.9
+10.5
+AlGa3Mg4
+(8 atoms, 21 modes)
+160
+240
+fDFT (cm−1)
+160
+240
+fmodel (cm−1)
+RMSE
+8.5
+14.2
+AlHf2Mo
+(4 atoms, 9 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+31.6
+38.5
+AlLiMgO8Ti5
+(16 atoms, 45 modes)
+450
+600
+750
+fDFT (cm−1)
+450
+600
+750
+fmodel (cm−1)
+RMSE
+34.6
+27.7
+AlLiO2
+(4 atoms, 9 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+18.6
+10.5
+AlLiW2
+(4 atoms, 9 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+21.4
+14.8
+AlLiZr2
+(4 atoms, 9 modes)
+200
+240
+fDFT (cm−1)
+200
+240
+fmodel (cm−1)
+RMSE
+4.0
+11.4
+AlMg3
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+5.0
+4.3
+As2Au6Li3
+(11 atoms, 30 modes)
+0
+80
+160
+fDFT (cm−1)
+0
+80
+160
+fmodel (cm−1)
+RMSE
+21.8
+26.4
+As2CdSn
+(4 atoms, 9 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+8.5
+15.1
+As2Hg2Li3
+(7 atoms, 18 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+15.4
+21.2
+As2Mo4Zr2
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.3
+7.2
+As3Au7Li
+(11 atoms, 30 modes)
+100
+200
+fDFT (cm−1)
+100
+200
+fmodel (cm−1)
+RMSE
+4.9
+6.3
+As4Ca5Pt3
+(12 atoms, 33 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+11.9
+12.4
+As4Ir2Li2Zn2
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.9
+11.6
+As4Li6Tl2
+(12 atoms, 33 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+11.0
+9.8
+As5LiSeY
+(8 atoms, 21 modes)
+FIG. S13. Eigenfrequency parity for individual test structures (part 5 of 17).
+19
+
+
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+4.6
+22.3
+As6Pt4Se2
+(12 atoms, 33 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+4.4
+9.0
+AsAu2Li
+(4 atoms, 9 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+17.0
+23.6
+AsCuRh4S4
+(10 atoms, 27 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+19.3
+24.6
+AsHgLi6
+(8 atoms, 21 modes)
+0
+300
+600
+fDFT (cm−1)
+0
+300
+600
+fmodel (cm−1)
+RMSE
+55.7
+33.0
+AsLi2O3PdSb3
+(10 atoms, 27 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+11.8
+13.5
+AsLiPd
+(3 atoms, 6 modes)
+0
+150
+fDFT (cm−1)
+0
+150
+fmodel (cm−1)
+RMSE
+58.5
+64.6
+AsLiSb2Se4
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.3
+2.6
+Au2Cu2Li2
+(6 atoms, 15 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+18.3
+35.2
+Au2F10
+(12 atoms, 33 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+6.1
+3.6
+Au2Ga2Li2
+(6 atoms, 15 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.4
+4.1
+Au2Hg2Li5
+(9 atoms, 24 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+4.4
+3.7
+Au2Li2Pd4
+(8 atoms, 21 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+15.2
+10.8
+Au2Li7Pd2
+(11 atoms, 30 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+6.3
+4.6
+Au2LiPd
+(4 atoms, 9 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+19.6
+14.8
+Au2LiSc
+(4 atoms, 9 modes)
+100
+200
+fDFT (cm−1)
+100
+200
+fmodel (cm−1)
+RMSE
+10.4
+10.0
+Au2Sc6
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.6
+5.4
+Au3Ga5Li6
+(14 atoms, 39 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+7.4
+3.2
+Au3Li3Pd4
+(10 atoms, 27 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+10.0
+11.0
+Au3O6Sr2
+(11 atoms, 30 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+3.7
+3.2
+Au3Sc6Sn
+(10 atoms, 27 modes)
+FIG. S14. Eigenfrequency parity for individual test structures (part 6 of 17).
+20
+
+
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.9
+4.7
+Au4Cu3Li3
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.8
+3.6
+Au4InLi2Mg2Zn
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.6
+5.0
+Au4Li4PdPt3
+(12 atoms, 33 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+5.9
+5.8
+Au5Bi2Li2
+(9 atoms, 24 modes)
+50
+100
+150
+fDFT (cm−1)
+50
+100
+150
+fmodel (cm−1)
+RMSE
+2.5
+2.2
+Au5In2Sn
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+1.5
+2.5
+Au8LiMg5
+(14 atoms, 39 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+9.5
+6.6
+AuInLiZr
+(4 atoms, 9 modes)
+0
+250
+500
+fDFT (cm−1)
+0
+250
+500
+fmodel (cm−1)
+RMSE
+16.5
+14.4
+AuLa2Li4O2
+(9 atoms, 24 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+15.0
+19.0
+AuLa2LiNi
+(5 atoms, 12 modes)
+0
+80
+160
+fDFT (cm−1)
+0
+80
+160
+fmodel (cm−1)
+RMSE
+9.1
+12.5
+AuLa4Sn
+(6 atoms, 15 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+4.5
+10.3
+AuLaLiPb
+(4 atoms, 9 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+15.2
+15.6
+AuLi2O5Pt2
+(10 atoms, 27 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+6.2
+8.0
+AuLiPbZr
+(4 atoms, 9 modes)
+60
+120
+180
+fDFT (cm−1)
+60
+120
+180
+fmodel (cm−1)
+RMSE
+6.8
+9.7
+AuLiSnTl
+(4 atoms, 9 modes)
+100
+150
+200
+fDFT (cm−1)
+100
+150
+200
+fmodel (cm−1)
+RMSE
+3.4
+7.0
+AuLiTl2
+(4 atoms, 9 modes)
+300
+600
+900
+fDFT (cm−1)
+300
+600
+900
+fmodel (cm−1)
+RMSE
+40.1
+27.9
+B2BeLi
+(4 atoms, 9 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+21.5
+11.7
+B2Li4Rh3
+(9 atoms, 24 modes)
+400
+800
+1200
+fDFT (cm−1)
+400
+800
+1200
+fmodel (cm−1)
+RMSE
+131.0
+55.3
+B2NNi
+(4 atoms, 9 modes)
+0
+500
+1000
+fDFT (cm−1)
+0
+500
+1000
+fmodel (cm−1)
+RMSE
+134.2
+49.4
+B2O3Sr
+(6 atoms, 15 modes)
+0
+500
+1000
+fDFT (cm−1)
+0
+500
+1000
+fmodel (cm−1)
+RMSE
+67.8
+52.6
+B4Li2Sr
+(7 atoms, 18 modes)
+FIG. S15. Eigenfrequency parity for individual test structures (part 7 of 17).
+21
+
+
+300
+600
+900
+fDFT (cm−1)
+300
+600
+900
+fmodel (cm−1)
+RMSE
+52.7
+92.9
+B4Ru2
+(6 atoms, 15 modes)
+300
+600
+fDFT (cm−1)
+300
+600
+fmodel (cm−1)
+RMSE
+37.0
+36.1
+B4Ta2
+(6 atoms, 15 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+4.5
+7.6
+B5Mg2Pt11
+(18 atoms, 51 modes)
+400
+800
+fDFT (cm−1)
+400
+800
+fmodel (cm−1)
+RMSE
+30.1
+20.6
+B6Ca2Ru3
+(11 atoms, 30 modes)
+0
+400
+800
+fDFT (cm−1)
+0
+400
+800
+fmodel (cm−1)
+RMSE
+108.3
+16.4
+B7LiV2
+(10 atoms, 27 modes)
+300
+450
+600
+fDFT (cm−1)
+300
+450
+600
+fmodel (cm−1)
+RMSE
+20.3
+17.0
+BBeCoSi
+(4 atoms, 9 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+7.8
+5.3
+BCu2Li3Ni4
+(10 atoms, 27 modes)
+250
+500
+750
+fDFT (cm−1)
+250
+500
+750
+fmodel (cm−1)
+RMSE
+16.3
+17.4
+BLi4Si4
+(9 atoms, 24 modes)
+0
+300
+600
+fDFT (cm−1)
+0
+300
+600
+fmodel (cm−1)
+RMSE
+82.9
+91.4
+BMo2Nb2W
+(6 atoms, 15 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+17.6
+12.3
+BRh4Sc2
+(7 atoms, 18 modes)
+0
+250
+500
+fDFT (cm−1)
+0
+250
+500
+fmodel (cm−1)
+RMSE
+9.2
+51.3
+Ba2GaLiN
+(5 atoms, 12 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+71.2
+15.8
+Ba2Na2O4
+(8 atoms, 21 modes)
+0
+400
+fDFT (cm−1)
+0
+400
+fmodel (cm−1)
+RMSE
+42.5
+31.7
+BaCaF2O4TaZn
+(10 atoms, 27 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+37.5
+51.2
+BaO7Ti4
+(12 atoms, 33 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+18.0
+8.5
+Be2Bi2Li2
+(6 atoms, 15 modes)
+300
+600
+900
+fDFT (cm−1)
+300
+600
+900
+fmodel (cm−1)
+RMSE
+10.1
+52.2
+Be2F7Li3
+(12 atoms, 33 modes)
+300
+450
+fDFT (cm−1)
+300
+450
+fmodel (cm−1)
+RMSE
+43.3
+54.7
+Be2Li2
+(4 atoms, 9 modes)
+240
+300
+360
+fDFT (cm−1)
+240
+300
+360
+fmodel (cm−1)
+RMSE
+7.4
+15.2
+BeLiMgY
+(4 atoms, 9 modes)
+350
+400
+450
+fDFT (cm−1)
+350
+400
+450
+fmodel (cm−1)
+RMSE
+1.8
+36.8
+BeLiSi
+(3 atoms, 6 modes)
+0
+250
+fDFT (cm−1)
+0
+250
+fmodel (cm−1)
+RMSE
+4.1
+18.8
+BeLiZn
+(3 atoms, 6 modes)
+FIG. S16. Eigenfrequency parity for individual test structures (part 8 of 17).
+22
+
+
+512
+520
+528
+fDFT (cm−1)
+512
+520
+528
+fmodel (cm−1)
+RMSE
+3.0
+4.6
+BeNi
+(2 atoms, 3 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+30.7
+9.9
+BePt2Si
+(4 atoms, 9 modes)
+120
+180
+240
+fDFT (cm−1)
+120
+180
+240
+fmodel (cm−1)
+RMSE
+4.6
+4.9
+Bi2Cu2Y3
+(7 atoms, 18 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+27.5
+26.4
+Bi2O2
+(4 atoms, 9 modes)
+50
+100
+150
+fDFT (cm−1)
+50
+100
+150
+fmodel (cm−1)
+RMSE
+9.3
+19.8
+Bi3Li
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.1
+3.8
+Bi3Li3Pd10
+(16 atoms, 45 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+7.8
+10.0
+Bi3Li8
+(11 atoms, 30 modes)
+400
+800
+fDFT (cm−1)
+400
+800
+fmodel (cm−1)
+RMSE
+17.6
+28.2
+Bi3O7
+(10 atoms, 27 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+3.8
+7.9
+BiCdLiMg2
+(5 atoms, 12 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+7.3
+23.6
+BiCl2Li7O4
+(14 atoms, 39 modes)
+400
+800
+fDFT (cm−1)
+400
+800
+fmodel (cm−1)
+RMSE
+27.9
+52.9
+BiCr2LiO8
+(12 atoms, 33 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+12.7
+19.5
+BiF5Rb2
+(8 atoms, 21 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+10.1
+11.3
+BiHgLi4
+(6 atoms, 15 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+10.6
+12.3
+BiLiMgSe
+(4 atoms, 9 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+9.2
+5.6
+BiLiPdSn
+(4 atoms, 9 modes)
+0
+80
+160
+fDFT (cm−1)
+0
+80
+160
+fmodel (cm−1)
+RMSE
+15.7
+26.2
+Br2IK2Zn
+(6 atoms, 15 modes)
+0
+80
+160
+fDFT (cm−1)
+0
+80
+160
+fmodel (cm−1)
+RMSE
+20.3
+18.5
+Br4Sn4
+(8 atoms, 21 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+4.6
+10.3
+Br6Li2Mg2
+(10 atoms, 27 modes)
+60
+120
+180
+fDFT (cm−1)
+60
+120
+180
+fmodel (cm−1)
+RMSE
+5.0
+10.2
+Br6Pd2Rb2
+(10 atoms, 27 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+19.4
+11.2
+BrLi8N
+(10 atoms, 27 modes)
+FIG. S17. Eigenfrequency parity for individual test structures (part 9 of 17).
+23
+
+
+0
+600
+1200
+fDFT (cm−1)
+0
+600
+1200
+fmodel (cm−1)
+RMSE
+217.1
+95.8
+C2Cs2O6
+(10 atoms, 27 modes)
+400
+800
+1200
+fDFT (cm−1)
+400
+800
+1200
+fmodel (cm−1)
+RMSE
+53.8
+36.7
+C2FeLi3
+(6 atoms, 15 modes)
+250
+500
+750
+fDFT (cm−1)
+250
+500
+750
+fmodel (cm−1)
+RMSE
+20.2
+18.3
+C2HgV5
+(8 atoms, 21 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+30.3
+26.9
+C2LaRu3
+(6 atoms, 15 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+28.6
+21.3
+C2Sc6
+(8 atoms, 21 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+20.7
+34.7
+C2Ti5Tl
+(8 atoms, 21 modes)
+800
+1600
+fDFT (cm−1)
+800
+1600
+fmodel (cm−1)
+RMSE
+195.4
+71.9
+C3Ba
+(4 atoms, 9 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+11.8
+18.8
+C3CaClSc5
+(10 atoms, 27 modes)
+0
+400
+800
+fDFT (cm−1)
+0
+400
+800
+fmodel (cm−1)
+RMSE
+107.9
+61.4
+C5BV3
+(9 atoms, 24 modes)
+0
+500
+1000
+fDFT (cm−1)
+0
+500
+1000
+fmodel (cm−1)
+RMSE
+108.6
+21.0
+C7B4Li4Y
+(16 atoms, 45 modes)
+160
+240
+fDFT (cm−1)
+160
+240
+fmodel (cm−1)
+RMSE
+20.7
+45.5
+CAg2
+(3 atoms, 6 modes)
+0
+400
+800
+fDFT (cm−1)
+0
+400
+800
+fmodel (cm−1)
+RMSE
+72.1
+56.0
+CH2AsSc4
+(8 atoms, 21 modes)
+500
+1000
+1500
+fDFT (cm−1)
+500
+1000
+1500
+fmodel (cm−1)
+RMSE
+172.3
+56.8
+CIrMgO6
+(9 atoms, 24 modes)
+0
+300
+600
+fDFT (cm−1)
+0
+300
+600
+fmodel (cm−1)
+RMSE
+82.8
+102.8
+CLa2LiSi
+(5 atoms, 12 modes)
+0
+250
+500
+fDFT (cm−1)
+0
+250
+500
+fmodel (cm−1)
+RMSE
+111.5
+33.7
+CLa2LiZr
+(5 atoms, 12 modes)
+300
+600
+fDFT (cm−1)
+300
+600
+fmodel (cm−1)
+RMSE
+22.1
+16.1
+CLa2P3Rh3
+(9 atoms, 24 modes)
+250
+500
+750
+fDFT (cm−1)
+250
+500
+750
+fmodel (cm−1)
+RMSE
+57.6
+23.7
+CLiOs2Sc
+(5 atoms, 12 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+10.8
+20.4
+CLiSbY2
+(5 atoms, 12 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+28.3
+38.0
+CMo2
+(3 atoms, 6 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+19.8
+18.3
+CNb2
+(3 atoms, 6 modes)
+FIG. S18. Eigenfrequency parity for individual test structures (part 10 of 17).
+24
+
+
+300
+450
+600
+fDFT (cm−1)
+300
+450
+600
+fmodel (cm−1)
+RMSE
+12.8
+14.8
+CO4Sc5
+(10 atoms, 27 modes)
+80
+160
+fDFT (cm−1)
+80
+160
+fmodel (cm−1)
+RMSE
+7.9
+6.3
+Ca2Ga5Pd3
+(10 atoms, 27 modes)
+120
+180
+fDFT (cm−1)
+120
+180
+fmodel (cm−1)
+RMSE
+5.2
+12.5
+Ca2Ge2Ni2
+(6 atoms, 15 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+20.1
+20.5
+Ca2La2Li2
+(6 atoms, 15 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+5.6
+7.5
+Ca2Li7
+(9 atoms, 24 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+6.3
+5.0
+Ca2Li7Mg
+(10 atoms, 27 modes)
+160
+240
+fDFT (cm−1)
+160
+240
+fmodel (cm−1)
+RMSE
+5.6
+7.0
+Ca2LiPt
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+16.0
+44.0
+Ca2S8Ta2
+(12 atoms, 33 modes)
+0
+100
+200
+fDFT (cm−1)
+0
+100
+200
+fmodel (cm−1)
+RMSE
+34.2
+5.9
+Ca3LaNi
+(5 atoms, 12 modes)
+300
+600
+fDFT (cm−1)
+300
+600
+fmodel (cm−1)
+RMSE
+11.7
+9.7
+Ca5N6Si2
+(13 atoms, 36 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+9.9
+9.6
+Ca6Li2N2
+(10 atoms, 27 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+3.3
+5.7
+CaCdHgLi
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+21.4
+18.8
+CaCe2O5Sr2
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.6
+5.5
+CaCu3Li2Zn5
+(11 atoms, 30 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+12.8
+14.7
+CaHgLi4
+(6 atoms, 15 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+6.9
+5.5
+CaHgLiZn
+(4 atoms, 9 modes)
+120
+180
+240
+fDFT (cm−1)
+120
+180
+240
+fmodel (cm−1)
+RMSE
+14.1
+6.1
+CaInLaLi
+(4 atoms, 9 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+5.0
+4.7
+CaInLiRh
+(4 atoms, 9 modes)
+0
+300
+600
+fDFT (cm−1)
+0
+300
+600
+fmodel (cm−1)
+RMSE
+19.2
+20.2
+CaLiSiZn2
+(5 atoms, 12 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+20.5
+22.4
+CaO8Zr3
+(12 atoms, 33 modes)
+FIG. S19. Eigenfrequency parity for individual test structures (part 11 of 17).
+25
+
+
+60
+120
+180
+fDFT (cm−1)
+60
+120
+180
+fmodel (cm−1)
+RMSE
+7.3
+13.3
+Cd2CuGeSe4
+(8 atoms, 21 modes)
+400
+800
+fDFT (cm−1)
+400
+800
+fmodel (cm−1)
+RMSE
+30.0
+15.5
+Cd2Ge2KO6P
+(12 atoms, 33 modes)
+60
+90
+120
+fDFT (cm−1)
+60
+90
+120
+fmodel (cm−1)
+RMSE
+3.3
+5.7
+Cd2InPd
+(4 atoms, 9 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+3.6
+6.2
+Cd2LiMg5
+(8 atoms, 21 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+2.1
+4.7
+Cd3Mg7
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+8.5
+5.7
+Cd4CuLi5
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.5
+5.7
+Cd4Li3Mg2
+(9 atoms, 24 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.3
+4.5
+Cd4LiRh4
+(9 atoms, 24 modes)
+50
+100
+150
+fDFT (cm−1)
+50
+100
+150
+fmodel (cm−1)
+RMSE
+3.1
+6.9
+Cd5Sc2Tl
+(8 atoms, 21 modes)
+200
+300
+400
+fDFT (cm−1)
+200
+300
+400
+fmodel (cm−1)
+RMSE
+4.6
+4.2
+CdCuLiNi
+(4 atoms, 9 modes)
+50
+100
+150
+fDFT (cm−1)
+50
+100
+150
+fmodel (cm−1)
+RMSE
+3.9
+6.2
+CdGeSbSr2
+(5 atoms, 12 modes)
+200
+300
+fDFT (cm−1)
+200
+300
+fmodel (cm−1)
+RMSE
+5.8
+8.5
+CdHfLiPt
+(4 atoms, 9 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+5.0
+6.7
+CdLi4Pb
+(6 atoms, 15 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.6
+3.0
+CdLi5Pd5
+(11 atoms, 30 modes)
+200
+300
+fDFT (cm−1)
+200
+300
+fmodel (cm−1)
+RMSE
+5.1
+8.8
+CdLi6Mg
+(8 atoms, 21 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+3.9
+5.4
+CdLi6Pd2
+(9 atoms, 24 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+4.1
+5.4
+CdLiMg2
+(4 atoms, 9 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+9.2
+6.9
+CdLiPbPt
+(4 atoms, 9 modes)
+100
+125
+fDFT (cm−1)
+100
+125
+fmodel (cm−1)
+RMSE
+8.1
+5.8
+CdPd2Sb
+(4 atoms, 9 modes)
+150
+200
+fDFT (cm−1)
+150
+200
+fmodel (cm−1)
+RMSE
+7.1
+8.3
+CdSc2Ti
+(4 atoms, 9 modes)
+FIG. S20. Eigenfrequency parity for individual test structures (part 12 of 17).
+26
+
+
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+28.9
+23.3
+Ce2LiRe
+(4 atoms, 9 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+12.8
+44.1
+Ce2O6Zr
+(9 atoms, 24 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+14.9
+14.1
+Ce2Si4
+(6 atoms, 15 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+14.0
+12.0
+CeHfLiOs
+(4 atoms, 9 modes)
+0
+500
+1000
+fDFT (cm−1)
+0
+500
+1000
+fmodel (cm−1)
+RMSE
+71.9
+9.4
+CeKO6Sr2
+(10 atoms, 27 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+9.7
+7.3
+CeLi2Ni5P4
+(12 atoms, 33 modes)
+100
+200
+fDFT (cm−1)
+100
+200
+fmodel (cm−1)
+RMSE
+15.4
+8.2
+CeMg5
+(6 atoms, 15 modes)
+0
+400
+800
+fDFT (cm−1)
+0
+400
+800
+fmodel (cm−1)
+RMSE
+108.4
+117.1
+Cl2O8
+(10 atoms, 27 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+17.0
+20.7
+Cl6Ir2Li2
+(10 atoms, 27 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+5.0
+26.6
+ClF2Li3
+(6 atoms, 15 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+6.3
+5.2
+ClHgLi8Sb
+(11 atoms, 30 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+39.4
+13.9
+ClLi2Y
+(4 atoms, 9 modes)
+0
+250
+500
+fDFT (cm−1)
+0
+250
+500
+fmodel (cm−1)
+RMSE
+78.5
+21.6
+ClLi3Sb
+(5 atoms, 12 modes)
+60
+120
+180
+fDFT (cm−1)
+60
+120
+180
+fmodel (cm−1)
+RMSE
+13.7
+17.2
+Co2Zr6
+(8 atoms, 21 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+12.9
+32.0
+Co4Sc2
+(6 atoms, 15 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+17.5
+12.1
+Co5Sc3
+(8 atoms, 21 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+13.3
+19.6
+Co7Cr4V
+(12 atoms, 33 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+6.1
+8.5
+Co8LiTa3
+(12 atoms, 33 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+6.9
+5.1
+CoCu3Zn8
+(12 atoms, 33 modes)
+200
+300
+400
+fDFT (cm−1)
+200
+300
+400
+fmodel (cm−1)
+RMSE
+7.6
+2.1
+CoGe2Li
+(4 atoms, 9 modes)
+FIG. S21. Eigenfrequency parity for individual test structures (part 13 of 17).
+27
+
+
+200
+300
+400
+fDFT (cm−1)
+200
+300
+400
+fmodel (cm−1)
+RMSE
+6.7
+8.2
+CoInLiZr
+(4 atoms, 9 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+5.6
+5.7
+CoLiMg2
+(4 atoms, 9 modes)
+300
+450
+600
+fDFT (cm−1)
+300
+450
+600
+fmodel (cm−1)
+RMSE
+17.9
+11.7
+CoLiO2
+(4 atoms, 9 modes)
+240
+280
+320
+fDFT (cm−1)
+240
+280
+320
+fmodel (cm−1)
+RMSE
+18.0
+18.9
+CoV3
+(4 atoms, 9 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+7.0
+30.1
+Cs2F6GaRb
+(10 atoms, 27 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+7.9
+16.0
+Cs2F6In2
+(10 atoms, 27 modes)
+0
+300
+600
+fDFT (cm−1)
+0
+300
+600
+fmodel (cm−1)
+RMSE
+43.4
+15.8
+F2In3Li4O6
+(15 atoms, 42 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+11.5
+18.8
+F2Li3Se2Zn
+(8 atoms, 21 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+6.9
+32.9
+F2LiO4Sb3
+(10 atoms, 27 modes)
+400
+800
+fDFT (cm−1)
+400
+800
+fmodel (cm−1)
+RMSE
+39.3
+40.2
+F3NaO4Se2
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+21.2
+18.5
+F3OY2
+(6 atoms, 15 modes)
+0
+300
+fDFT (cm−1)
+0
+300
+fmodel (cm−1)
+RMSE
+21.4
+94.4
+F4LiPd
+(6 atoms, 15 modes)
+0
+250
+500
+fDFT (cm−1)
+0
+250
+500
+fmodel (cm−1)
+RMSE
+17.2
+16.6
+F6InRb3
+(10 atoms, 27 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+5.0
+14.8
+F6K2NaY
+(10 atoms, 27 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+4.6
+34.4
+F6Li2Sn2
+(10 atoms, 27 modes)
+200
+400
+600
+fDFT (cm−1)
+200
+400
+600
+fmodel (cm−1)
+RMSE
+14.8
+48.0
+F6LiPt
+(8 atoms, 21 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+20.9
+36.2
+F6PdRb3
+(10 atoms, 27 modes)
+0
+250
+500
+fDFT (cm−1)
+0
+250
+500
+fmodel (cm−1)
+RMSE
+39.7
+32.6
+F7K2Pt
+(10 atoms, 27 modes)
+250
+500
+fDFT (cm−1)
+250
+500
+fmodel (cm−1)
+RMSE
+19.5
+24.4
+F7Sn2
+(9 atoms, 24 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+4.1
+35.5
+F8GaLiMg2
+(12 atoms, 33 modes)
+FIG. S22. Eigenfrequency parity for individual test structures (part 14 of 17).
+28
+
+
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+17.5
+14.8
+F8Li2Zn2
+(12 atoms, 33 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+7.3
+4.3
+Ga2InLi2Tl
+(6 atoms, 15 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+3.1
+6.3
+Ga2Li4Pd6
+(12 atoms, 33 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+8.3
+9.8
+Ga2Li6Ru
+(9 atoms, 24 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+6.2
+8.6
+Ga4Ge2Si4
+(10 atoms, 27 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+4.6
+8.2
+Ga4Rh4Si3
+(11 atoms, 30 modes)
+0
+100
+200
+fDFT (cm−1)
+0
+100
+200
+fmodel (cm−1)
+RMSE
+13.4
+25.3
+Ga4Se4
+(8 atoms, 21 modes)
+200
+400
+fDFT (cm−1)
+200
+400
+fmodel (cm−1)
+RMSE
+7.0
+7.7
+Ga5Li3Y2
+(10 atoms, 27 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+7.1
+7.0
+Ga5LiPd3Rh
+(10 atoms, 27 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+7.3
+7.3
+Ga6LiZn
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+4.6
+3.6
+Ga7Li5
+(12 atoms, 33 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+14.2
+16.4
+GaHfInLi
+(4 atoms, 9 modes)
+120
+180
+fDFT (cm−1)
+120
+180
+fmodel (cm−1)
+RMSE
+4.8
+4.9
+GaHg2Li
+(4 atoms, 9 modes)
+200
+300
+400
+fDFT (cm−1)
+200
+300
+400
+fmodel (cm−1)
+RMSE
+3.6
+8.6
+GaIrLiMg
+(4 atoms, 9 modes)
+200
+300
+fDFT (cm−1)
+200
+300
+fmodel (cm−1)
+RMSE
+6.6
+2.1
+GaIrMg2
+(4 atoms, 9 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+3.9
+11.4
+GaLi10Mg
+(12 atoms, 33 modes)
+0
+200
+400
+fDFT (cm−1)
+0
+200
+400
+fmodel (cm−1)
+RMSE
+21.7
+20.4
+GaLi5Si2
+(8 atoms, 21 modes)
+150
+300
+450
+fDFT (cm−1)
+150
+300
+450
+fmodel (cm−1)
+RMSE
+4.2
+4.1
+GaLi7Pd2Zn2
+(12 atoms, 33 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+7.4
+8.1
+GaLi8Sn
+(10 atoms, 27 modes)
+160
+240
+fDFT (cm−1)
+160
+240
+fmodel (cm−1)
+RMSE
+16.0
+11.9
+GaLiSb
+(3 atoms, 6 modes)
+FIG. S23. Eigenfrequency parity for individual test structures (part 15 of 17).
+29
+
+
+80
+120
+160
+fDFT (cm−1)
+80
+120
+160
+fmodel (cm−1)
+RMSE
+3.7
+6.7
+GaLiTl2
+(4 atoms, 9 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+6.8
+4.9
+GaLiZn2
+(4 atoms, 9 modes)
+0
+150
+fDFT (cm−1)
+0
+150
+fmodel (cm−1)
+RMSE
+34.0
+22.4
+Ge2Hf2Si4
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+5.6
+6.7
+Ge2HgLi8
+(11 atoms, 30 modes)
+150
+200
+250
+fDFT (cm−1)
+150
+200
+250
+fmodel (cm−1)
+RMSE
+35.8
+37.5
+Ge2Li
+(3 atoms, 6 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+61.8
+64.5
+Ge2LiMg
+(4 atoms, 9 modes)
+100
+200
+300
+fDFT (cm−1)
+100
+200
+300
+fmodel (cm−1)
+RMSE
+5.2
+5.8
+Ge2Pt6Sr2
+(10 atoms, 27 modes)
+0
+150
+300
+fDFT (cm−1)
+0
+150
+300
+fmodel (cm−1)
+RMSE
+12.0
+6.8
+Ge6Li2Zn2
+(10 atoms, 27 modes)
+80
+160
+fDFT (cm−1)
+80
+160
+fmodel (cm−1)
+RMSE
+8.3
+22.0
+Ge6Y4
+(10 atoms, 27 modes)
+300
+450
+fDFT (cm−1)
+300
+450
+fmodel (cm−1)
+RMSE
+4.6
+9.9
+GeIrLiRu
+(4 atoms, 9 modes)
+250
+500
+750
+fDFT (cm−1)
+250
+500
+750
+fmodel (cm−1)
+RMSE
+10.2
+11.0
+GeLi4NZn2
+(8 atoms, 21 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+5.6
+6.6
+GeLi8Tl3
+(12 atoms, 33 modes)
+80
+160
+240
+fDFT (cm−1)
+80
+160
+240
+fmodel (cm−1)
+RMSE
+22.6
+27.1
+GeLiMgPb
+(4 atoms, 9 modes)
+160
+240
+320
+fDFT (cm−1)
+160
+240
+320
+fmodel (cm−1)
+RMSE
+4.1
+4.6
+GeMg2Rh3
+(6 atoms, 15 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+14.1
+16.8
+GeNb6Si5
+(12 atoms, 33 modes)
+150
+300
+fDFT (cm−1)
+150
+300
+fmodel (cm−1)
+RMSE
+2.8
+7.2
+GePd8Si3
+(12 atoms, 33 modes)
+500
+1000
+fDFT (cm−1)
+500
+1000
+fmodel (cm−1)
+RMSE
+17.1
+22.2
+H2AuLi4Pd2
+(9 atoms, 24 modes)
+500
+1000
+fDFT (cm−1)
+500
+1000
+fmodel (cm−1)
+RMSE
+16.6
+32.0
+H2Bi3Li3Rh4
+(12 atoms, 33 modes)
+1500
+3000
+fDFT (cm−1)
+1500
+3000
+fmodel (cm−1)
+RMSE
+208.0
+36.0
+H2F3Li2O4Sn
+(12 atoms, 33 modes)
+600
+1200
+fDFT (cm−1)
+600
+1200
+fmodel (cm−1)
+RMSE
+36.3
+28.8
+H2Li2Pd2
+(6 atoms, 15 modes)
+FIG. S24. Eigenfrequency parity for individual test structures (part 16 of 17).
+30
+
+
+0
+1500
+3000
+fDFT (cm−1)
+0
+1500
+3000
+fmodel (cm−1)
+RMSE
+137.5
+120.5
+H2Li2PdS2
+(7 atoms, 18 modes)
+500
+1000
+fDFT (cm−1)
+500
+1000
+fmodel (cm−1)
+RMSE
+13.9
+21.2
+H2Li5Pd4Y
+(12 atoms, 33 modes)
+0
+400
+800
+fDFT (cm−1)
+0
+400
+800
+fmodel (cm−1)
+RMSE
+87.3
+62.0
+H2LiMg2
+(5 atoms, 12 modes)
+400
+800
+fDFT (cm−1)
+400
+800
+fmodel (cm−1)
+RMSE
+25.2
+39.5
+H2LiMg2Pd5
+(10 atoms, 27 modes)
+0
+2000
+4000
+fDFT (cm−1)
+0
+2000
+4000
+fmodel (cm−1)
+RMSE
+259.0
+126.1
+H2LiTe
+(4 atoms, 9 modes)
+0
+500
+1000
+fDFT (cm−1)
+0
+500
+1000
+fmodel (cm−1)
+RMSE
+332.2
+199.8
+H2Mg2
+(4 atoms, 9 modes)
+0
+2000
+4000
+fDFT (cm−1)
+0
+2000
+4000
+fmodel (cm−1)
+RMSE
+180.9
+174.6
+H4F2HgLi2
+(9 atoms, 24 modes)
+0
+600
+fDFT (cm−1)
+0
+600
+fmodel (cm−1)
+RMSE
+255.5
+282.6
+H4Ir2LiOs
+(8 atoms, 21 modes)
+0
+1500
+3000
+fDFT (cm−1)
+0
+1500
+3000
+fmodel (cm−1)
+RMSE
+278.5
+53.4
+H5FMg2O6Sr
+(15 atoms, 42 modes)
+0
+1500
+fDFT (cm−1)
+0
+1500
+fmodel (cm−1)
+RMSE
+267.3
+222.1
+H5Li2Si2
+(9 atoms, 24 modes)
+0
+1500
+3000
+fDFT (cm−1)
+0
+1500
+3000
+fmodel (cm−1)
+RMSE
+491.3
+37.3
+H5Li7N3
+(15 atoms, 42 modes)
+500
+1000
+1500
+fDFT (cm−1)
+500
+1000
+1500
+fmodel (cm−1)
+RMSE
+38.9
+29.2
+H5Zr4
+(9 atoms, 24 modes)
+0
+1500
+3000
+fDFT (cm−1)
+0
+1500
+3000
+fmodel (cm−1)
+RMSE
+134.1
+28.3
+HBO6SrY
+(10 atoms, 27 modes)
+0
+400
+fDFT (cm−1)
+0
+400
+fmodel (cm−1)
+RMSE
+29.4
+73.8
+Hf2O4
+(6 atoms, 15 modes)
+80
+160
+fDFT (cm−1)
+80
+160
+fmodel (cm−1)
+RMSE
+3.8
+4.6
+Hg4Li2Tl2
+(8 atoms, 21 modes)
+FIG. S25. Eigenfrequency parity for individual test structures (part 17 of 17).
+31
+
+
+V.
+GENERATING ONE-SHOT CONFIGURATIONS WITH VASP
+In this section, we list the VASP input used to generate the one-shot configurations of
+FiTPES (Section II B of the main text).
+The one-shot configuration of each supercell is generated in two VASP runs. Both runs
+use the machine-learning plugin, so that the forces for the finite-difference phonon calculation
+are computed with MACE-OMAT instead of DFT. The first run computes the phonons of
+the supercell with the following INCAR tags,
+PLUGINS/ MACHINE_LEARNING = True
+IBRION = 6
+PHON_LMC = True
+PHON_NSTRUCT = 0
+PHON_NTLIST = 1
+LH5 = True
+The temperature T is then computed from the real eigenfrequencies printed in the OUTCAR
+file using Eq. (4) of the main text. The second run generates the displaced configuration at
+this temperature, with the lowest 5% of the modes removed, using the additional tags,
+PHON_TLIST = T
+PHON_LTHRESHOLD = True
+PHON_THRESHOLD = 0.05
+The universal potential is selected in the file vasp plugin.py,
+from mace.calculators
+import
+mace_mp
+def
+machine_learning ():
+"""universal␣force␣field␣used␣for␣the␣phonon␣calculation"""
+return
+mace_mp(model=MACE_OMAT_MODEL , default_dtype="float64")
+where MACE OMAT MODEL is the path to the MACE-OMAT model file. The displaced config-
+uration is written to a POSCAR file, which is then used for the DFT single point with the
+settings of Section II C of the main text.
+32
+
+
+VI.
+VALIDATION ERRORS DURING TRAINING
+In this section, we show the validation errors of the FiTPES model during training (Sec-
+tion II D of the main text). Fig. S26 shows the root-mean-square errors (red) of the energies,
+forces and stresses on the validation set against the training epoch. We find that the errors
+of all three quantities decrease rapidly during the first ∼20 epochs and change only slowly
+after ∼60 epochs. At the start of the second stage (epoch 85), the energy error drops from
+56.1 to 23.7 meV/atom and decreases further to 20.0 meV/atom at epoch 98. At the same
+time, the force error increases from 75.5 to ∼80 meV/˚A. This increase is a consequence of
+the larger energy weight in the loss function of the second stage. The stress error changes
+only slightly. Note that all three errors increase briefly at epoch 51 and recover within a few
+epochs.
+33
+
+
+20
+50
+100
+200
+Energy RMSE
+(meV/atom)
+(a)
+20.0
+stage
+two
+80
+100
+120
+150
+Force RMSE
+(meV/Å)
+(b)
+79.3
+0
+20
+40
+60
+80
+100
+Epoch
+5
+10
+20
+Stress RMSE
+(meV/Å3)
+(c)
+5.1
+stage-one model (epoch 83)
+final model (epoch 98)
+FIG. S26. Root-mean-square errors of the FiTPES model on the validation set against the training
+epoch for (a) energies, (b) forces and (c) stresses, on a logarithmic scale. The shaded region marks
+the second training stage, in which the energy and stress weights are increased. Open markers
+denote the stage-one model (epoch 83, circle) and the final model used in this work (epoch 98,
+square), and the numbers give the errors of the final model.
+34
+
+
+VII.
+RELAXATIONS: FIXED CELL, LATTICE ERRORS AND RELAXATIONS
+FROM THE DFT STRUCTURE
+In this section, we give the structure-by-structure comparison of the fixed-cell relaxations
+and the shape relaxations, the lattice errors of the shape relaxations and the relaxations
+started from the DFT structure (Section IV A of the main text). All displacements are
+given as the normalised RMS displacement per atom ∆RMS between the model- and the
+DFT-relaxed structure, i.e. the RMS displacement computed from fractional coordinates
+after removing the rigid translation, divided by the typical interatomic distance (Eq. (5) of
+the main text).
+Fig. S27 shows ∆RMS with a fixed cell against ∆RMS with shape relaxation for the 54
+high-norm structures, for FiTPES (red) and MatPES (blue). We find that fixing the cell
+lowers ∆RMS for 41 of the 54 structures with each model (points below the dashed diagonal).
+∆RMS increases by more than 0.1 for four structures with FiTPES and three with MatPES,
+which are numbered in the figure and named in the caption.
+In these compounds, soft
+degrees of freedom likely allow the structure to relax into a neighbouring local minimum of
+a shallow energy surface.
+Fig. S28(a) and (b) compare ∆RMS for all 962 test structures after relaxing from the
+generated structure and after relaxing from the DFT-relaxed structure. Relaxed from the
+generated structure, the distribution has two peaks, i.e. most structures end with ∆RMS ≈
+0.01, and a second group ends with ∆RMS ≈0.1–0.3 in a different arrangement. Relaxed
+from the DFT structure, most of this second group disappears, and ∆RMS exceeds 0.2 for
+only 50 structures with FiTPES and 32 with MatPES. The DFT minimum is therefore
+also a minimum of both models for most structures. Fig. S28(c) shows the volume error of
+the shape relaxations from the generated structure. Both distributions are narrow, with a
+median absolute volume error of 1.6% for FiTPES and 1.2% for MatPES, and the volume
+error exceeds 5% for 141 and 115 structures, respectively.
+35
+
+
+0.0
+0.2
+0.4
+0.6
+ΔRMS, shape relaxation
+0.0
+0.2
+0.4
+0.6
+ΔRMS, fixed cell
+1
+2
+3
+4
+41 lower, 13 higher
+(a) FiTPES
+0.0
+0.2
+0.4
+0.6
+ΔRMS, shape relaxation
+0.0
+0.2
+0.4
+0.6
+ΔRMS, fixed cell
+1
+2
+3
+41 lower, 13 higher
+(b)MatPES
+FIG. S27. Normalised RMS displacement ∆RMS with a fixed cell against ∆RMS with shape relax-
+ation for the 54 high-norm test structures for (a) FiTPES (red) and (b) MatPES (blue). Points
+below the diagonal (dashed line) have a smaller displacement with a fixed cell, and the number of
+structures below and above the diagonal is given in each panel. Structures whose ∆RMS increases
+by more than 0.1 are numbered, i.e. (a) 1, H8I2PPd; 2, H8I4N2RbS; 3, Cd2Ge2KO6P; 4, Au2Cs2Sb6
+and (b) 1, H2F3Li2O4Sn; 2, Cl12FNb2O2Te3; 3, Ag2S4Te2Tl4.
+36
+
+
+10−3
+10−1
+ΔRMS
+0
+20
+40
+60
+80
+100
+Number of structures
+(a)
+from MatterGen structure
+FiTPES
+MatPES
+10−3
+10−1
+ΔRMS
+0
+50
+100
+150
+200
+Number of structures
+(b)
+from DFT structure
+FiTPES
+MatPES
+−10
+0
+10
+(Vmodel −VDFT)/VDFT (%)
+0
+50
+100
+150
+Number of structures
+(c)
+FiTPES
+MatPES
+FIG. S28. Shape relaxations of FiTPES (red) and MatPES (blue) compared with DFT for the
+962 test structures. (a) Normalised RMS displacement ∆RMS after relaxing from the generated
+structure; (b) ∆RMS after relaxing from the DFT-relaxed structure; (c) volume error (Vmodel −
+VDFT)/VDFT after relaxing from the generated structure. Panels (a) and (b) use logarithmic bins,
+and values below 10−4 are counted in the first bin; in (c), 64 FiTPES and 54 MatPES structures
+lie outside the plotted range of ±10%.
+37
+
+
+VIII.
+MODEL CRYSTAL FOR THE ONE-SHOT ILLUSTRATION
+In this section, we describe the model crystal used in Fig. 2(c,d) of the main text to
+compare a snapshot from an MD trajectory with the one-shot configuration. The model is
+a two-dimensional illustration of the method, not FiTPES data.
+The crystal is a square lattice of 8 × 8 = 64 atoms with a lattice constant of 2.8 ˚A and
+periodic boundary conditions. The atoms alternate between the masses of Na (22.99 amu)
+and Cl (35.45 amu), as in a rock-salt layer. Neighbouring atoms are connected by harmonic
+springs along the bond, with a spring constant of k1 = 2.0 eV/˚A2 between nearest neighbours
+and k2 = 0.6 eV/˚A2 between next-nearest neighbours. The next-nearest-neighbour springs
+are needed to give the square lattice a finite resistance to shear. A spring of constant k
+between atoms κ and κ′ along the unit vector ˆrκκ′ contributes the force-constant block,
+Φκα,κ′β = −k ˆrκκ′,α ˆrκκ′,β
+(1)
+and the diagonal blocks are set so that each row sums to zero, i.e. Φκα,κβ = −∑︁
+κ′̸=κ Φκα,κ′β,
+which ensures that a rigid translation costs no energy.
+We diagonalise the dynamical matrix Φκα,κ′β/√MκMκ′ to obtain the 128 modes of the
+crystal. Two modes are the rigid translations with zero frequency, and the other 126 modes
+lie between 1.7 and 9.6 THz. We then apply the same protocol as for FiTPES (Section II B of
+the main text). The temperature is set from the mean of the real frequencies, T = ℏ¯ω/kB =
+309 K, and the lowest 5% of the modes (6 of 128) are removed, i.e. the two translations and
+the four lowest optical modes, which leaves 122 modes. The standard deviation σν,T of each
+mode follows from Eq. (2) of the main text.
+The one-shot configuration sets every amplitude to ±σν,T, with random signs (Eq. (3) of
+the main text), and the amplitudes are converted into atomic displacements with Eq. (1) of
+the main text. For the MD snapshot, we run classical MD of the same harmonic crystal at
+the same temperature with a Langevin thermostat (time step 1 fs, friction 0.01 fs−1). After
+an equilibration of 20 ps, we store a snapshot every 1 ps for 200 ps and remove the centre-
+of-mass drift from each snapshot. The MD snapshot in Fig. 2(c) of the main text is one of
+these 200 snapshots, and the MD distribution in Fig. 2(d) pools the atomic displacements
+of all of them. The one-shot distribution in Fig. 2(d) pools 200 one-shot configurations,
+each with its own random signs sν. For the MD distribution restricted to the modes of the
+38
+
+
+one-shot configuration, we project the mass-weighted displacements of each snapshot onto
+the eigenvectors of the 122 modes that are kept. Note that the MD includes all modes, while
+the one-shot configuration has the lowest 5% removed. In Fig. 2(c), the displacements are
+enlarged five times for visibility. The RMS displacement is 0.136 ˚A over the MD trajectory,
+0.118 ˚A over the MD trajectory restricted to the kept modes and 0.122 ˚A over the 200 one-
+shot configurations, as expected for a stiff ionic crystal at room temperature. The fraction
+of displacements above 0.25 ˚A is 3.3% in MD, 1.2% in MD restricted to the kept modes and
+1.2% in the one-shot configurations, so that the longer tail of the MD distribution stems
+from the four soft modes that one-shot sampling removes.
+39
+
+
+IX.
+OVERLAP OF THE TEST SET WITH THE TRAINING DATA
+In this section, we quantify how many test structures resemble structures in the training
+data, and we compare the errors of both models on the subsets with and without such
+overlap. MatterGen is trained on the 28,496 Materials Project structures of the FiTPES
+zero-Kelvin set (Section II E of the main text), so that some of the structures it generates
+have the same composition as, or even the same crystal structure as, a training structure.
+Of the 962 test structures, 349 (36%) share their reduced composition with a configu-
+ration of the final FiTPES training and validation splits, 322 of them with a zero-Kelvin
+configuration and 121 with a one-shot configuration. For comparison, 167 (17%) share their
+composition with a structure of MatPES-PBE, the fine-tuning set of the MatPES model.
+The pre-training set of the MatPES model, OMat24, is not included in this comparison.
+For 146 test structures (15%), the DFT-relaxed structure matches a zero-Kelvin training
+structure of the same composition, as determined by the structure matcher of pymatgen
+(cited in the main text) with its default tolerances.
+Table S2 compares the energy and force errors of both models on these subsets. Both
+models are more accurate on structures whose composition occurs in the FiTPES training
+data, which are mostly simple, near-equilibrium compounds. On the 595 structures whose
+composition occurs in neither training set, the errors of both models are larger, but the
+difference between the two models is the same as on the full test set (energy errors of
+30.0 and 27.8 meV/atom and force errors of 178 and 152 meV/˚A, compared with 25.7 and
+24.2 meV/atom and 151 and 129 meV/˚A). On the structures that match a FiTPES training
+structure, FiTPES has the smaller energy error (12.3 compared with 17.3 meV/atom). The
+overlap therefore does not change the comparison of the two models in the main text.
+40
+
+
+TABLE S2.
+Mean absolute energy error per atom (|∆E|, without the structures that contain
+Ba, as in the main text) and mean per-atom force-error norm (|∆F|) of FiTPES and MatPES on
+subsets of the test set.
+|∆E| (meV/atom)
+|∆F| (meV/˚A)
+Subset
+Structures FiTPES MatPES FiTPES MatPES
+All
+962
+25.7
+24.2
+151
+129
+Same structure in FiTPES (zero-Kelvin)
+146
+12.3
+17.3
+18
+19
+Composition in FiTPES
+349
+17.1
+17.7
+62
+58
+Composition not in FiTPES
+613
+30.8
+28.0
+182
+154
+Composition in neither FiTPES nor MatPES-PBE
+595
+30.0
+27.8
+178
+152
+41

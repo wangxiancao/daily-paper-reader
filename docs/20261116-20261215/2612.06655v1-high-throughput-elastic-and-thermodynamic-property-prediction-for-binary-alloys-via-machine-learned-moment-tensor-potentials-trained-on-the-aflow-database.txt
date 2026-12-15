@@ -1,0 +1,962 @@
+High-Throughput Elastic and Thermodynamic Property Prediction for Binary Alloys via
+Machine-Learned Moment Tensor Potentials Trained on the AFLOW Database
+Biswas Rijal
+,1 Josiah Roberts
+,1 Simon Divilov
+,2, 3 Jon-Paul Maria
+,4 William G. Fahrenholz
+,5
+Douglas E. Wolfe
+,4 Donald W. Brenner
+,6 Stefano Curtarolo
+,2, 3 and Eva Zurek,
+1, ∗
+1Department of Chemistry, State University of New York at Buffalo, Buffalo, NY 14260, USA
+2Department of Mechanical Engineering and Materials Science, Duke University, Durham, NC 27708, USA
+3Center for Extreme Materials, Duke University, Durham, NC 27708, USA
+4Department of Materials Science and Engineering, The Pennsylvania State University, University Park, PA 16802, USA
+5Department of Materials Science and Engineering, Missouri University of Science and Technology, Rolla, MO 65409, USA
+6Department of Materials Science and Engineering, North Carolina State University, Raleigh, NC 27695, USA
+Machine learned interatomic potentials (ML-IAPs) enable atomistic simulations at a fraction of the computational cost of DFT, but developing
+system-specific potentials has typically required curating dedicated training data. Here, we present a high-throughput workflow that trains
+MTPs directly from energy, force, and stress data obtained from the AFLOW database. Applying this approach to 276 binary inorganic
+compounds spanning cubic and hexagonal structures, we trained MTPs and used them to predict elastic constants, bulk and shear moduli, and
+Poisson’s ratios, benchmarking against the AFLOW Automatic Elastic Library (AEL). The predicted bulk and shear moduli agree with AEL
+reference values with root-mean-squared errors below 34 GPa across all crystal classes, and Pearson and Spearman correlation coefficients
+between 0.75 and 0.95. To assess transferability beyond mechanical properties, the trained MTPs were refined via active learning and used to
+construct convex hulls for representative binary systems, reproducing AFLOW thermodynamic stability trends with mean absolute errors in
+formation energy below 75 meV/atom for low energy structures. Our study provides another example of how existing DFT databases can be
+repurposed to train ML-IAPs for mechanical and thermodynamic property prediction at essentially no additional computational cost, with the
+trained potentials made publicly available as starting points for further active or continual learning.
+I.
+INTRODUCTION
+Machine learned interatomic potentials (ML-IAPs) have ir-
+revocably changed computational materials science.
+They
+have accelerated materials discovery and atomic-scale simu-
+lations, increased the complexity of the systems that can be
+modelled, and extended the duration of molecular dynamics
+runs [1, 2]. ML-IAPs, which predict the energies, forces and
+stresses (EFS) of atomistic systems from their coordinates, are
+typically trained on data obtained from density functional the-
+ory (DFT) simulations. Their high degree of flexibility dis-
+tinguishes them from classical physics-based potentials, en-
+abling the representation of intricate potential energy land-
+scapes, but at the cost of requiring large amounts of training
+data [3]. Luckily, nowadays such training data is abundant,
+as it can be obtained from various online databases including
+AFLOW [4], the Materials Project [5], the Open Quantum Ma-
+terials Database [6], and Alexandria [7]. Alternatively, this
+training data can be readily generated during the course of
+standard DFT simulations.
+ML-IAPs generally consist of two building blocks: descrip-
+tors and regressors. The descriptors capture the spatially in-
+variant information, including the list of neighboring atoms
+and their relative spatial positions within a predefined cut-
+off distance. The role of the regressors is to map the rela-
+tionship between the descriptors and the output properties —
+such as the EFS. For example, the Behler-Parrinello scheme
+employs atom-centered symmetry functions as descriptors,
+while the regression model is a neural network [8]. Other
+well-established ML-IAPs include: spectral neighbor analy-
+sis potentials (SNAPs) [9], Gaussian approximation poten-
+∗ezurek@buffalo.edu
+tials (GAPs) [10], neural equivariant interatomic potentials
+(NequIPs) [11] and moment tensor potentials (MTPs) [12, 13].
+Within the burgeoning field of ML-IAPs two basic ap-
+proaches have arisen. In the first, a training data set is curated
+for a particular system and employed to develop a system-
+specific, or bespoke, ML-IAP. This approach can provide an
+ML-IAP that yields quantum-accurate results, but typically is
+non-transferrable. The second, more recent, approach has fo-
+cussed on developing universal interatomic potentials, trained
+to predict the EFS of arbitrary systems across the periodic ta-
+ble. Though these universal potentials, including MACE [14],
+M3GNet [15], CHGNet [16], Orb [17], and MatterSim [18],
+show much promise, their accuracy can deteriorate for con-
+figurations that are poorly represented in their training data,
+and their reliability for extrapolating to complex bonding en-
+vironments remains uncertain [19]. Active learning schemes
+that can be used to fine-tune these potentials have been pro-
+posed [20], and workflows for training [21] and improv-
+ing [22] ML-IAPs have been developed.
+The MTP method [12, 13], which is central to our study,
+has typically been used for training system-specific ML-IAPs,
+often in conjunction with an active learning scheme that
+can detect out-of-distribution atomic configurations [23, 24].
+Due to their excellent model accuracy and computational ef-
+ficiency [25, 26], MTPs have been employed in modelling
+complex inorganic multi-component systems [27–31], within
+crystal structure prediction [24, 32–34], and for performing
+lattice dynamics simulations [35–39].
+Noteworthy for our
+work is their applications in calculating mechanical proper-
+ties [3], such as the elastic constants, as well as the resulting
+bulk and shear moduli, and Poisson ratios, of a wide range of
+inorganic materials [25, 40–45].
+The Automatic Elastic Library (AEL) [46, 47] is a high-
+throughput DFT workflow, implemented within the AFLOW
+framework, that can be used to obtain the elastic constants
+arXiv:2612.06655v1  [cond-mat.mtrl-sci]  4 Dec 2026
+
+
+2
+a.
+b.
+FIG. 1. Training Dataset. Elemental distribution and structural composition of the compounds for which the elastic constants were calculated,
+and the MTPs were trained. (a) Periodic table heat map illustrating the frequency of elements present in the dataset, with higher intensity
+indicating greater occurrence. (b) Bar chart showing the number of compounds categorized by their respective crystal structures, highlighting
+the prevalence of different structural types.
+of a material from stress tensors computed for a set of inde-
+pendent deformations of the crystal lattice. From the elas-
+tic constants, the bulk and shear moduli can be calculated
+via either the Voigt or Reuss approximation, and combined
+to obtain the Voigt-Reuss-Hill averages, BAEL
+VRH and GAEL
+VRH,
+and the resulting Poisson ratios, σAEL.
+This method was
+used to calculate the mechanical properties of 74 experi-
+mentally characterized systems [46]. Elastic properties com-
+puted with AEL within AFLOW were subsequently employed
+to develop a Property-Labeled Materials-Fragments machine
+learning model for predicting BML
+VRH and GML
+VRH [48].
+Herein, a different approach is developed and employed to
+calculate the elastic properties of a subset of the binary inor-
+ganic systems studied in Ref. [46]. The procedure is based
+upon ML-IAPs trained on the EFS data obtained from relax-
+ation trajectories stored in AFLOW, in a high throughput man-
+ner. The developed MTPs were used to predict elastic con-
+stants, bulk and shear moduli, and Poisson’s ratios, bench-
+marking against the AEL data, for 276 compounds. Active
+learning was employed to refine the MTPs, which were next
+used to construct convex hulls for representative binary sys-
+tems, and the resulting thermodynamic data was compared
+against data found within AFLOW-CHULL. The trained poten-
+tials have been made publicly available for further refinement
+and application to specific use cases.
+RESULTS AND DISCUSSION
+Training the Moment Tensor Potentials
+An automatic workflow to compute the elastic properties
+of crystalline solids via strain-stress DFT calculations was
+presented in Ref. [46]. The methodology was implemented
+within the AFLOW framework for computational materials de-
+sign [49–51], and christened the “Automatic Elastic Library”
+(AEL). AEL evaluates the elastic constants from the stress-
+strain relations with stress tensor elements calculated for a
+set of independent normal and shear strains. The elements
+of the elastic tensor, cij, are obtained from polynomial fits to
+the stress–strain data for each independent strain, and are sub-
+sequently used to compute the bulk and shear moduli within
+the Voigt approximation. The bulk and shear moduli are also
+obtained via the Reuss approximation, which employs the ele-
+ments of the compliance tensor, sij (the inverse of the stiffness
+tensor). The two approximations are combined to calculate
+the Voigt-Reuss-Hill (VRH) averages [52].
+This workflow was benchmarked by calculating the bulk
+and shear moduli, and Poisson ratios, for a set of 74 com-
+pounds that were experimentally characterized.
+Next, it
+was used to compute the thermoelastic properties of over
+3500 unique systems.
+Comparison of the results obtained
+with AEL, using the Perdew-Burke-Enzerhof Generalized-
+Gradient-Approximation (PBE-GGA), showed that the elastic
+moduli – in particular for compounds with cubic and hexag-
+onal structures – were in-line with experiment, agreeing to
+within 5-20%. We therefore aimed to train MTPs for a sub-
+set of the binary structures considered in Ref. [46], both those
+comprising the benchmark dataset, and those that were not
+part of the benchmark but are provided in the AEL-AFLOW
+database. Our main goal was to employ the developed MTPs
+to predict the bulk and shear moduli, and Poisson ratios, and
+later to consider their performance in predicting thermody-
+namic properties.
+For each of the binary compounds considered, AFLOW con-
+tains a corresponding relaxation trajectory. Furthermore, for
+a given pair of elements, relaxation trajectories for other crys-
+talline lattices – some with the same and others with differ-
+ent stoichiometries – are also available within AFLOW. The
+AFLOW structures were generated using a combination of
+structure prototyping of naturally occurring compounds [53–
+55] and structure enumeration algorithms [56].
+As an ex-
+ample, consider rocksalt, NaCl. In addition to its relaxation
+
+
+3
+AFLOW 
+Database
+MTP 
+Training
+Potential
+1
+Potential
+2
+Potential
+3
+Potential
+4
+Potential
+5
+LAMMPS
+MD Simulation
+Average
+Elastic Constants
+Data
+Cleaning
+Random Structure
+Sampling
+FIG. 2. MTP-LAMMPS Workflow. Flowchart of the elastic moduli prediction using MTP trained interatomic potential and LAMMPS. The
+workflow involves obtaining energy, force, stress and geometric data of structures from the AFLOW database, removing spurious data points,
+training the potential on a random selection of data from the training set, performing LAMMPS simulations using the trained potentials, and
+averaging the results.
+trajectory, AFLOW contains trajectories for other Na-Cl com-
+positions including: Na3Cl, NaCl2, NaCl3, Na2Cl, NaCl5,
+Na4Cl, Na5Cl, Na4Cl5, Na2Cl3, Na12Cl17, NaCl4, Na7Cl,
+and Na3Cl2. This results in ∼300 relaxation trajectories for
+each binary composition, yielding ∼6,000-10,000 individual
+configurations that can be used for MTP training.
+However, the amount of data within AFLOW is not ho-
+mogeneous. If the total number of structures in the dataset
+for a given chemical composition – including all relaxation
+trajectories – was less than 500, the system was deemed to
+have insufficient data for model training. As a result, only
+30 compounds of the original 74 and 279 of the full set of
+3500 compounds are included in our list. Figure 1a presents
+a heat map illustrating the elemental distribution in our study.
+The compounds span four crystal structures – diamond, zinc-
+blende, rocksalt, and hexagonal – with their respective counts
+shown in Figure 1b. Representative examples include dia-
+mond structures with AFLOW prototype [53–55] A cF8 227 a
+(e.g. AgBe, CTi, and NSi); zinc-blende structures with pro-
+totype AB cF8 216 c a (e.g. AlP, BN, and GaP); rocksalt
+semiconductors with prototype AB cF8 225 a b (e.g. alkali
+halides, BaO, SrO, and PbSe); and hexagonal structures with
+prototype AB hP4 180-194 b b (e.g. CSi, AlLa, and BHf).
+The MLIP software package trains MTPs and uses them to
+relax the geometries and minimize the energies of a wide va-
+riety of chemical systems [12]. The simplest form of training,
+basic training, employs the EFS data of a set of configura-
+tions, as obtained from DFT or other quantum chemical cal-
+culations, to generate an MTP. The complexity of the MTP is
+described by a user-selected level, a notation containing in-
+formation about the number of basis functions and parameters
+comprising the potential. Further information about MTPs, in-
+cluding their functional form, and the quantities included in
+the cost function are provided in Ref. [13].
+The workflow we employed to train the MTPs for each bi-
+nary combination considered is illustrated in Figure 2. The
+accuracy of a machine learning model depends strongly on
+the quantity and quality of the training data; therefore, data
+cleaning is essential.
+The geometries and computed prop-
+erties of the structures in computational databases are con-
+verged according to well-defined protocols and specific com-
+putational settings [57]. Though it is rare, a single configura-
+tion within a relaxation trajectory may possess extremely large
+energies and forces, potentially because a step in the DFT self-
+consistent procedure did not properly converge. To remove
+these spurious data points from the training set, configura-
+tions with energies more than two standard deviations from
+the mean were discarded in our protocol. Because we are
+interested in predictions for chemically realistic, and there-
+fore low energy, structures, two additional filters were applied.
+First, because some of the structures within AFLOW are hy-
+pothetical, unrealistic interatomic distances may be present,
+especially at the beginning of a relaxation trajectory. To ad-
+dress this issue, we implemented a filter that calculated the
+distance between every atomic pair and compared it with the
+sum of their van der Waals (vdW) radii [58]. Structures where
+the distance was less than the vdW threshold were discarded,
+removing ∼2-3% of the total number of configurations per
+compound. Furthermore, to provide a better description of
+the potential energy landscapes of low-energy structures, we
+considered only those whose AFLOW energies were within
+50 meV/atom of the lowest energy configuration for a given
+stoichiometry, following the approach implemented in our
+previous study using the PRAPs (Plan for Robust and Accu-
+rate Potentials) package [32, 59].
+Once the AFLOW relaxation trajectories were filtered and
+unphysical or high-energy structures were removed from the
+dataset, 1,000 structures were chosen randomly from the tra-
+jectories so their EFS could be used for training an MTP of
+level 16. For comparison, a previous study found that training
+sets containing 523 and 383 configurations, whose structures
+were chosen using an active learning scheme designed to de-
+
+
+4
+tect extrapolative geometries [23], were required to develop
+MTPs of level 16 for the Cu-Pd and Co-Nb-V system, respec-
+tively [24]. For an MTP of level 20, which has a larger number
+of free parameters, an optimally chosen training set of 2393
+configurations was required for the Al-Ni-Ti system [24].
+To reduce errors from random initialization, we trained five
+potentials in ‘basic’ mode, where distinct, randomly chosen
+configurations are used to make the training set (Figure 2).
+The training errors for the interatomic potentials evaluated
+across four crystal structure groups – diamond, rocksalt, zinc-
+blende and hexagonal – were generally uniform (Supplemen-
+tary Tables 6-9), indicating the MTPs were trained consistently
+regardless of the crystal structure. In rare cases extreme out-
+liers were detected (as described in the following section), and
+removed. We averaged the root-mean-squared-errors, RMSEs,
+over all five trained potentials for each compound, and then
+for all compounds comprising each crystal class, resulting in
+energy RMSEs ranging from 31 to 35 meV/atom. The force
+RMSEs ranged from 116 to 163 meV/ ˚A, with diamond struc-
+tures showing the lowest errors and zinc-blende structures the
+highest. The stress RMSEs ranged from 1.03 to 1.38 GPa, with
+diamond again showing the lowest and hexagonal the highest
+errors. After training, the structures were relaxed using the
+trained potentials. The predicted lattice constants (calculated
+by taking an average of the results obtained with the five po-
+tentials after removing outliers) had RMSEs under 0.1 ˚A for
+all cubic structures. In hexagonal systems, the RMSEs for the
+a lattice constant fell below 0.1 ˚A, whereas the c lattice con-
+stants exhibited higher RMSEs of approximately 0.2 ˚A (Sup-
+plementary Tables 1-4). Given these promising results, we
+proceeded to investigate the predictive power of the developed
+MTPs for elastic properties.
+Elastic Constant Calculations
+As illustrated schematically in the workflow shown in Fig-
+ure 2, each of the five generated MTPs was employed to calcu-
+late the elastic tensor components, the BMTP
+VRH and GMTP
+VRH , and
+the resulting Poisson ratios, σMTP. In most cases, the bulk
+and shear moduli obtained with each potential differed by less
+than three times the interquartile range. However, 6% of the
+predictions corresponded to extreme outliers falling outside
+this range; these were subsequently omitted from the aver-
+ages reported here (the same protocol was employed to deter-
+mine outliers in the lattice and elastic constant predictions).
+We attribute these outliers to initialization of the MTPs during
+training. The average of the MTP-predicted values obtained
+are compared against the AFLOW data in Supplementary Ta-
+bles 1-4, while Supplementary Table 5 provides the absolute
+value of the percent error for the elastic tensor components for
+each compound averaged over all of the systems comprising a
+particular crystal class.
+For compounds with diamond structure types, the errors in
+the elastic constants were the smallest, falling between 15-
+22%, with c11 < c44 ≈c12. For the other cubic crystal types,
+zinc blende and rocksalt, the errors were somewhat larger with
+the averages for c11 being 24% and 19%, while the c12 aver-
+age error was calculated to be 29% and 33%, respectively. It is
+well-known that ML-IAPs struggle in c44 predictions because
+of training data bias, and the small energy changes associ-
+ated with shear distortions [43]. Our data is no exception with
+errors of 40% and 45% for zinc blende and rocksalt, respec-
+tively. Since the bulk modulus does not depend upon c44 in
+the cubic systems, we expect it should be reasonably well pre-
+dicted by the trained ML-IAPs. On the other hand, the larger
+errors in the predicted c44 for the zinc blende and rocksalt
+structures suggest the trained MTPs could potentially struggle
+with predicting their shear moduli. For the hexagonal systems
+the errors were similar to the zinc blende and rocksalt struc-
+tures, but the error associated with c33 was significantly larger,
+at 62%, which is also not unexpected due to the dependence
+of this parameter on directional long-range interactions along
+the hexagonal axis, which may be difficult to capture with a
+generic training set. These results suggests that both the MTP
+predicted bulk and shear moduli for the hexagonal systems
+may have a larger error than predictions for the cubic class.
+In a benchmark study of different ML-IAPs, the errors com-
+puted for various elemental systems (see Table 2 in Ref. [25])
+for c11, c12, and c44 are all below 10%, with c12 and c44 ex-
+hibiting larger errors than c11. Our results follow the same
+trend, though with larger absolute errors, which is consistent
+with the added complexity of binary compounds compared
+to the single-element systems considered by Zuo et al. [25].
+Pandey et al. [43] report significantly lower errors, likely be-
+cause their training structures were generated specifically for
+each system; however, the same pattern, lower error in c11
+relative to c12 and c44, is observed there as well.
+Figure 3 compares the results of the MTP-predicted and
+AEL-calculated bulk and shear moduli and Poisson ratios of
+all of the compounds considered in the four crystal structure
+types. In-line with our expectations, the RMSEs computed
+for the bulk moduli of the diamond structures were the small-
+est, 19.6 GPa, those of zinc blende and rocksalt were slightly
+higher, 27.0 and 28.8 GPa, while the hexagonal class had the
+highest RMSE of 34.1 GPa.
+Contrary to our expectations,
+the RMSEs for the shear moduli were somewhat smaller than
+for the bulk moduli (19.2, 26.3, 22.2 and 34.0 GPa, respec-
+tively), despite the larger errors in the predicted c44. In a pre-
+vious study a Property-Labeled Materials-Fragments (PLMF)
+model was trained on AFLOW, resulting in errors of ∼21 GPa
+for BML
+VRH and ∼19 GPa for GML
+VRH on a test set of 770 com-
+pounds not part of the original training set [48]. While for the
+diamond structures the errors we obtain here are similar, the
+errors for the other crystal classes are somewhat larger than
+those associated with the PLMF model .
+For cubic structures, the sensitivity of the shear modulus to
+errors in c44 depends on the magnitude of the tetragonal shear
+stiffness, (c11 −c12)/2, relative to that of c44. Consequently,
+errors in c44 have a smaller impact on the shear modulus when
+c11 −c12 is large. In our work, the RMSEs in the predicted
+BMTP
+VRH and GMTP
+VRH were similar despite the larger errors in the
+predicted c44. For the hexagonal structures, the effect of the
+large errors in c33 on the shear modulus is minimal; a 60%
+error in c33 propagated to only a 6% error in GVRH, as c33 is
+only one of several elastic constants entering the Voigt-Reuss-
+
+
+5
+a.
+RMSE 19.55 GPa
+Pearson 0.95
+Spearman 0.91
+b.
+RMSE 19.18 GPa
+Pearson 0.92
+Spearman 0.79
+c.
+RMSE 0.05
+Pearson 0.78
+Spearman 0.76
+d.
+RMSE 28.76 GPa
+Pearson 0.93
+Spearman 0.96
+e.
+f.
+RMSE 22.16 GPa
+Pearson 0.90
+Spearman 0.91
+RMSE 0.06
+Pearson 0.55
+Spearman 0.54
+g.
+i.
+h.
+RMSE 26.96 GPa
+Pearson 0.94
+Spearman 0.92
+RMSE 26.33 GPa
+Pearson 0.93
+Spearman 0.75
+RMSE 0.08
+Pearson 0.55
+Spearman 0.53
+j.
+k.
+l.
+RMSE 34.06 GPa
+Pearson 0.94
+Spearman 0.96
+RMSE 33.98 GPa
+Pearson 0.90
+Spearman 0.88
+RMSE 0.06
+Pearson 0.66
+Spearman 0.70
+FIG. 3. DFT and MTP Computed Elastic Properties. Comparison of MTP-predicted and AEL-calculated bulk modulus (BVRH), shear
+modulus (GVRH) and Poisson’s ratio (σVRH) for different crystal structures. (a-c) Correspond to diamond, (d-f) to rock salt, (g-i) to zinc blende
+and (j-l) to hexagonal structures, respectively.
+Hill shear modulus.
+The Poisson ratio is given by σ
+=
+(3BVRH −
+2GVRH)/(6BVRH + 2GVRH). Unlike a simple ratio where
+errors in a shared quantity may partially cancel, here B and
+G enter the numerator and denominator with different coef-
+ficients and opposite signs, making the Poisson ratio more
+sensitive to errors in these quantities. Specifically, an error
+δB shifts the numerator by 3δB but the denominator by 6δB,
+while an error δG shifts the numerator by −2δG and the de-
+nominator by +2δG. Consequently, even modest errors in B
+
+
+6
+and G can produce comparatively large errors in σ. Indeed
+Figure 3 confirms these expectations, with RMSEs in σMTP
+ranging from 0.05-0.08 (with the reference values spanning a
+range of 0.12-0.47).
+We also evaluated the Spearman and Pearson correlation
+coefficients (Figure 3). The Pearson coefficient measures the
+strength of the linear relationship between the two variables,
+while the Spearman coefficient measures the strength of their
+monotonic relationship based on their ranks. The predicted
+bulk and shear moduli exhibit strong correlations with the ref-
+erence values, with Pearson and Spearman coefficients rang-
+ing from 0.90 to 0.95 and from 0.75 to 0.96, respectively. In
+contrast, the Poisson ratio exhibits somewhat lower, but still
+substantial correlations, with both coefficients ranging from
+∼0.55 to ∼0.75.
+Unlike other studies where bespoke MTPs were devel-
+oped and applied to predict mechanical properties (e.g. Refs.
+[40, 42, 43]), the MTPs presented here were obtained with-
+out performing a single DFT calculation, instead solely rely-
+ing on data found within AFLOW for training. The trained
+parameters, provided in downloadable 25 kB files, could be
+further tailored for particular systems with MLIPs active learn-
+ing scheme where the D-optimality criterion is used to calcu-
+late the extrapolation grade of a structure, identifying ones
+to be added to the training set [23, 24]. Alternatively, the
+MTPs could be further improved by adding configurations
+from molecular dynamics trajectories on select structures or
+curated data sets to the training set.
+Thermodynamic Properties
+To assess the transferability of the trained MTPs beyond
+elastic properties, we used them to predict the convex hulls
+of select binary systems, one from each crystal class, as deter-
+mined by the structure that is among one of the lowest points
+on the AFLOW convex hull. Structures were downloaded from
+the AFLOW-CHULL application [60]; very high and very low
+energy systems, as well as those with unphysical distances,
+were filtered out, as described above in the section on model
+training. The remaining structures were relaxed with the MTPs
+that had the lowest error for predicting the lattice constants.
+Because these MTPs were developed using basic training (Fig-
+ure 2), our initial predictions exhibited large energy errors
+(Supplementary Table 10). To improve the EFS predictions,
+we retrained the MTPs using active learning. In this step the
+relaxation set consisted of the full training set used to develop
+the basic-trained potentials, but excluding configurations that
+were employed within the basic training. On average fewer
+than 80 DFT calculations were required per binary system dur-
+ing the active learning step. The new potential was subse-
+quently employed to relax the AFLOW-CHULL structures. In
+addition to analyzing the errors (RMSE and MAE) for these
+two potentials across the full AFLOW-CHULL dataset, we cal-
+culated the errors for only the low energy structures, defined
+as those whose energies were within 50 meV/atom of the most
+stable structure for a given stoichiometry. In what follows, we
+discuss the results and errors for this low energy set, unless
+otherwise noted.
+Figure 4 compares the MTP-predicted convex hull for the
+Cd-Se system (used to represent the hexagonal class) with the
+data found in the online version of AFLOW. The MTP correctly
+identifies F¯43m CdSe as being the lowest point on the con-
+vex hull, in agreement with AFLOW. It’s MTP-computed for-
+mation energy, -0.655 eV/atom, is in-line with the AFLOW re-
+sults, -0.626eV/atom. However, the MTP also predicts Pnnm
+CdSe2 to be thermodynamically stable. AFLOW identifies this
+same CdSe2 phase as lying 81 meV/atom above the hull. The
+MAE between the MTP-predicted and AFLOW formation en-
+ergies was 60 meV/atom for the MTP developed using ac-
+tive learning, as compared to 28 meV/atom for the the basic
+trained potential. To make these comparisons, we did not re-
+optimize the AFLOW structures using more stringent conver-
+gence criteria, which may affect their energies slightly.
+We performed analogous analyses for three additional sys-
+tems (Supplementary Figures 3-5). For Ge-Te in the rocksalt
+structure class, MTP predicts R¯3m GeTe and Fdd2 Ge2Te3
+to lie on the hull, while only GeTe falls on the AFLOW hull,
+and Ge2Te3 lies 59 meV/atom above the hull.
+The MTP-
+computed formation energy of GeTe, -0.122 eV/atom, was
+in good agreement with the AFLOW formation energy of -
+0.093 eV/atom. The MAE between the MTP and AFLOW for-
+mation energies for the Ge-Te system was 43 meV/atom cal-
+culated across 128 structures relaxed with the active-learned
+MTP. The active learning lowered the MAE significantly from
+145 meV/atom for the basic trained MTP.
+For the Te-Zn system in the zinc-blende structure class, the
+MTP places F¯43m TeZn on the hull with a formation energy
+of -0.30 eV/atom, as compared with an AFLOW formation en-
+ergy of -0.47 eV/atom. Reoptimization of the AFLOW struc-
+ture with VASP results in a formation energy of -0.46 eV/atom.
+However, further investigation reveals significant differences
+between the VASP and AFLOW energies of the reoptimized
+elemental Zn and TeZn structures, indicating that the appar-
+ent agreement in formation energies arises from error can-
+cellation. Across the 88 structures relaxed with the active-
+learned MTP, the MAE relative to AFLOW formation energies
+is 46 meV/atom, decreasing to 36 meV/atom when TeZn is
+excluded. For comparison, the basic-trained MTP has an MAE
+of 67 meV/atom. Thus, for this set of structures, the active-
+learned MTP exhibits closer agreement with the AFLOW for-
+mation energies, although the magnitude of the difference is
+influenced by the TeZn outlier and should be interpreted in the
+context of the underlying reference-energy differences.
+For C-Ti in the diamond structure class, the MTP predicts
+Fm¯3m CTi, C2/m C5Ti6, R¯3m C2Ti3 and Fd¯3m CTi2 to
+comprise the hull, while AFLOW additionally includes R¯3m
+C5Ti8. The MTP places C5Ti8 only 5 meV/atom above the
+hull while AFLOW places C2Ti3 32 meV/atom above the hull.
+The MAE between the MTP-predicted and AFLOW formation
+energies for the C-Ti system was 119 meV/atom calculated
+across 83 structures relaxed with the active-learned MTP, as
+compared to 246 meV/atom for the potential developed using
+basic training. Overall, the MTP-predicted convex hulls show
+good agreement with the AFLOW data across all four systems
+examined; the agreement could potentially be improved fur-
+
+
+7
+a.
+b.
+CdSe2
+CdSe
+CdSe
+FIG. 4. MTP and AFLOW formation energies and convex hulls. Comparison of the Cd–Se convex hull constructed from (a) MTP
+predictions and (b) AFLOW reference data. The MTP convex hull was obtained by relaxing all structures using the active learning-trained
+potential. MTP predicts both CdSe and CdSe2 as stable phases on the hull, whereas AFLOW identifies CdSe as the stable composition.
+ther by invoking active learning during the relaxation of the
+AFLOW-CHULL structures.
+DISCUSSION
+An automated workflow was developed to train system-
+specific machine learned interatomic potentials of the mo-
+ment tensor potential (MTP) flavor.
+MTPs were trained for
+276 binary inorganic compounds spanning four crystal struc-
+ture types — diamond, zinc-blende, rocksalt, and hexagonal
+— using energy, force and stress data obtained from relax-
+ation trajectories in the AFLOW database, without performing
+a single density functional theory (DFT) calculation. Five po-
+tentials were trained per compound using basic training with
+randomly selected configurations, and their predictions were
+averaged to obtain the final elastic constants. The bulk and
+shear moduli were predicted with root-mean-squared-errors
+below 29 GPa for cubic structures and around 34 GPa for
+hexagonal structures, with Pearson and Spearman correlation
+coefficients between 0.75 and 0.95.
+Furthermore, the MTPs that gave the best predictions for
+the elastic constants were employed to relax the structures
+found within AFLOW-CHULL for representative binary sys-
+tems across all four crystal classes.
+In this step the basic
+trained potentials were improved using active learning on data
+comprising the initial training set. The convex hull obtained
+with the basic-trained and active-learned MTPs agreed well
+with the AFLOW-CHULL data, with MAEs for the low energy
+systems falling between 43-119 meV/atom for the potential
+developed using active learning.
+METHODS
+Computational Details
+Atomistic calculations were performed using the Large-
+scale
+Atomic/Molecular
+Massively
+Parallel
+Simulator
+(LAMMPS) package [61, 62].
+Prior to the elastic constant
+calculation, each structure was fully relaxed under anisotropic
+stress conditions to zero pressure, with atomic positions
+converged to a force tolerance of 10−10 eV/ ˚A. The elastic
+stiffness tensor was computed using the finite difference
+stress-strain method with a strain magnitude of 10−6 and
+a force tolerance of 10−10 eV/ ˚A. The bulk modulus, shear
+modulus, and Poisson ratio were obtained from the elastic
+constants using the Voigt–Reuss–Hill averaging scheme [47],
+and the final reported values represent the average over the
+five trained potentials after removal of outliers as described in
+the manuscript.
+The MLIP package [12] was employed to generate an MTP
+of level 16, along with the standard eight radial basis func-
+tions, using basic training, with a relaxation-iteration limit
+of 3000 and cutoff distances of 1.1 ˚A < x ≤5 ˚A. The
+structures used for training were chosen by filtering the full
+data set based upon interatomic distances and energies, as de-
+scribed in the manuscript. During the MTP training procedure
+we used standard weights for energies and forces, wE = 1 and
+wF = 0.01, respectively, but increased the weight of the stress
+by a factor of 10 to wS = 0.01. Structures from the AFLOW
+database comprised the full relaxation set employed to re-train
+the MTP that gave the best predictions for the elastic constants,
+via active learning using the standard weights for the energies,
+forces and stresses. During the active learning, MLIP was em-
+ployed to relax each configuration using an MTP of level 16
+
+
+8
+with a relaxation-iteration limit of 1000, and an extrapolation
+grade of 2 < γ ≤10. Active learning was declared to be con-
+verged when no new structures were considered for addition
+to the training set.
+The DFT calculations were performed using the Vienna
+ab-initio Simulation Package (VASP) version 6.3.0 [63]
+with the Perdew, Burke, Ernzerhof (PBE) gradient-corrected
+exchange and correlation functional [64] and the projector
+augmented wave (PAW) method [65].
+The PAW potentials
+were selected following the standard VASP recommendations.
+During the active learning procedure, the VASP calculations
+were performed using Γ-centered 10 × 10 × 10 k-meshes,
+along with an energy cutoff of 400 eV.
+Data Availability The datasets generated during and/or
+analyzed during the current study are summarized in the
+Supplementary Information and the trained MTPs can be
+obtained from Zenodo (doi:10.5281/zenodo.23208834).
+Acknowledgements The authors would like to gratefully ac-
+knowledge the DoD SPICES MURI sponsored by the Office
+of Naval Research (Naval Research contract N00014-21-1-
+2515) for their financial support of this work. Calculations
+were performed at the Center for Computational Research at
+SUNY Buffalo (http://hdl.handle.net/10477/79221).
+Author Contributions E.Z. and S.C. conceived the research
+and supervised the study.
+B.R. developed the method and
+performed the calculations and analysis.
+B.R. wrote the
+manuscript, which was edited by E.Z. All authors (J.R.,
+B.R., S.D., J-P.M., W.G.F., D.E.W., D.W.B., S.C., and E.Z.)
+participated in discussing the results, and commented on the
+manuscript.
+Competing Interests: The authors declare no competing
+interests.
+[1] Y.-W. Zhang, V. Sorkin, Z. H. Aitken, A. Politano, J. Behler,
+A. P. Thompson, T. W. Ko, S. P. Ong, O. Chalykh, D. Koro-
+god, et al., Roadmap for the development of machine learning-
+based interatomic potentials, Model. Simul. Mater. Sci. Eng. 33,
+023301 (2025).
+[2] B. Mortazavi, Recent advances in machine learning-assisted
+multiscale design of energy materials, Adv. Energy Mater. 15,
+2403876 (2025).
+[3] B. Mortazavi, X. Zhuang, T. Rabczuk, and A. V. Shapeev,
+Atomistic modeling of the mechanical properties: the rise of
+machine learning interatomic potentials, Mater. Horiz. 10, 1956
+(2023).
+[4] S. Curtarolo, W. Setyawan, S. Wang, J. Xue, K. Yang, R. H.
+Taylor, L. J. Nelson, G. L. Hart, S. Sanvito, M. Buongiorno-
+Nardelli, et al., Aflowlib. org: A distributed materials properties
+repository from high-throughput ab initio calculations, Comput.
+Mater. Sci. 58, 227 (2012).
+[5] A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D. Richards,
+S. Dacek, S. Cholia, D. Gunter, D. Skinner, G. Ceder, et al.,
+Commentary:
+The materials project:
+A materials genome
+approach to accelerating materials innovation, APL Mater. 1
+(2013).
+[6] J. E. Saal, S. Kirklin, M. Aykol, B. Meredig, and C. Wolver-
+ton, Materials design and discovery with high-throughput den-
+sity functional theory: the open quantum materials database
+(oqmd), Jom 65, 1501 (2013).
+[7] J. Schmidt, T. F. T. Cerqueira, A. H. Romero, A. Loew, F. Jager,
+H. C. Wang, S. Botti, and M. A. L. Marques, Improving
+machine-learning models in materials science through large
+datasets, Mater. Today Phys. 48, 101560 (2024).
+[8] J. Behler and M. Parrinello, Generalized neural-network repre-
+sentation of high-dimensional potential-energy surfaces, Phys.
+Rev. Lett. 98, 146401 (2007).
+[9] A. P. Thompson, L. P. Swiler, C. R. Trott, S. M. Foiles, and G. J.
+Tucker, Spectral neighbor analysis method for automated gen-
+eration of quantum-accurate interatomic potentials, J. Comput.
+Phys. 285, 316 (2015).
+[10] A. P. Bart´ok, M. C. Payne, R. Kondor, and G. Cs´anyi, Gaussian
+approximation potentials: The accuracy of quantum mechanics,
+without the electrons, Phys. Rev. Lett. 104, 136403 (2010).
+[11] S. Batzner, A. Musaelian, L. Sun, M. Geiger, J. P. Mailoa,
+M. Kornbluth, N. Molinari, T. E. Smidt, and B. Kozinsky, E
+(3)-equivariant graph neural networks for data-efficient and ac-
+curate interatomic potentials, Nat. Commun. 13, 2453 (2022).
+[12] I. S. Novikov, K. Gubaev, E. V. Podryabinkin, and A. V.
+Shapeev, The mlip package: moment tensor potentials with
+mpi and active learning, Mach. learn.: sci. technol. 2, 025002
+(2020).
+[13] A. V. Shapeev, Moment tensor potentials: A class of system-
+atically improvable interatomic potentials, Multiscale Model.
+Simul. 14, 1153 (2016).
+[14] I. Batatia, P. Benner, Y. Chiang, A. M. Elena, D. P. Kov´acs,
+et al., A foundation model for atomistic materials chemistry,
+arXiv 10.48550/arxiv.2401.00096 (2023).
+[15] C. Chen and S. P. Ong, A universal graph deep learning inter-
+atomic potential for the periodic table, Nat. Comput. Sci. 2, 718
+(2022).
+[16] B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J. Bartel,
+and G. Ceder, Chgnet as a pretrained universal neural network
+potential for charge-informed atomistic modelling, Nat. Mach.
+Intell. 5, 1031 (2023).
+[17] B. Rhodes, S. Vandenhaute, V. ˇSimkus, J. Gin, J. God-
+win, et al., Orb-v3:
+atomistic simulation at scale, arXiv
+10.48550/arXiv.2504.06231 (2025).
+[18] H. Yang, C. Hu, Y. Zhou, X. Liu, Y. Shi, et al., MatterSim:
+A Deep Learning Atomistic Model Across Elements, Tempera-
+tures and Pressures, arXiv 10.48550/arXiv.2405.04967 (2024).
+[19] B. Deng, Y. Choi, P. Zhong, J. Riebesell, S. Anand, Z. Li,
+K. Jun, K. A. Persson, and G. Ceder, Systematic softening in
+universal machine learning interatomic potentials, npj Comput.
+Mater. 11, 9 (2025).
+[20] C. Zhou, M. Neubert, Y. Koide, Y. Zhang, V.-Q. Vuong,
+T. Schl¨oder, S. Dehnen, and P. Friederich, Pal–parallel active
+learning for machine-learned potentials, Digit. Discov. 4, 1901
+(2025).
+[21] Y. Liu, J. D. Morrow, C. Ertural, N. L. Fragapane, J. L. Gardner,
+A. A. Naik, Y. Zhou, J. George, and V. L. Deringer, An auto-
+mated framework for exploring and learning potential-energy
+
+
+9
+surfaces, Nat. Commun. 16, 7666 (2025).
+[22] Z. Li, T. Wen, Y. Zhang, X. Liu, C. Zhang, A. S. Pattamatta,
+X. Gong, B. i. Ye, H. Wang, L. Zhang, et al., Apex: an au-
+tomated cloud-native material property explorer, npj Comput.
+Mater. 11, 88 (2025).
+[23] E. V. Podryabinkin and A. V. Shapeev, Active learning of lin-
+early parametrized interatomic potentials, Comp. Mater. Sci.
+140, 171 (2017).
+[24] K. Gubaev, E. V. Podryabinkin, G. L. Hart, and A. V. Shapeev,
+Accelerating high-throughput searches for new alloys with ac-
+tive learning of interatomic potentials, Comput. Mater. Sci. 156,
+148 (2019).
+[25] Y. Zuo, C. Chen, X. Li, Z. Deng, Y. Chen, J. Behler, G. Cs´anyi,
+A. V. Shapeev, A. P. Thompson, M. A. Wood, and S. P. Ong,
+Performance and cost assessment of machine learning inter-
+atomic potentials, J. Phys. Chem. A 124, 731 (2020).
+[26] C. Nyshadham, M. Rupp, B. Bekker, A. V. Shapeev, T. Mueller,
+C. W. Rosenbrock, G. Cs´anyi, D. W. Wingate, and G. L. W.
+Hart, Machine-learned multi-system surrogate models for ma-
+terials prediction, npj Comput. Mater. 5, 75 (2019).
+[27] M. Poul, L. Huber, and J. Neugebauer, Automated generation
+of structure datasets for machine learning potentials and alloys,
+npj Comput. Mater. 11, 174 (2025).
+[28] K. Gubaev, V. Zaverkin, P. Srinivasan, A. I. Duff, J. K¨astner,
+and B. Grabowski, Performance of two complementary
+machine-learned potentials in modelling chemically complex
+systems, npj Comput. Mater. 9, 129 (2023).
+[29] Y. Liu and Y. Mo, Assessing the accuracy of machine learning
+interatomic potentials in predicting the elemental orderings: A
+case study of Li-Al alloys, Acta Mater. 268, 119742 (2024).
+[30] P. Srinivasan, D. Demuriya, B. Grabowski, and A. Shapeev,
+Electronic moment tensor potentials include both electronic
+and vibrational degrees of freedom, npj Comput. Mater. 10, 41
+(2024).
+[31] H. Zheng, L. T. Fey, X.-G. Li, Y.-J. Hu, L. Qi, C. Chen, S. Xu,
+I. J. Beyerlein, and S. P. Ong, Multi-scale investigation of short-
+range order and dislocation glide in MoNbTi and TaNbTi multi-
+principal element alloys, npj Comput. Mater. 9, 89 (2023).
+[32] J. Roberts, B. Rijal, S. Divilov, J.-P. Maria, W. G. Fahrenholtz,
+D. E. Wolfe, D. W. Brenner, S. Curtarolo, and E. Zurek, Ma-
+chine learned interatomic potentials for ternary carbides trained
+on the aflow database, npj Comput. Mater. 10, 142 (2024).
+[33] E. V. Podryabinkin, E. V. Tikhonov, A. V. Shapeev, and A. R.
+Oganov, Accelerating crystal structure prediction by machine-
+learning interatomic potentials with active learning, Phys. Rev.
+B 99, 064114 (2019).
+[34] J. Meziere, S. Mohan, B. Bekker, H. Oliver, L. Cvetko, A. P.
+Stebner, and G. L. W. Hart, Structural determination of a cubic
+ni-rich phase in Hf-Ni-Ti, Acta Mater. 287, 120748 (2025).
+[35] N. Rybin and A. Shapeev, A moment tensor potential for lattice
+thermal conductivity calculations of α and β phases of Ga2O3,
+J. Appl. Phys. 135, 205108 (2024).
+[36] F. Belli and E. Zurek, Efficient modelling of anharmonicity and
+quantum effects in PdCuH2 with machine learning potentials,
+npj Comput. Mater. 11, 87 (2025).
+[37] R. Lucrezi, E. Kogler, S. Di Cataldo, M. Aichhorn, L. Boeri,
+and C. Heil, Quantum lattice dynamics and their importance in
+ternary superhydride clathrates, Commun. Phys. 6, 298 (2023).
+[38] L. Ranalli, C. Verdi, L. Monacelli, G. Kresse, M. Calandra, and
+C. Franchini, Temperature-dependent anharmonic phonons in
+quantum paraelectric KTaO3 by first principles and machine-
+learned force fields, Adv. Quantum Technol. 6, 2200131 (2023).
+[39] I. Novikov, B. Grabowski, F. K¨ormann, and A. Shapeev, Mag-
+netic moment tensor potentials for collinear spin-polarized ma-
+terials reproduce different magnetic states of bcc fe, npj Com-
+put. Mater. 8, 13 (2022).
+[40] M. Freund, Z. Xie, P.-L. Sun, L. Berners, J. Spille, H. Wang,
+C. Thomas, M. Feuerbacher, M. Lipinska-Chwalek, J. Mayer,
+et al., Influence of chemical composition on the room tempera-
+ture plasticity of c15 Ca-Al-Mg laves phases, Acta Mater. 276,
+120124 (2024).
+[41] K. Gubaev, Y. Ikeda, F. Tasnadi, J. Neugebauer, A. V. Shapeev,
+B. Grabowski, and F. Kormann, Finite-temperature interplay of
+structural stability, chemical complexity, and elastic properties
+of bcc multicomponent alloys from ab initio trained machine
+learning potentials, Phys. Rev. Mater. 5, 073801 (2021).
+[42] G. K. Nayak, P. Srinivasan, J. Todt, R. Daniel, P. Nicolini,
+and D. Holec, Accurate prediction of structural and mechanical
+properties on amorphous materials enabled through machine-
+learning potentials: A case study of silicon nitride, Comput.
+Mater. Sci. 249, 113629 (2025).
+[43] A. Pandey, J. Gigax, and R. Pokharel, Machine learning inter-
+atomic potential for high-throughput screening of high-entropy
+alloys, Jom 74, 2908 (2022).
+[44] J. Qi, Z. H. Aitken, Q. Pei, A. M. Z. Tan, Y. Zuo, M. H. Jhon,
+S. S. Quek, T. Wen, Z. Wu, and S. Ping Ong, Machine learn-
+ing moment tensor potential for modeling dislocation and frac-
+ture in L10-TiAl and DO19-Ti3Al alloys, Phys. Rev. Mater. 7,
+103602 (2023).
+[45] M. S. Nitol, A. Mishra, S. Xu, and S. J. Fensin, Moment ten-
+sor potential and its application in the Ti-Al-V multicomponent
+system, Phys. Rev. Mater. 9, 063601 (2025).
+[46] C. Toher, C. Oses, J. J. Plata, D. Hicks, F. Rose, O. Levy,
+M. de Jong, M. Asta, M. Fornari, M. B. Nardelli, and S. Cur-
+tarolo, Combining the AFLOW GIBBS and elastic libraries to
+efficiently and robustly screen thermomechanical properties of
+solids, Phys. Rev. Mater. 1, 10.1103/physrevmaterials.1.015401
+(2017).
+[47] M. de Jong, W. Chen, T. Angsten, A. Jain, R. Notestine,
+A. Gamst, M. Sluiter, C. K. Ande, S. van der Zwaag, J. J. Plata,
+C. Toher, S. Curtarolo, G. Ceder, K. A. Persson, and M. Asta,
+Charting the complete elastic properties of inorganic crystalline
+compounds, Sci. Data 2, 150009 (2015).
+[48] O. Isayev, C. Oses, C. Toher, E. Gossett, S. Curtarolo, and
+A. Tropsha, Universal fragment descriptors for predicting prop-
+erties of inorganic crystals, Nat. Commun. 8, 15679 (2017).
+[49] S. Curtarolo, W. Setyawan, G. L. Hart, M. Jahnatek, R. V. Chep-
+ulskii, R. H. Taylor, S. Wang, J. Xue, K. Yang, O. Levy, et al.,
+Aflow: An automatic framework for high-throughput materials
+discovery, Comput. Mater. Sci. 58, 218 (2012).
+[50] O. Levy, G. L. Hart, and S. Curtarolo, Uncovering compounds
+by synergy of cluster expansion and high-throughput methods,
+J. Am. Chem. Soc. 132, 4830 (2010).
+[51] G. L. Hart, S. Curtarolo, T. B. Massalski, and O. Levy, Compre-
+hensive search for new phases and compounds in binary alloy
+systems based on platinum-group metals, using a computational
+first-principles approach, Phys. Rev. X 3, 041035 (2013).
+[52] R. Hill, The elastic behaviour of a crystalline aggregate, Pro-
+ceedings of the Physical Society. Section A 65, 349 (1952).
+[53] M. J. Mehl, D. Hicks, C. Toher, O. Levy, R. M. Hanson, G. Hart,
+and S. Curtarolo, The aflow library of crystallographic proto-
+types: part 1, Comput. Mater. Sci. 136, S1 (2017).
+[54] D. Hicks, M. J. Mehl, E. Gossett, C. Toher, O. Levy, R. M.
+Hanson, G. Hart, and S. Curtarolo, The aflow library of crys-
+tallographic prototypes: part 2, Comput. Mater. Sci. 161, S1
+(2019).
+[55] D. Hicks, M. J. Mehl, M. Esters, C. Oses, O. Levy, G. L. Hart,
+C. Toher, and S. Curtarolo, The aflow library of crystallographic
+
+
+10
+prototypes: part 3, Comput. Mater. Sci. 199, 110450 (2021).
+[56] D. Hicks, C. Toher, D. C. Ford, F. Rose, C. D. Santo, O. Levy,
+M. J. Mehl, and S. Curtarolo, Aflow-xtalfinder:
+a reliable
+choice to identify crystalline prototypes, npj Comput. Mater.
+7, 30 (2021).
+[57] C. E. Calderon, J. J. Plata, C. Toher, C. Oses, O. Levy,
+M. Fornari, A. Natan, M. J. Mehl, G. Hart, M. B. Nardelli,
+et al., The aflow standard for high-throughput materials science
+calculations, Comput. Mater. Sci. 108, 233 (2015).
+[58] N. M. O’Boyle, M. Banck, C. A. James, C. Morley, T. Vander-
+meersch, and G. R. Hutchison, Open babel: An open chemical
+toolbox, J. Cheminform. 3, 33 (2011).
+[59] J. Roberts, B. Rijal, S. Divilov, J. P. Maria, W. G. Fahrenholtz,
+D. E. Wolfe, D. W. Brenner, S. Curtarolo, and E. Zurek, A
+software package for generating robust and accurate potentials
+using the moment tensor potential framework, Comput. Phys.
+Commun. 320, 110002 (2026).
+[60] C. Oses, E. Gossett, D. Hicks, F. Rose, M. J. Mehl, E. Perim,
+I. Takeuchi, S. Sanvito, M. Scheffler, Y. Lederer, O. Levy,
+C. Toher, and S. Curtarolo, Aflow-chull: Cloud-oriented plat-
+form for autonomous phase stability analysis, J. Chem. Inf.
+Model. 58, 2477 (2018).
+[61] A. P. Thompson, H. M. Aktulga, R. Berger, D. S. Bolintineanu,
+W. M. Brown, P. S. Crozier, P. J. in ’t Veld, A. Kohlmeyer, S. G.
+Moore, T. D. Nguyen, R. Shan, M. J. Stevens, J. Tranchida,
+C. Trott, and S. J. Plimpton, LAMMPS - a flexible simula-
+tion tool for particle-based materials modeling at the atomic,
+meso, and continuum scales, Comp. Phys. Comm. 271, 108171
+(2022).
+[62] S. Plimpton, Fast parallel algorithms for short-range molecular
+dynamics, Journal of computational physics 117, 1 (1995).
+[63] G. Kresse and J. Hafner, Ab Initio molecular dynamics for liq-
+uid metals, Phys. Rev. B. 47, 558 (1993).
+[64] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized gradient
+approximation made simple, Phys. Rev. Lett. 77, 3865 (1996).
+[65] P. E. Bl¨ochl, Projector augmented-wave method, Phys. Rev. B
+50, 17953 (1994).

@@ -1,0 +1,3859 @@
+Learning to SHINE: Semiempirical Hamiltonians
+Informed by Machine-Learned Neighborhood
+Environments for Excited States
+J. Diego Castro-Miyashiro,† Lavanya Sankaranarayanan,† Archit Gupta,† Ismael
+A. Elayan,† and J. Terence Blaskovits∗,†,‡,¶
+†Department of Chemistry, University of Alberta, Edmonton, Alberta, Canada, T6G 2G2
+‡Alberta Machine Intelligence Institute, Edmonton, Alberta, Canada, T5J 1S5
+¶Canada CIFAR AI Chair
+E-mail: jtblaskovits@ualberta.ca
+Abstract
+Despite advances in machine learning for molecular spectroscopy, predicting ex-
+citation energies and transition moments across unseen molecular scaffolds remains
+challenging. We introduce SHINE (Semiempirical Hamiltonians Informed by Machine-
+Learned Neighborhood Environments for Excited States), a machine learning model
+which uses frozen MACE representations and rotation-invariant descriptors of local
+chemical environments to learn bounded corrections to semiempirical Hamiltonians.
+Using the simplified Pariser–Parr–Pople (PPP) π-electron Hamiltonian, we train cor-
+rections through restricted Hartree–Fock and configuration interaction singles calcu-
+lations and evaluate predictions against Tamm–Dancoff time dependent density func-
+tional theory references on molecular scaffolds excluded from training. Joint training
+on optical and spin targets improves excitation energies, the singlet–triplet gap, oscil-
+lator strengths, and transition moment magnitudes relative to fixed PPP. These gains
+hold in both the favorable population, drawn from the top 15% by reference S1 local
+π character, and the broader population without that cutoff. In the favorable popu-
+lation, the joint model reaches S1, T1 and signed gap mean absolute errors of 0.127,
+0.118 and 0.105 eV, respectively. Within the same Hamiltonian, electric and magnetic
+transition moment magnitude errors are 0.270 e a0 and 0.231 µB. Single-target super-
+vision more than halves the joint model’s S1 and T1 mean absolute errors, bringing
+them to 0.060 and 0.041 eV, respectively. The electric and magnetic specialists also
+lower their respective transition moment magnitude errors to 0.256 e a0 and 0.224
+µB. Together, these results show that learned corrections improve predictions within a
+reduced electronic description and motivate extending SHINE to richer semiempirical
+Hamiltonians.
+1
+arXiv:2611.38322v1  [physics.chem-ph]  27 Nov 2026
+
+
+1
+Introduction
+The lowest singlet excited state, S1, plays a central role in molecular photophysics. In many
+chromophores, excitation into a higher singlet state is followed by internal conversion down
+to S1 before emission.1 The properties of S1 help determine whether absorbed energy is re-
+leased as light, transferred to another molecule or dissipated through nonradiative pathways.
+Therefore, to understand these processes and design organic optical materials, it is crucial
+to know the energy of S1 and how strongly it couples to light. In particular, the excitation
+energy ∆E sets the position of the vertical transition from the ground state, S0, to S1. The
+electric transition dipole moment µ governs the electric-dipole absorption strength, while
+its coupling with the magnetic transition dipole moment m gives rise to differential absorp-
+tion of left- and right-circularly polarized light. Rotatory strength characterizes the signed
+differential absorption, and the absorption dissymmetry gabs expresses that difference rela-
+tive to the mean absorption.2 Together, these quantities describe the strength and relative
+selectivity of a molecule’s interaction with circularly polarized light, making them relevant
+to the design of chiroptical materials. Across a range of wavelengths, these differences in
+absorption give rise to the electronic circular dichroism (ECD) spectrum.
+Recent machine-learning approaches,3,4 including ECDFormer and PhysECD, have con-
+centrated on reconstructing electronic circular dichroism spectra. However, agreement be-
+tween broadened spectra can coexist with errors in individual transition properties.5 There-
+fore, assessing the underlying transition properties complements spectrum-level evaluation,
+although predicting them remains challenging. PhysECD reports that its per-state transition
+dipoles fail to generalize even under direct supervision,4 while DetaNet reports diﬀiculty pre-
+dicting oscillator strengths f from ground-state structures.6 Uceda et al. predicted electric
+and magnetic transition dipole magnitudes and absorption dissymmetry from close structural
+neighbours within the [6]helicene family, leaving transfer across distinct scaffolds untested.7
+Beyond absorption, the pathways available after excitation depend on the relative ener-
+gies of the excited states. In particular, the energy of the lowest triplet state, T1, relative
+2
+
+
+to S1 helps determine whether processes involving a change in spin are energetically acces-
+sible.8 The excitation energies of these states are denoted by ∆E(S1) and ∆E(T1). The
+signed singlet–triplet gap is ∆EST = ∆E(S1)−∆E(T1), with both terms measured from the
+same ground state. For example, in organic light-emitting diodes (OLEDs), a small positive
+∆EST can facilitate thermally activated reverse intersystem crossing from T1 to S1, which
+enables delayed fluorescence.9 These two energies also help assess the energetic feasibility of
+singlet fission, which is a process relevant to solar-energy conversion. In this process, one sin-
+glet excitation generates two triplet excitations, so its energetic feasibility depends on how
+∆E(S1) compares with 2∆E(T1).10 Therefore, identifying suitable chromophores requires
+reliable prediction of both levels.10
+Conjugated organic frameworks are well suited to studying these properties because elec-
+tron delocalization across the π network can support low-energy transitions with apprecia-
+ble oscillator strengths.11,12 The spatial arrangement of that network provides an additional
+means of controlling the optical response, including when the conjugated structure adopts
+a chiral geometry. In helical conjugated families, for example, changes in molecular archi-
+tecture substantially alter m.13 Furthermore, the extent and connectivity of the framework
+influence ∆EST, through changes in excitation localization and in the interactions between
+participating orbitals.10 14–16 These links between conjugation, optical response and spin en-
+ergetics motivate a shared π-electron model.
+The Pariser–Parr–Pople (PPP) Hamiltonian17–19 provides a compact description of the
+excited states and optical absorption of conjugated molecules.20,21 It treats the π-electron
+network explicitly, including hopping between sites and on-site and intersite electron repul-
+sion, while representing the remaining electronic structure through effective parameters.17–19
+When combined with configuration interaction (CI), the PPP model enables the calculation
+of singlet and triplet excitation energies and electric transition dipole moments within a
+reduced π-electron space.20,22 The Beveridge–Hinze parameterization serves as the baseline,
+hereafter referred to as fixed PPP.23 This compact π-electron representation requires its
+3
+
+
+effective parameters both to describe the retained interactions and to compensate for some
+consequences of the model approximations. The extent of this compensation depends on the
+local atomic environment, which may limit the accuracy of assigning fixed parameters by
+atom or interaction type. For example, two carbon sites assigned the same baseline type may
+differ in their substituents. Likewise, two similarly assigned bonds may connect differently
+arranged π frameworks. Capturing these distinctions through manually defined parameter
+types becomes impractical as chemical and geometric possibilities multiply.
+Differentiable electronic-structure models provide a practical route to fitting such effec-
+tive parameters. Vargas-Hernández et al. used automatic differentiation to optimize Hückel
+parameters against excitation energies and molecular polarizabilities, demonstrating how
+property data can refine a compact electronic model.24 Allowing the parameters to vary
+with the molecular environment extends this strategy beyond a shared parameter fit. Such
+environment-dependent Hamiltonians have improved ground-state predictions of semiempir-
+ical methods.25 For example, NN-xTB26 learns bounded corrections to GFN2-xTB27 param-
+eters using energies, forces, and vibrational frequencies, while Suman et al.28 fitted effec-
+tive single-particle Hamiltonians to orbital energies, dipole moments, and polarizabilities.
+Moving beyond ground-state properties, Cignoni et al. learned an effective Hamiltonian by
+fitting orbital energies and atomic charges from seven hydrocarbon species, then calculated
+singlet excitations through sTDA and demonstrated transfer to selected larger hydrocar-
+bons.29 Juergens et al. learned electronic-state Hamiltonians and transition operators using
+nine QeMFi species and, separately, azobenzene, demonstrating excited-state surfaces and
+conical intersections.30
+A separate line of work has used ∆-learning to improve ZINDO predictions of S1 energies
+across large molecular sets.31 Using the same strategy with PPP+CIS, Nikhitha and Mon-
+dal32 learned additive corrections to S1 and T1 energies, the ∆EST, and f using ADC(2)
+reference values. These approaches improve the predicted properties without updating the
+underlying electronic states. Learning corrections to the Hamiltonian instead allows both
+4
+
+
+excitation energies and transition moments to respond through the resulting wavefunctions.
+This shared electronic description also provides a route for supervision of one property to
+affect others, although improvement in unsupervised properties is not guaranteed.
+In this work, excited-state properties are used as training targets to learn bounded cor-
+rections to the parameters of the PPP Hamiltonian themselves, rather than the target ob-
+servable. The corrections depend on the local molecular environment, which we describe us-
+ing latent embeddings from MACE-OFF23.33 This representation allows atoms outside the
+PPP π-electron space to inform the interactions within it. The adapted Hamiltonian is used
+in restricted Hartree–Fock (RHF) calculations followed by configuration-interaction singles
+(CIS) calculations to obtain singlet and triplet excitation energies and the electric and mag-
+netic transition dipole moments for the S0 →S1 transition. We call this framework SHINE
+(Semiempirical Hamiltonians Informed by Machine-Learned Neighborhood Environments for
+Excited States) and refer to the PPP model developed in this work as SHINE-PPP. Learn-
+ing the Hamiltonian parameters makes the adaptation accessible for interpretation in terms
+of changes to site energies, hopping, and electron–electron interactions. Following estab-
+lished hybrid differentiation approaches,34,35 training combines implicit differentiation,34–36
+first-order eigenpair perturbation theory37 and automatic differentiation in PyTorch38 to
+propagate excited-state property errors through RHF and CIS and update the learned cor-
+rections. Because the same corrected interactions generate ∆E and transition moments, we
+can examine how supervision of one property affects the others.
+To test whether environment-dependent corrections improve PPP predictions for
+molecules with scaffolds excluded from training, we compare fixed and adapted PPP with
+reference calculations from the FORMED database,39 which provides calculated vertical
+∆E and transition properties for molecular geometries derived from the Cambridge Struc-
+tural Database (CSD). Our study concerns closed-shell molecules containing conjugated
+frameworks and exhibiting optically accessible S1 transitions. The involvement of p orbitals
+perpendicular to the local molecular framework in each reference S1 excitation is estimated
+5
+
+
+from orbital coeﬀicients and excitation configurations. This measure defines a favorable
+population drawn from the top 15% of calculation-eligible molecules ranked by S1 local-π
+character. To assess performance across a wider range of excitation character, we define a
+second cohort without this S1-character cutoff, hereafter referred to as the broad popula-
+tion. Separate models are trained and evaluated for each population using scaffold-group
+splits, so that each model is tested on scaffolds excluded from its training set.
+Across both populations, SHINE-PPP substantially reduces errors in excitation ener-
+gies and the singlet–triplet gap relative to fixed PPP on molecular scaffolds excluded from
+training, and joint optical–spin supervision also improves electric and magnetic transition
+moment magnitudes within the same adapted Hamiltonian. Dedicated specialists generally
+lower errors further on their own targets, although the joint model is slightly more accurate
+for magnetic transition moment magnitude in the broad population.
+2
+Methods
+In SHINE-PPP, the molecular geometry determines how the fixed PPP parameters are cor-
+rected. MACE extracts features that describe the local atomic environments, and descrip-
+tors built from these features are fed into four Kolmogorov–Arnold networks (KANs).40 The
+network outputs are mapped to bounded corrections, which are applied to the fixed PPP
+parameters before calculating ∆E and transition properties (Fig. 1).
+The KANs are trained to minimize the deviations of these predictions from the corre-
+sponding FORMED reference values, which were calculated using the Tamm–Dancoff ap-
+proximation (TDA) at the ωB97X-D/6-31G(d) level of theory.39
+6
+
+
+Molecule and
+frozen encoder
+Environment
+features
+Shared
+projections
+Queries
+and keys
+Invariant
+comparisons
+Pair
+descriptor
+KAN
+readout
+Bounded
+correction
+i
+j
+MACE: all atoms
+PPP: 4 π sites
+MACE-OFF23
+message passing
+frozen
+F(1)
+i
+⋮
+224 × 3
+F(1)
+j
+⋮
+224 × 3
+WQ
+4 × 8 × 224
+WK
+4 × 8 × 224
+Shared across
+all molecules
+qi
+4 × 8 × 3
+kj
+4 × 8 × 3
+Symmetrized score
+Pair-axis probe
+i
+j
+pair axis ̂uij
+from geometry
+s(0)
+s(1)
+p(1)
+s(2)
+p(2)
+r, p0
+xij
+22 inputs
+ϕ(x) on every edge
+22 → 4 → 1
+p* = p0[1 + tanh(0.2zp)]
+δεi = (5 eV)tanh(zsite
+i
+/5)
+p ∈{tij, Ui}
+±100%
+h* and γ*
+PPP-RHF
+singlet/triplet
+PPP-CIS
+S1, T1, μ, m
+vs. reference
+Backpropagation through CIS and implicit RHF
+ℓ: angular order
+ℓ= 1 shown
+r: pair distance
+p0: baseline
+O
+⟨q⋅k⟩ij
+(q⋅̂u)(k⋅̂u)
++
++
++
++
+zp
+Figure 1: Environmental features become a bounded Hamiltonian correction. The diagram
+follows one interacting pair along the ℓ= 1 branch. Stacked cards represent four indepen-
+dent projection heads, each combining 224 encoder channels into eight query and eight key
+channels per angular order. Query–key symmetric contractions compare the environments,
+while pair-axis probes relate them to the connecting direction. Across all the channels twelve
+environment-comparison scores, eight pair-axis probes, interatomic distance and the baseline
+interaction form the 22 inputs to the pair KAN. Its scalar output passes through the bounded
+map to update the Hamiltonian parameter. The resulting core and Coulomb matrices enter
+PPP-RHF and singlet/triplet PPP-CIS to calculate the supervised properties. Gradients
+through these calculations train the projections and readouts while MACE remains frozen.
+Site readouts use 25 inputs, including four additional scalar features describing the individ-
+ual environment and omitting the pair distance.
+7
+
+
+2.1
+Environment-Dependent PPP Hamiltonian
+2.1.1
+Molecular Environment Features
+A baseline PPP assignment fixes each parameter by atom type and geometry, so it cannot
+distinguish two sites of the same type whose substituents or neighboring atoms differ. We
+supply this environmental information using the frozen MACE-OFF23 large model,33 based
+on the higher-order equivariant message-passing architecture developed by Batatia et al.41
+We retain its first interaction-layer features, which encode local atomic environments within
+a 5 Å cutoff radius. The readouts use these features at the retained π sites to generate
+bounded parameter corrections, allowing nearby atoms outside the PPP orbital space to
+influence the adapted interactions.
+The MACE-OFF23 large checkpoint used here provides 224 channels for each angular
+order, ℓ= 0, 1 and 2, in its first feature block. Each channel contains a scalar in R for ℓ
+= 0, a vector in R3 for ℓ= 1, or a five-component feature in R5 for ℓ= 2. The angular
+order specifies how these components transform when the molecule rotates. Scalars remain
+unchanged, the ℓ= 1 features rotate as 3D vectors, and the ℓ= 2 features transform as
+second-rank tensors. Retaining ℓ= 2 allows the readouts to compare angular shape and
+relative alignment that vector summaries can lose. For example, an environment can have a
+pronounced axis or plane even when opposing directional contributions cancel in its vector
+summary. The Hamiltonian parameters must remain unchanged under molecular rotation,
+so the readouts use invariant scalar comparisons constructed from these directional features.
+2.1.2
+Rotation-Invariant Descriptors
+To compare local environments, we follow the SE(3)-Transformer principle of constructing
+rotation-invariant scores from inner products of equivariant queries and keys.42 Within each
+angular order, learned projections produce queries and keys. For each pair, we average the
+scores obtained by assigning the query to either atom, giving a descriptor that is unchanged
+8
+
+
+when the atoms are exchanged.
+The query–key scores compare the two environments. To add their orientation relative
+to the direction joining the atoms, we project the vector features onto the pair axis and the
+tensor features onto its second-order spherical harmonics. We combine the projections from
+both atoms to preserve exchange symmetry.
+Four heads provide twelve environment-comparison scores and eight pair-axis probes;
+the scaled interatomic distance and baseline interaction complete the 22-component pair
+descriptor supplied to the KAN readouts (Fig. 1).
+Site descriptors instead compare an
+atom’s queries with its own keys and average directional probes over its bonds to other π
+sites. Together with scalar features and the baseline parameter, these give 25 inputs per site.
+Section S1 of the Supporting Information (SI) defines the complete descriptors and follows
+their construction in detail.
+2.1.3
+Kolmogorov–Arnold Network (KAN) Readouts
+The descriptors encode comparisons between local atomic environments and serve as inputs
+to the readouts (Fig. 1). The readouts comprise four separate Kolmogorov–Arnold networks
+(KANs), each with its own learned feature projections.40 The hopping and intersite screening
+KANs take atom-pair descriptors as inputs, while the site energy and on-site repulsion KANs
+take single-site descriptors.
+In a conventional multilayer perceptron, each connection multiplies its input by a learned
+weight, and each neuron applies a fixed activation function to the weighted sum. A KAN
+instead learns a one-dimensional function (ϕ) on each connection and sums the resulting
+contributions at each node.
+In this implementation, each connection function combines
+cubic B-splines with a weighted SiLU term. Both the spline coeﬀicients and the SiLU weight
+are learned.
+Each readout applies these connection functions in two layers. The first layer computes
+each hidden value u(b)
+a
+by summing the transformed descriptor components and adding a
+9
+
+
+learned bias, giving
+u(b)
+a =
+X
+d
+ϕ(1,b)
+ad
+
+x(b)
+d
+
++ β(1,b)
+a
+,
+a = 1, . . . , 4.
+(1)
+The second layer then transforms the four hidden values in Eq. (1), sums their contributions,
+and adds an output bias to obtain
+z(b) =
+4
+X
+a=1
+ϕ(2,b)
+a
+ u(b)
+a
+
++ β(2,b).
+(2)
+Here, b ∈{hop, screen, site, U} identifies the parameter channel, d indexes its descriptor com-
+ponents, and a indexes the four hidden units. Each channel has its own learned connection
+functions and biases. Each readout applies the same learned functions across molecules, so
+its scalar output z(b) varies with the descriptor of the site or atom pair. This output is then
+mapped to a bounded correction to the corresponding PPP parameter (Fig. 1).
+A chemist may recognize the sum over learned functions in Eq. (2) as reminiscent of a
+linear combination of atomic orbitals (LCAO), in which a molecular orbital is written as
+a weighted sum of atomic basis functions. The resemblance lies in the use of a sum, since
+the KAN functions act on scalar inputs and have no direct orbital interpretation. A further
+motivation is the potential for interpretability discussed by Liu et al.43 Each learned function
+in the first readout layer acts on a single descriptor component, making it possible to inspect
+how that component is transformed before its contribution is combined with the others.
+2.1.4
+Bounded Hamiltonian Corrections
+We initialize the Beveridge–Hinze PPP Hamiltonian23 using the Coulson software library.22
+Following the bounded parameter adaptation strategy of NN-xTB,26 we constrain the mag-
+nitude of the learned corrections to the PPP baseline. We impose these bounds through
+smooth tanh maps. Hopping tij and on-site repulsion Ui share a multiplicative update, while
+the site energy receives an additive offset.
+10
+
+
+p∗= p0
+1 + tanh(0.2 zp)
+
+,
+δεi = (5 eV) tanh
+zsite
+i
+5
+
+.
+(3)
+Here p denotes either tij or Ui, and zp is its corresponding readout output. For intersite
+Coulomb interactions, we rescale the baseline to account for the updated on-site repulsions,
+then apply distance-dependent screening. These steps give the provisional interaction eγij,
+whose combined deviation from the baseline we bound using,
+γ∗
+ij = γ0
+ij
+
+1 + tanh
+eγij −γ0
+ij
+γ0
+ij
+
+.
+(4)
+The maps recover the baseline exactly when all readout outputs are zero. The fractional
+changes in hopping, on-site repulsion and intersite Coulomb interactions are bounded by
+±100%, and the explicit site-energy offset by ±5 eV. Figure 2 illustrates these updates for
+the held-out FORMED molecule KAVHUL, showing the baseline parameters alongside the
+corrections produced by SHINE-PPP trained in the favorable regime for joint optical and
+singlet-triplet gap targets . Readout details and the rescaling and screening formulas are
+provided in SI Section S2.
+up
+For each geometry, the readouts produce one set of environment-dependent PPP parame-
+ters, which remains fixed throughout the RHF iterations. We solve the resulting Hamiltonian
+with PPP-RHF and use the converged orbitals in singlet and triplet PPP-CIS. The lowest
+singlet and triplet CIS roots give ∆E(S1) and ∆E(T1) relative to the RHF ground state,
+from which ∆EST is obtained, while the S1 transition density yields µ and m.
+2.2
+Optical Observables and Spin-Energy Conventions
+For each S1 transition, the optical observables are ∆E(S1), f, µ, m, and |gabs|, where f
+depends on ∆E(S1) and ∥µ∥2. The magnitudes ∥µ∥and ∥m∥are reported in ea0 and µB,
+respectively, where e is the elementary charge, a0 is the Bohr radius, and µB is the Bohr
+11
+
+
+12
+14
+16
+18
+U0
+i (eV)
+-4.72
+0
+4.72
+ΔUi (eV)
+−100
+−90
+−80
+−70
+Core h0
+ii (eV)
+-1.09
+0
+1.09
+Δεi (eV)
+−2.4 −2.1 −1.8
+t0
+ij (eV)
+-1.04
+0
+1.04
+Δtij (eV)
+C1
+N1
+C2
+C3
+C4
+C5
+C6
+C7
+N2
+O1
+C8
+C9
+C10
+C11
+C12
+C13
+C1
+N1
+C2
+C3
+C4
+C5
+C6
+C7
+N2
+O1
+C8
+C9
+C10
+C11
+C12
+C13
+5
+10
+15
+γ0
+ij (eV)
+C1
+N1
+C2
+C3
+C4
+C5
+C6
+C7
+N2
+O1
+C8
+C9
+C10
+C11
+C12
+C13
+C1
+N1
+C2
+C3
+C4
+C5
+C6
+C7
+N2
+O1
+C8
+C9
+C10
+C11
+C12
+C13
+−2.5
+0.0
+2.5
+Δγij (eV)
+−5
+−4
+−3
+−2
+−1
+0
+ΔUi (eV), U0
+i = 11.13 eV
+No non-π
+substituent
+Non-π
+substituent
+n = 15,267
+n = 1,014
+i
+Same baseline, different environment
+π site retained in PPP
+Non-PPP heavy atom
+π site with non-π substituent
+KAVHUL
+On-site repulsion Ui
+a
+b
+Site energy
+c
+d
+Hopping tij
+e
+f
+Coulomb matrix γij
+g
+h
+Fixed PPP baseline
+SHINE-PPP correction
+Figure 2: Baseline PPP values and local corrections. For the held-out molecule KAVHUL,
+the top row (a, c, e, g) shows fixed PPP values and the bottom row (b, d, f, h) shows learned
+changes from the favorable joint optical–spin model. From left to right, the columns show
+on-site repulsion, the core diagonal, hopping, and intersite Coulomb interactions. Panel d
+isolates the explicit site-energy offset ∆εi. Panel i pools carbon sites with U 0
+i = 11.13 eV
+across the favorable test set. Sites bearing a non-π heavy-atom substituent have a more
+negative median ∆Ui. Boxes show the interquartile range and median, with whiskers at the
+5th and 95th percentiles.
+12
+
+
+magneton.
+The electric-equivalent rotatory strength Req and the absorption dissymmetry gabs com-
+bine µ with the magnetic moment in electric-equivalent units, em, where α is the fine-
+structure constant:
+em = α
+2 m
+(5)
+|Req| = |µ · em|
+(6)
+|gabs| =
+4 |µ · em|
+∥µ∥2 + ∥em∥2 =
+4 |Req|
+∥µ∥2 + ∥em∥2.
+(7)
+The joint objectives include |Req| to constrain the electric–magnetic coupling in the dis-
+symmetry numerator, where we report |gabs|, to quantify the absolute difference between
+absorption of left- and right-circularly polarized light relative to their mean absorption.
+Agreement with the reference direction is assessed separately for µ and m using the
+absolute cosine of the angle between the predicted and reference vectors. For µ, this gives
+cµ =
+µpred · µref
+∥µpred∥∥µref∥.
+(8)
+The same expression defines cm for m. The arbitrary sign of the excited-state wave-
+function can make the predicted and reference vectors point in opposite directions along
+the same axis.
+The absolute cosine gives a value of one in either case.
+Within a given
+calculation, changing the wavefunction sign multiplies both µ and m by −1, leaving the
+angle between them unchanged. The signed cosine below therefore describes their relative
+orientation independently of the wavefunction sign.
+cos θµm =
+µ · m
+∥µ∥∥m∥.
+(9)
+13
+
+
+Equation (7) shows that |gabs| depends on both dipole magnitudes and |cos θµm|. The
+absolute value retains the magnitude of the chiroptical response while omitting its sign.
+When µ and m are nearly perpendicular, even small angular errors can cause large relative
+errors in |gabs| despite close agreement with the reference axes.
+The calculated m also
+depends on the coordinate origin. Therefore, the archived velocity transition vectors are
+used to translate the reference m to the full-molecule center of mass, and the PPP m
+is calculated about that same origin.
+Section S3 provides the translation equations and
+reference-precision criteria. During training and validation, denominators in the direction
+and dissymmetry metrics are floored at δ = 10−10 in their respective units to stabilize the
+ratios near zero.
+For each method, the lowest singlet and triplet roots are selected by energy at the sup-
+plied ground-state geometry and used to calculate ∆EST. The comparison therefore follows
+energy ordering without requiring the states to have matching excitation character between
+methods.
+Nonpositive predictions of ∆E(T1) are included in the error calculations and
+tallied separately.
+2.3
+FORMED Curation and Study Populations
+To construct the study populations, we identify FORMED molecules that support the PPP
+calculation, then restrict the evaluation to bright, well-resolved S1 transitions with usable
+triplet references. These shared requirements define the broad population. The favorable
+population additionally requires high reference S1 local-π character.
+We begin with the full set of raw FORMED metadata records.39 To construct the PPP
+Hamiltonian, we require a readable, single-fragment molecular graph without formal charges
+or radicals, containing only the supported elements H, C, N, O, F, S and Cl. Each molecule
+needs a conjugated or aromatic component of at least six atoms, supported types for its π
+sites, and a closed-shell π-electron count with both occupied and virtual orbitals. We also
+require an available reference archive, defined local π axes, and a successfully constructed
+14
+
+
+baseline Hamiltonian whose RHF calculation converges. The axis requirement is local, so
+helical and noncoplanar conjugated frameworks remain eligible. Among these calculation-
+eligible molecules, we retain reference S1 transitions with f ≥0.01.
+This restricts the
+assessment to optically accessible transitions and avoids vanishingly small electric transition
+moments, supporting the direction and dissymmetry comparisons introduced in Section 2.2.
+Since FORMED prints each transition-moment component to four decimal places, we
+require each archived moment norm to exceed 3
+√
+3 × 5 × 10-5 in its printed units, which helps
+define the study populations. We apply the same principle in the directional analysis, using
+the propagated rounding uncertainty to determine whether a magnetic direction is resolved
+(Section S3.2). Where the direction is unresolved, eligible scalar values still enter the analysis.
+Furthermore, to distinguish close-lying singlet states, e.g., S1 from S2, we require a minimum
+energy separation of 0.02 eV, such that ∆E(S2) −∆E(S1) ≥0.02 eV.
+We also require
+the reference ∆E(T1) to be finite and positive. These requirements do not use S1 local-π
+character or PPP prediction error, but they affect the chemistry represented. The median
+fraction of heavy atoms belonging to the largest conjugated network is 42% across FORMED
+and 64% in the broad population after calculation eligibility and the reference requirements
+are applied. The selection counts and resulting distribution shifts are documented in detail
+in SI Section S6.
+2.3.1
+S1 Local-π Character and the Favorable Population
+To assess how closely each reference S1 excitation matches PPP’s π-electron description, we
+calculate its local-π character. For each retained occupied-to-virtual excitation, we average
+the fractions of squared orbital coeﬀicients associated with p functions perpendicular to the
+local plane. We then average over configurations, weighting each by its squared excitation
+amplitude. Section S4 gives the full construction and worked examples.
+The selection retains the top 15% of calculation-eligible molecules with the highest scores,
+corresponding to a character of at least 89.3%. This defines a pool of 5,628 molecules before
+15
+
+
+the shared reference criteria are applied. Applying the shared reference requirements gives
+the favorable population of 4,608 molecules, compared with 17,961 in the broad population,
+which has no character cutoff (Fig. S5b; Table 1). Because the favorable selection concerns
+S1, it does not by itself establish that T1 has the same orbital character.
+Table 1: Training, validation and test memberships of the two populations.
+Population
+Training
+Validation
+Test
+Favorable
+2,974
+748
+886
+Broad
+11,527
+2,998
+3,436
+Reference S1 local-π character can help identify where the model performs well, but
+computing it already requires the excited-state calculation that a surrogate model is intended
+to avoid.
+Therefore, Section S5 in the SI offers a complementary analysis relating two
+structural measures of conjugated-network coverage to the S1 local-π score. Overall, although
+there is substantial scatter among molecules of similar character, both rise with the score,
+particularly at high values.
+To assess generalization to unseen molecular scaffolds, we group molecules by their RDKit
+Bemis–Murcko scaffold,44 serialized without stereochemistry. The scaffold consists of the ring
+systems and the linkers that connect them. Acyclic molecules are grouped by connectivity.
+Each group is assigned wholly to training, validation or test, preventing scaffold overlap
+between partitions within each population.
+The broad and favorable splits were assigned independently over their calculation-
+eligible pools, before applying the reference requirements. Those requirements then removed
+molecules within each partition, giving the memberships in Table 1. Each model is trained,
+selected and evaluated only within its own population’s split, and the two populations are
+reported separately.
+16
+
+
+2.4
+Learning Objective and Model Selection
+To test how the choice of supervision affects the adapted Hamiltonian, we train five special-
+ists and two joint models in each population. The specialists target ∆E(S1), ∆E(T1), f,
+the electric transition-moment magnitude and direction, or the magnetic transition-moment
+magnitude and direction.
+Their supervised properties establish target-specific accuracy,
+while their predictions on the remaining properties test how the learned corrections transfer,
+with PPP providing the common untrained baseline.
+To combine targets with different units, we divide each residual by a scale derived from
+the training partition before squaring it,
+ek =
+byk −yk
+sk
+2
+,
+(10)
+where byk and yk are the predicted and reference values, and sk is fixed PPP’s training-set
+root-mean-square (RMS) error for target k, subject to a small numerical floor. Each scalar
+specialist minimizes its target’s normalized error.
+The electric and magnetic specialists
+weight magnitude and direction errors equally when both terms are available. The direction
+term is included only when the reference axis is resolved. Direction errors are normalized by
+fixed PPP’s training-set RMS deviation from perfect axis agreement.
+Joint supervision asks whether one adapted Hamiltonian can describe several properties
+together. The joint optical–spin objective averages six groups: ∆E(S1), f, ∥µ∥and ∥m∥,
+|Req|, |gabs| and ∆EST:
+Ljoint = 1
+6
+
+e∆E(S1) + ef + e∥µ∥+ e∥m∥
+2
++ e|Req| + e|gabs| + e∆EST
+
+,
+(11)
+∥µ∥and ∥m∥share one group’s weight.
+The joint optical model, referred to below as
+the optical-only joint model, omits the ∆EST group and averages the remaining five.
+Supervising ∆EST constrains ∆E(T1) without introducing an independently weighted T1
+term; only the T1 specialist supervises that energy directly.
+17
+
+
+Gradients pass through the electronic calculation to the learned Hamiltonian correc-
+tions. The converged RHF self-consistency condition is differentiated implicitly.34–36 The
+CIS excitation energies and selected singlet eigenvector are differentiated using first-order
+perturbation theory.37 The singlet eigenpair derivatives enter PyTorch automatic differenti-
+ation38 through a custom backward operation.45 Including the eigenvector response allows
+transition-property errors, as well as errors in ∆E, to inform the Hamiltonian corrections.
+The MACE encoder remains frozen; training updates the feature projections and readouts.
+We use Adam at a constant learning rate of 10-3 for twenty epochs. An epoch is one pass
+through the training partition; a checkpoint stores the learned parameters at a given stage of
+training. All fourteen models are evaluated with magnetic transition moments taken about
+the full-molecule center of mass. The magnetic specialist and both joint models use refer-
+ence targets evaluated at that origin. The other specialist objectives are independent of this
+choice of origin.
+We evaluate the full validation partition after every epoch, including initialization, and
+select the checkpoint with the lowest mean score. Specialists use their normalized validation
+objective. Joint models retain the training objective’s property groups but replace native-
+unit error in |gabs| with a normalized squared logarithmic residual, flooring predicted and
+reference magnitudes at 10-5 before taking logarithms. This assesses proportional agreement
+across the wide range of dissymmetry magnitudes.
+For each metric, we compare models on the same molecules and report MAE in native
+units unless a logarithmic scale is stated. We report Pearson r alongside MAE. Finite nonpos-
+itive T1 predictions remain in the error statistics and are counted separately. Sections S7–S8
+describe training, checkpoint selection and failure handling.
+18
+
+
+3
+Results
+3.1
+Favorable Regime: π-Like S1 Transitions
+The favorable population tests the adapted Hamiltonian where the reference S1 transition
+has high local-π character. To compare all models consistently, the comparison is restricted
+to molecules for which every model yields accepted predictions for all properties being com-
+pared. A calculation is rejected if the self-consistent-field (SCF) procedure fails to converge
+or if the two lowest excited states are too close in energy within either the singlet or the
+triplet sector. In the favorable population, all rejections are due to near-degeneracy. Thus, if
+a fixed PPP calculation is rejected, the molecule is excluded from the common set even if the
+adapted calculation succeeds. This retains 884 of the 886 favorable test molecules (99.8%).
+Among the scalar properties, only |gabs| is evaluated on a subset of the common test set.
+Near zero, rounding in the printed transition vectors can account for the entire discrepancy
+between the prediction and the reference. Therefore, only molecules whose reference |gabs|
+is at least three times the propagated rounding uncertainty are retained.
+This criterion
+retains 694 of the 884 molecules for dissymmetry comparisons. Comparisons of transition-
+moment directions apply the additional resolution criteria described in Section 2.3, and the
+corresponding molecule counts are reported separately. SI Table S5 gives a breakdown of
+calculation failures and the number of molecules included in each comparison.
+Each specialist is trained on a single target to assess how accurately the adapted Hamilto-
+nian can predict that property. All five specialists improve on fixed PPP for their supervised
+targets (Fig. 3), with the largest gains in excitation energies. The S1 specialist reduces the
+MAE from 0.336 to 0.060 eV, and the T1 specialist reduces it from 0.702 to 0.041 eV. Because
+the remaining properties receive no direct supervision, they provide a test of whether these
+gains transfer across properties.
+Each correction changes the Hamiltonian used to calculate all properties. Therefore, im-
+proving the supervised target may also affect properties excluded from the training objective.
+19
+
+
+1.5
+3.0
+4.5
+6.0
+Reference
+1.5
+3.0
+4.5
+6.0
+Prediction
+a
+S1 specialist
+S1 / eV
+MAE 0.336
+r 0.887
+MAE 0.060
+r 0.990
+1.5
+3.0
+4.5
+Reference
+1.5
+3.0
+4.5
+Prediction
+b
+T1 specialist
+T1 / eV
+MAE 0.702
+r 0.914
+MAE 0.041
+r 0.994
+0.0
+1.5
+3.0
+Reference
+0.0
+1.5
+3.0
+Prediction
+c
+Oscillator specialist
+f (a.u.)
+MAE 0.188
+r 0.901
+MAE 0.075
+r 0.983
+0.0
+2.5
+5.0
+7.5
+Reference
+0.0
+2.5
+5.0
+7.5
+Prediction
+d
+Electric specialist
+|μ| / e a0
+MAE 0.543
+r 0.859
+MAE 0.256
+r 0.960
+0.0
+2.5
+5.0
+7.5
+Reference
+0.0
+2.5
+5.0
+7.5
+Prediction
+e
+Magnetic specialist
+|m| / μB
+MAE 0.284
+r 0.797
+MAE 0.224
+r 0.869
+0.0
+0.5
+1.0
+Minimum |cos|
+0.0
+0.5
+1.0
+Fraction of molecules
+f
+Median |cos|
+SHINE-PPP
+Fixed PPP
+μ
+0.998
+0.993
+m
+0.993
+0.989
+Moment direction
+Fixed PPP
+SHINE-PPP
+Figure 3: Target-specific predictions of the five favorable population specialists.
+Panels
+show ∆E(S1), ∆E(T1), f and ∥µ∥and ∥m∥against their references. Teal filled points show
+SHINE-PPP specialist predictions and orange open circles show fixed PPP on the same
+molecules. Matching scalar-panel annotations give each method’s MAE and Pearson r; n
+is the evaluation count. Panel f compares electric and magnetic direction agreement: teal
+curves show the specialists and orange curves show fixed PPP on the same molecules; solid
+lines indicate µ and dashed lines indicate m. The horizontal axis is the minimum absolute
+direction cosine with the reference, and the vertical axis is the fraction of molecules reaching
+that value. The table gives specialist and fixed-PPP median absolute cosines. Scalar panels
+use the common 884-molecule evaluation set; direction curves retain 884 electric and 771
+magnetic comparisons after the resolution masks.
+20
+
+
+Fig. 4 evaluates each specialist across both its supervised and unsupervised properties. This
+comparison shows that supervision of either excitation energy also improves the other. The
+T1 specialist lowers MAE in ∆E(S1) from 0.336 to 0.109 eV, and the S1 specialist lowers
+MAE in ∆E(T1) from 0.702 to 0.121 eV. Both nevertheless worsen ∥m∥error, from 0.284 µB
+to 0.319 and 0.303 µB, respectively. In contrast, electric and f supervision lower the error
+in ∥m∥but increase both errors in ∆E, as does supervision of ∥m∥. Thus, target accuracy
+does not imply an improvement in every property of the shared Hamiltonian.
+Figure 4: Favorable specialist accuracy transfers differently across properties. Rows show
+separately supervised models and columns show their supervised and unsupervised proper-
+ties. Cells give MAE and its ratio to fixed PPP on the same molecules. All columns use the
+common 884-molecule favorable evaluation set, except log10 |gabs| (694 molecules). Accepted
+finite zero or negative triplet predictions remain included.
+The specialist trade-offs motivate a cross-examination with the joint supervision of opti-
+cal properties and ∆EST within one adapted Hamiltonian. Consequently, Figure 5a compares
+the two joint models with fixed PPP and the specialist trained for each target. The joint
+optical–spin model reduces MAE relative to fixed PPP for ∆E(S1), ∆E(T1), f, ∥µ∥and
+∥m∥, reaching energy MAEs of 0.127, 0.118 and 0.105 eV for ∆E(S1), ∆E(T1) and ∆EST,
+respectively.
+For each specialist target, its error lies between fixed PPP and the corre-
+sponding specialist. The remaining specialist advantage is small for the transition-moment
+21
+
+
+magnitudes, larger for f, and largest for the excitation energies.
+Comparing the two joint objectives, optical-spin and optical-only, shows how this balance
+depends on the supervision of ∆EST. The optical-only model achieves a lower ∆E(S1) error,
+but its ∆E(T1) and ∆EST MAEs are 0.534 and 0.513 eV, compared with 0.118 and 0.105
+eV for optical–spin training. Thus, optical-only training improves the triplet energy relative
+to fixed PPP but worsens the singlet–triplet gap. Neither favorable joint model produces a
+nonpositive ∆E(T1) value in the common set.
+The gains in energies and transition-moment magnitudes do not extend to dissymmetry:
+the joint optical–spin model’s logarithmic dissymmetry MAE is slightly higher than fixed
+PPP, at 0.684 versus 0.677 dex. For a more detailed view, SI Figure S8 provides individual
+predictions and transition-moment direction comparisons, while Section S9 examines the ef-
+fect of gap supervision. SI Tables S6–S7 provide MAEs and Pearson correlations for energies,
+moment magnitudes, f and |gabs| across all favorable models.
+22
+
+
+0
+0.25
+0.50
+0.75
+1.00
+1.25
+0.336
+0.113
+0.127
+0.060
+0.702
+0.534
+0.118
+0.041
+0.430
+0.513
+0.105
+0.188
+0.095
+0.110
+0.075
+0.543
+0.243
+0.270
+0.256
+0.284
+0.204
+0.231
+0.224
+0.677
+0.645
+0.684
+0
+0.25
+0.50
+0.75
+1.00
+0.383
+0.143
+0.136
+0.098
+0.812
+0.130
+0.056
+0.559
+0.127
+0.170
+0.097
+0.103
+0.097
+0.580
+0.319
+0.330
+0.320
+0.328
+0.236
+0.236
+0.241
+0.820
+0.770
+0.773
+2.25
+3.25
+1.823
+1.806
+Colored numbers: MAE in the indicated units
+a
+Favorable population
+ΔE(S1)
+(eV)
+ΔE(T1)
+(eV)
+ΔEST
+(eV)
+f
+(a.u.)
+‖μ‖
+(e a0)
+‖m‖
+(μB)
+log10 |gabs|
+(dex)
+MAE / fixed-PPP MAE
+b
+Broad population
+ΔE(S1)
+(eV)
+ΔE(T1)
+(eV)
+ΔEST
+(eV)
+f
+(a.u.)
+‖μ‖
+(e a0)
+‖m‖
+(μB)
+log10 |gabs|
+(dex)
+MAE / fixed-PPP MAE
+Fixed PPP
+Joint optical
+Joint optical–spin
+Specialist
+Figure 5: Joint supervision balances target-specific accuracies in the favorable (a) and broad
+(b) populations. Errors are divided by fixed PPP’s MAE on the same molecules: 1 denotes
+baseline accuracy, and values below 1 indicate improvement. Each property uses separate
+horizontal lanes for fixed PPP, joint optical, joint optical–spin and specialist models. Colored
+numbers give MAE in the native units displayed with the property label at right; marker
+positions show the ratio to fixed PPP. Each specialist marker identifies the model trained
+on that property. Comparisons use 884 favorable and 3,432 broad molecules, with 694 and
+2,991, respectively, for log10 |gabs|.
+23
+
+
+3.2
+Broad Regime: Bright, Resolved S1 Transitions
+The broad population extends the evaluation to a wider range of reference S1 local-π char-
+acter. It retains the brightness and resolution criteria of Section 2.3 and includes molecules
+across the full range of character allowed by those criteria. Models for the broad population
+are trained separately on its training set and evaluated on its held-out test molecules. Ap-
+plying the same evaluation protocol as in the favorable population retains 3,432 of the 3,436
+broad test molecules (99.9%). Of these, 2,991 pass the precision screen and are retained for
+dissymmetry comparisons.
+To test whether the gains from dedicated supervision extend to the broad population,
+we compare the five specialists’ predictions with those of fixed PPP (Fig. 6). Each specialist
+reduces the MAE for its supervised target.
+As in the favorable population, the largest
+proportional reductions are for ∆E, and the smallest is for ∥m∥.
+Cross-property transfer remains dependent on the target of supervision (Fig. 7). The
+S1 specialist slightly lowers ∥m∥MAE from 0.328 to 0.323 µB, whereas the T1 specialist
+increases it to 0.339 µB; the magnetic specialist worsens accuracy for both ∆E(S1) and
+∆E(T1). In contrast, the electric specialist improves both ∆E and ∥m∥: MAE in ∆E(S1)
+falls from 0.383 to 0.200 eV, MAE in ∆E(T1) from 0.812 to 0.661 eV, and ∥m∥MAE from
+0.328 to 0.252 µB. However, its MAE in ∆EST rises from 0.559 to 0.728 eV, showing that
+lower errors in the individual energies can coexist with a less accurate ∆EST.
+Comparing the broad joint models with the dedicated specialists shows how much target-
+specific accuracy joint supervision retains (Fig. 5b). The broad joint optical–spin model has
+lower errors than fixed PPP on all five specialist targets. Its ∆E(S1), ∆E(T1), ∥µ∥and f
+errors remain above those of the corresponding specialists, while its ∥m∥error is slightly
+lower than that of the magnetic specialist (0.236 versus 0.241 µB). Notably, unlike in the
+favorable population, logarithmic dissymmetry also improves relative to fixed PPP, with
+MAE decreasing from 0.820 to 0.773 dex.
+The importance of gap supervision becomes more pronounced in the broad population.
+24
+
+
+1.5
+3.0
+4.5
+6.0
+Reference
+1.5
+3.0
+4.5
+6.0
+Prediction
+a
+S1 specialist
+S1 / eV
+MAE 0.383
+r 0.849
+MAE 0.098
+r 0.976
+1.5
+3.0
+4.5
+Reference
+1.5
+3.0
+4.5
+Prediction
+b
+T1 specialist
+T1 / eV
+MAE 0.812
+r 0.911
+MAE 0.056
+r 0.989
+0.0
+1.5
+3.0
+4.5
+Reference
+0.0
+1.5
+3.0
+4.5
+Prediction
+c
+Oscillator specialist
+f (a.u.)
+MAE 0.170
+r 0.780
+MAE 0.097
+r 0.911
+0.0
+2.5
+5.0
+7.5
+Reference
+0.0
+2.5
+5.0
+7.5
+Prediction
+d
+Electric specialist
+|μ| / e a0
+MAE 0.580
+r 0.745
+MAE 0.320
+r 0.883
+0
+2
+4
+6
+Reference
+0
+2
+4
+6
+Prediction
+e
+Magnetic specialist
+|m| / μB
+MAE 0.328
+r 0.599
+MAE 0.241
+r 0.768
+0.0
+0.5
+1.0
+Minimum |cos|
+0.0
+0.5
+1.0
+Fraction of molecules
+f
+Median |cos|
+SHINE-PPP
+Fixed PPP
+μ
+0.992
+0.973
+m
+0.949
+0.919
+Moment direction
+Fixed PPP
+SHINE-PPP
+Figure 6: Target-specific predictions of the five broad specialists.
+Panels show ∆E(S1),
+∆E(T1), f and ∥µ∥and ∥m∥against their references. Teal filled points show specialist
+predictions and orange open circles show fixed PPP on the same molecules. Matching scalar-
+panel annotations give each method’s MAE and Pearson r; n is the evaluation count. Panel
+f compares electric and magnetic direction agreement: teal curves show the specialists and
+orange curves show fixed PPP on the same molecules; solid lines indicate µ and dashed
+lines indicate m. The horizontal axis is the minimum absolute direction cosine with the
+reference, and the vertical axis is the fraction of molecules reaching that value. The table
+gives specialist and fixed-PPP median absolute cosines. Scalar panels use the common 3,432-
+molecule evaluation set; direction curves retain 3,432 electric and 3,151 magnetic comparisons
+after the resolution masks.
+25
+
+
+Figure 7: Broad specialist transfer depends on the supervised observable. Rows show the five
+specialists and columns their supervised and unsupervised properties. Cells give MAE and
+its ratio to paired fixed PPP. All columns use the common 3,432-molecule broad evaluation
+set, except log10 |gabs| (2,991 molecules). Accepted finite zero or negative triplet predictions
+remain included.
+The optical-only joint model has nearly the same error in ∆E(S1) as the joint optical–
+spin model, but its error in ∆E(T1) reaches 1.823 eV, compared with 0.130 eV for joint
+optical–spin training and 0.812 eV for fixed PPP. The optical-only model also produces 291
+nonpositive ∆E(T1) values in the common set, compared with none for the joint optical–spin
+model. These results show that similar singlet accuracy can conceal substantially different
+triplet predictions.
+Individual joint optical–spin predictions and transition-moment direction comparisons
+are provided in SI Figure S9, with MAEs and Pearson correlations across all models in SI
+Tables S8–S9. Additional analysis of how prediction errors vary with reference S1 local-π
+character is provided in SI Section S11.
+26
+
+
+4
+Discussion
+The results show that changing the training objective changes which properties the adapted
+Hamiltonian predicts most accurately. We next examine how the joint optical–spin model
+modifies the PPP interactions, before considering the limitations imposed by the electronic
+model.
+4.1
+Environment Dependence of the Learned Corrections
+The readouts allow the PPP corrections to depend on local atomic environments.
+This
+flexibility does not, by itself, establish whether the trained model distinguishes individual
+sites and pairs or mainly applies shared shifts within each molecule. We therefore examine
+the balance between molecular shifts and within-molecule variation in the joint optical–
+spin model. For example, C–C hopping could increase by approximately 10% throughout
+molecule A and 20% throughout molecule B, while varying little among pairs within either
+molecule.
+A wider distribution around each molecule’s average would indicate stronger
+differentiation among its local environments. We quantify the molecular shift by the mean
+fractional correction and the within-molecule variation by its population standard deviation.
+The analysis uses the 884 favorable evaluation molecules and focuses on carbon sites
+and adjacent C–C pairs, which account for 83.0% of sites and 76.5% of adjacent pairs in
+this set. Adjacent pairs are those coupled by a nonzero baseline hopping. To compare C–C
+intersite corrections at the same distance, the correction map is evaluated at a common
+separation of 1.375 Å while holding the learned outputs fixed. This removes the explicit
+distance dependence of the map while retaining the environmental information encoded in
+those outputs.
+Figure 8 compares molecular shift with within-molecule variation for the 880 molecules
+retained for the parameter analysis, each containing at least four carbon sites and three
+adjacent C–C pairs. Table 2 summarizes the two quantities for each parameter type.
+27
+
+
+Figure 8: Molecular shift and within-molecule variation in the joint optical–spin model. The
+880 favorable test molecules retained for the parameter analysis have at least four carbon
+sites and three C–C adjacent pairings.
+Each point summarizes carbon on-site repulsion
+or C–C hopping/intersite corrections: absolute molecular mean on the horizontal axis and
+population standard deviation on the vertical axis. The diagonal marks equality. Orange
+points identify KAVHUL. Its C–C hopping bars have mean +12.21% and SD 4.69%; the
+line and band show these quantities. C–C intersite corrections use 1.375 Å with raw learned
+outputs held fixed.
+Table 2: Molecular shift and within-molecule variation in the joint optical–spin model. En-
+tries give separate medians over the 880 molecules. The final column divides median variation
+by the absolute median shift; it is not the median of per-molecule ratios. C–C intersite cor-
+rections are evaluated at 1.375 Å.
+Parameter
+Molecular shift (%) Within-molecule
+variation (%)
+Variation / |shift|
+C–C hopping
++11.57
+2.85
+0.25
+Carbon on-site repulsion
+-7.42
+8.93
+1.20
+C–C intersite interaction
++3.47
+11.03
+3.18
+Within-molecule variation is comparable to the magnitude of the molecular shift for
+carbon on-site repulsion and about three times larger for C–C intersite interactions. The
+learned corrections therefore do more than shift each molecule’s parameters together: they
+differentiate carbon sites and C–C pairs within the same molecule. C–C hopping shows a dif-
+ferent balance. Its median molecular shift of +11.57% dominates its median within-molecule
+28
+
+
+variation of 2.85%, indicating a predominantly shared increase with a smaller contribution
+from local differentiation. Taken together, these patterns show that the extent of local adap-
+tation depends on the interaction being corrected. Section S12 provides the distributions by
+baseline type.
+4.2
+Limitations and Outlook
+The learned corrections operate within the existing electronic description of PPP. The bench-
+mark measures agreement with TDA for bright, eligible transitions. It leaves open how the
+model performs relative to experimental observables or on weak and dark transitions. Within
+this benchmark, the orbital basis and excited-state configuration space also limit what pa-
+rameter adaptation can achieve. These restrictions motivate extending the approach to a
+richer valence Hamiltonian and an electronic treatment that includes excitations beyond
+singles.
+To test whether a larger valence basis improves the adapted predictions, SHINE could be
+coupled to a Hamiltonian such as INDO/S, the intermediate neglect of differential overlap
+method for spectroscopy, whose valence basis includes s and p orbitals on first-row heavy
+atoms and whose Hamiltonian retains one-center exchange integrals.46 Tight-binding ap-
+proaches with excited-state treatments, such as TD-DFTB47 and simplified Tamm–Dancoff
+extended tight binding,48 offer additional potential hosts.
+A larger valence basis would make more orbitals available for excitation, but capturing
+double and higher excitations would also require an excited-state treatment beyond CIS.
+These excitations can affect individual states and singlet–triplet ordering. Examples include
+the low-lying 21Ag state of polyenes49 and the inverted ∆EST.9 The corrections modify
+the Hamiltonian, allowing the same readouts, in principle, to be coupled to a correlated
+calculation in the same π space.
+Such an extension builds on correlated configuration-
+interaction treatments of PPP applied to low-lying singlet states and optical absorption in
+polyacenes.20 Bedogni et al.50 also used PPP to examine how excitations beyond singles affect
+29
+
+
+singlet–triplet ordering in cycl[3.3.3]azine.51 A correlated baseline could describe doubly
+excited states and correlation contributions to the ∆EST explicitly, reducing the need for
+parameter corrections to compensate for omitted correlation. However, the remaining π-
+space and Hamiltonian approximations could still require effective-parameter corrections.
+Furthermore, the cost of correlated methods grows steeply with the number of π sites, which
+bounds the systems that can be trained through them.
+5
+Conclusion
+SHINE constructs rotation-invariant descriptors of local atomic environments from frozen
+MACE features and uses Kolmogorov–Arnold network readouts to map them to bounded
+corrections to the PPP Hamiltonian. During training, gradients from errors in the predicted
+excited-state properties pass through the RHF and CIS calculations to update the readouts.
+On molecular scaffolds excluded from training, all five specialists improved their super-
+vised scalar targets relative to fixed PPP in both FORMED populations, with the largest
+gains in S1 and T1 excitation energies. Transfer to other observables varied with the tar-
+get. Joint optical–spin supervision lowered errors in excitation energies, the singlet–triplet
+gap, oscillator strength, and electric and magnetic transition moment magnitudes within
+one adapted Hamiltonian per population. In the broad population, including the gap in the
+training objective reduced the T1 MAE from 1.823 to 0.130 eV compared with optical-only
+training. Logarithmic dissymmetry improved in the broad population and worsened slightly
+in the favorable population.
+The learned corrections also varied by interaction. In the favorable joint model, C–C
+hopping showed a predominantly shared increase within each molecule, while carbon on-
+site repulsion and C–C intersite interactions showed appreciable variation among sites and
+pairs. These results establish the gains from adapting PPP for bright transitions in closed-
+shell conjugated molecules within the FORMED benchmark.
+A larger orbital basis and
+30
+
+
+an excited-state treatment beyond CIS would test whether the same approach can improve
+predictions for a wider range of transitions.
+Supporting Information
+Descriptor and readout definitions, transition-moment conventions and precision criteria,
+dataset curation and scaffold splits, training and validation details, model comparisons and
+calculation failures, excitation-character analysis, and learned-parameter corrections (PDF).
+Competing Interests
+The authors declare no competing interests.
+Data and Code Availability
+The code, trained models and supporting numerical data will be made publicly available
+through a GitHub repository upon journal submission.
+Acknowledgements
+I.A.E. and J.T.B. acknowledge the Alberta Machine Intelligence Institute (Amii) for support.
+J.T.B. acknowledges the Canadian Institute for Advanced Research for a CIFAR AI chair
+at Amii, the Natural Sciences and Engineering Research Council of Canada (RG-PIN 2026-
+06971 and DGECR 2026-00123), and the University of Alberta Faculty of Science. This
+research was enabled in part by computational support provided by the BC DRI Group and
+the Digital Research Alliance of Canada (alliancecan.ca).
+31
+
+
+Declaration of AI Tools Usage
+The authors used Claude (Anthropic) and Codex (OpenAI) to assist with manuscript revision
+and the development of scripts used to generate figures. The authors reviewed the revised
+text and figures and take responsibility for the final manuscript.
+References
+(1) Kasha, M. Characterization of Electronic Transitions in Complex Molecules. Discus-
+sions of the Faraday Society 1950, 9, 14–19.
+(2) Caricato, M. A Perspective on the Simulation of Electronic Circular Dichroism and
+Circularly Polarized Luminescence Spectra in Chiral Solid Materials. The Journal of
+Physical Chemistry A 2024, 128, 1197–1206.
+(3) Li, H.; Long, D.; Yuan, L.; Wang, Y.; Tian, Y.; Wang, X.; Mo, F. Decoupled Peak Prop-
+erty Learning for Eﬀicient and Interpretable Electronic Circular Dichroism Spectrum
+Prediction. Nature Computational Science 2025, 5, 234–244, ECDFormer; published
+online 3 January 2025.
+(4) Jiang, Y.; Chen, L.; Shi, R.; Bae, L.; Ling, Z.; Kim, D. H.; Zhu, T.; Yang, Y.
+Parity-equivariant prediction of conformer-resolved electronic circular dichroism spectra
+accelerates absolute configuration assignment. 2026; https://arxiv.org/abs/2608.
+21892v2, Version 2, revised 26 October 2026.
+(5) Elayan, I. A.; Castro-Miyashiro, J. D.; Blaskovits, J. T. Graph Neural Networks for Ac-
+celerated Prediction of Excited-State Properties in Transition-Metal Complexes. 2026;
+ChemRxiv preprint, version 1.
+(6) Zou, Z.; Zhang, Y.; Liang, L.; Wei, M.; Leng, J.; Jiang, J.; Luo, Y.; Hu, W. A Deep
+32
+
+
+Learning Model for Predicting Selected Organic Molecular Spectra. Nature Computa-
+tional Science 2023, 3, 957–964, DetaNet.
+(7) Uceda, R. G.; Míguez-Lago, S.; Cruz, C. M.; Pérez-Cañedo, B.; Gijón, A.; Álvarez de
+Cienfuegos, L.; Mota, A. J.; Miguel, D.; Cuerva, J. M. Artificial Intelligence Predic-
+tions in Huge Chemical Spaces: Chiroptical Properties of [6]-Helicene Family. Advanced
+Science 2026, 13, e74715.
+(8) Ehrmaier, J.;
+Rabe, E. J.;
+Pristash, S. R.;
+Corp, K. L.;
+Schlenker, C. W.;
+Sobolewski, A. L.; Domcke, W. Singlet–Triplet Inversion in Heptazine and in Poly-
+meric Carbon Nitrides. The Journal of Physical Chemistry A 2019, 123, 8099–8108.
+(9) de Silva, P. Inverted Singlet–Triplet Gaps and Their Relevance to Thermally Activated
+Delayed Fluorescence. The Journal of Physical Chemistry Letters 2019, 10, 5674–5679.
+(10) Zeng, W.; Zhong, C.; Bronstein, H.; Plasser, F. Understanding and Tuning Singlet–
+Triplet (S1–T1) Energy Gaps in Planar Organic Chromophores. Angewandte Chemie
+International Edition 2025, 64, e202502485.
+(11) Kuhn, H. A Quantum-Mechanical Theory of Light Absorption of Organic Dyes and
+Similar Compounds. Journal of Chemical Physics 1949, 17, 1198–1212.
+(12) Garcia-Alvarez, J. C.; Gozem, S. Absorption Intensities of Organic Molecules from
+Electronic Structure Calculations versus Experiments: The Effect of Solvation, Method,
+Basis Set, and Transition Moment Gauge. Journal of Chemical Theory and Computation
+2024, 20, 7227–7243.
+(13) Uceda, R. G.; Cruz, C. M.; Míguez-Lago, S.; Álvarez de Cienfuegos, L.; Longhi, G.;
+Pelta, D. A.; Novoa, P.; Mota, A. J.; Cuerva, J. M.; Miguel, D. Can Magnetic Dipole
+Transition Moment Be Engineered? Angewandte Chemie International Edition 2024,
+63, e202316696.
+33
+
+
+(14) Blaskovits, J. T.; Garner, M. H.; Corminboeuf, C. Symmetry-Induced Singlet–Triplet
+Inversions in Non-Alternant Hydrocarbons. Angewandte Chemie International Edition
+2023, 62, e202218156.
+(15) Garner, M. H.; Blaskovits, J. T.; Corminboeuf, C. Double-Bond Delocalization in
+Non-Alternant Hydrocarbons Induces Inverted Singlet–Triplet Gaps. Chemical Science
+2023, 14, 10458–10466.
+(16) Blaskovits, J. T.; Corminboeuf, C.; Garner, M. H. Singlet–Triplet Inversions in
+Through-Bond Charge-Transfer States. The Journal of Physical Chemistry Letters
+2024, 15, 10062–10067.
+(17) Pariser, R.; Parr, R. G. A Semi-Empirical Theory of the Electronic Spectra and Elec-
+tronic Structure of Complex Unsaturated Molecules. I. The Journal of Chemical Physics
+1953, 21, 466–471.
+(18) Pariser, R.; Parr, R. G. A Semi-Empirical Theory of the Electronic Spectra and Elec-
+tronic Structure of Complex Unsaturated Molecules. II. The Journal of Chemical
+Physics 1953, 21, 767–776.
+(19) Pople, J. A. Electron Interaction in Unsaturated Hydrocarbons. Transactions of the
+Faraday Society 1953, 49, 1375–1385.
+(20) Sony, P.; Shukla, A. Large-Scale Correlated Calculations of Linear Optical Absorption
+and Low-Lying Excited States of Polyacenes: Pariser–Parr–Pople Hamiltonian. Physical
+Review B 2007, 75, 155208.
+(21) Fabian, M. D.; Glaser, N.; Solomon, G. C. The PPP Model – A Minimum Viable
+Parametrisation of Conjugated Chemistry for Modern Computing Applications. Digital
+Discovery 2026, 5, 482–496.
+34
+
+
+(22) Jorner, K.; Pollice, R.; Lavigne, C.; Aspuru-Guzik, A. Ultrafast Computational Screen-
+ing of Molecules with Inverted Singlet–Triplet Energy Gaps Using the Pariser–Parr–
+Pople Semiempirical Quantum Chemistry Method. The Journal of Physical Chemistry
+A 2024, 128, 2445–2456, Coulson source revision: d4cab5e.
+(23) Hinze, J.; Beveridge, D. L. Parametrization of Semiempirical π-Electron Molecular
+Orbital Calculations. π Systems Containing Carbon, Nitrogen, Oxygen, and Fluorine.
+Journal of the American Chemical Society 1971, 93, 3107–3114.
+(24) Vargas-Hernández, R. A.; Jorner, K.; Pollice, R.; Aspuru-Guzik, A. Inverse Molecular
+Design and Parameter Optimization with Hückel Theory Using Automatic Differenti-
+ation. The Journal of Chemical Physics 2023, 158, 104801.
+(25) Zhou, G.; Lubbers, N.; Barros, K.; Tretiak, S.; Nebgen, B. Deep Learning of Dynami-
+cally Responsive Chemical Hamiltonians with Semiempirical Quantum Mechanics. Pro-
+ceedings of the National Academy of Sciences 2022, 119, e2120333119.
+(26) Xia, Y.; Thie, A.; Soon, J.; Barca, G. M. J. NN-xTB: Density Functional Accuracy at
+Semi Empirical Speed with Neural Network Extended Tight Binding. Nature Commu-
+nications 2026, 17, 7302.
+(27) Bannwarth, C.;
+Ehlert, S.;
+Grimme, S. GFN2-xTB—An Accurate and Broadly
+Parametrized Self-Consistent Tight-Binding Quantum Chemical Method with Multi-
+pole Electrostatics and Density-Dependent Dispersion Contributions. Journal of Chem-
+ical Theory and Computation 2019, 15, 1652–1671.
+(28) Suman, D.; Nigam, J.; Saade, S.; Pegolo, P.; Türk, H.; Zhang, X.; Chan, G. K.-L.;
+Ceriotti, M. Exploring the Design Space of Machine Learning Models for Quantum
+Chemistry with a Fully Differentiable Framework. Journal of Chemical Theory and
+Computation 2025, 21, 6505–6516.
+35
+
+
+(29) Cignoni, E.; Suman, D.; Nigam, J.; Cupellini, L.; Mennucci, B.; Ceriotti, M. Electronic
+Excited States from Physically Constrained Machine Learning. ACS Central Science
+2024, 10, 637–648.
+(30) Juergens, D.; Stöhr, M.; Hillers-Bendtsen, A. E.; Fajen, O. J.; Martínez, T. J. Latent
+Unified Smooth Hamiltonians for Excited State Chemistry. 2026; https://arxiv.org/
+abs/2609.01871v1, Version 1 preprint.
+(31) Coxson, A.; Omar, Ö. H.; del Cueto, M.; Troisi, A. Predicting S1 TDDFT Energies
+from ZINDO Calculations Using Message-Passing ∆ML with Electronically Informed
+Descriptors. Journal of Chemical Theory and Computation 2026, 22, 1476–1490.
+(32) R., N.; Mondal, A. Enhancing the prediction of TADF emitter properties using ∆-
+machine learning: A hybrid semi-empirical and deep tensor neural network approach.
+The Journal of Chemical Physics 2025, 162, 144103.
+(33) Kovács, D. P.; Moore, J. H.; Browning, N. J.; Batatia, I.; Horton, J. T.; Pu, Y.;
+Kapil, V.; Witt, W. C.; Magdáu, I.-B.; Cole, D. J.; Csányi, G. MACE-OFF: Short-
+Range Transferable Machine Learning Force Fields for Organic Molecules. Journal of
+the American Chemical Society 2025, 147, 17598–17611.
+(34) Zhang, X.; Chan, G. K.-L. Differentiable Quantum Chemistry with PySCF for
+Molecules and Materials at the Mean-Field Level and Beyond. The Journal of Chemical
+Physics 2022, 157, 204801.
+(35) Stöhr, M.; Martínez, T. J. Semiempirical Quantum Chemistry in the Age of ab ini-
+tio Data and Differentiable Programming: I. Differentiable Molecular Orbital Theory.
+Journal of Chemical Theory and Computation 2026, 22, 869–880.
+(36) Athavale, V.; Kulichenko, M.; Fedik, N.; Fernandez-Alberti, S.; Niklasson, A. M. N.;
+Tretiak, S. Ground and Excited State Gradients with End-to-End Differentiable
+36
+
+
+Semiempirical Quantum Chemistry. The Journal of Chemical Physics 2026, 164,
+044123.
+(37) Greenbaum, A.; Li, R.-C.; Overton, M. L. First-Order Perturbation Theory for Eigen-
+values and Eigenvectors. SIAM Review 2020, 62, 463–482.
+(38) Paszke, A.; Gross, S.; Massa, F.; Lerer, A.; Bradbury, J.; Chanan, G.; Killeen, T.;
+Lin, Z.; Gimelshein, N.; Antiga, L.; Desmaison, A.; Kopf, A.; Yang, E.; DeVito, Z.;
+Raison, M.; Tejani, A.; Chilamkurthy, S.; Steiner, B.; Fang, L.; Bai, J.; Chintala, S.
+PyTorch: An Imperative Style, High-Performance Deep Learning Library. Advances in
+Neural Information Processing Systems. 2019.
+(39) Blaskovits, J. T.; Laplaza, R.; Vela, S.; Corminboeuf, C. Data-Driven Discovery of Or-
+ganic Electronic Materials Enabled by Hybrid Top-Down/Bottom-Up Design. Advanced
+Materials 2024, 36, 2305602, Published online in 2023; issue year 2024.
+(40) Liu, Z.; Wang, Y.; Vaidya, S.; Ruehle, F.; Halverson, J.; Soljačić, M.; Hou, T. Y.;
+Tegmark, M. KAN: Kolmogorov–Arnold Networks. International Conference on Learn-
+ing Representations. 2025.
+(41) Batatia, I.; Kovács, D. P.; Simm, G. N. C.; Ortner, C.; Csányi, G. MACE: Higher Order
+Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields.
+Advances in Neural Information Processing Systems. 2022; NeurIPS 2022.
+(42) Fuchs, F. B.; Worrall, D. E.; Fischer, V.; Welling, M. SE(3)-Transformers: 3D Roto-
+Translation Equivariant Attention Networks. Advances in Neural Information Process-
+ing Systems. 2020.
+(43) Liu, Z.; Ma, P.; Wang, Y.; Matusik, W.; Tegmark, M. Kolmogorov-Arnold Networks
+Meet Science. Physical Review X 2025, 15, 041051.
+37
+
+
+(44) Bemis, G. W.; Murcko, M. A. The Properties of Known Drugs. 1. Molecular Frame-
+works. Journal of Medicinal Chemistry 1996, 39, 2887–2893.
+(45) Xie, H.; Liu, J.-G.; Wang, L. Automatic Differentiation of Dominant Eigensolver and
+Its Applications in Quantum Physics. Physical Review B 2020, 101, 245139.
+(46) Ridley, J.; Zerner, M. An Intermediate Neglect of Differential Overlap Technique for
+Spectroscopy: Pyrrole and the Azines. Theoretica Chimica Acta 1973, 32, 111–134.
+(47) Niehaus, T. A.; Suhai, S.; Della Sala, F.; Lugli, P.; Elstner, M.; Seifert, G.; Frauen-
+heim, T. Tight-Binding Approach to Time-Dependent Density-Functional Response
+Theory. Physical Review B 2001, 63, 085108.
+(48) Grimme, S.; Bannwarth, C. Ultra-Fast Computation of Electronic Spectra for Large
+Systems by Tight-Binding Based Simplified Tamm-Dancoff Approximation (sTDA-
+xTB). The Journal of Chemical Physics 2016, 145, 054103.
+(49) Tavan, P.; Schulten, K. The Low-Lying Electronic Excitations in Long Polyenes: A
+PPP-MRD-CI Study. The Journal of Chemical Physics 1986, 85, 6602–6609.
+(50) Bedogni, M.; Giavazzi, D.; Di Maiolo, F.; Painelli, A. Shining Light on Inverted Singlet–
+Triplet Emitters. Journal of Chemical Theory and Computation 2024, 20, 902–913.
+(51) Leupin, W.; Wirz, J. Low-Lying Electronically Excited States of Cycl[3.3.3]azine, a
+Bridged 12π-Perimeter. Journal of the American Chemical Society 1980, 102, 6068–
+6075.
+38
+
+
+Supporting Information for “Learning to SHINE:
+Semiempirical Hamiltonians Informed by
+Machine-Learned Neighborhood Environments
+for Excited States”
+J. Diego Castro-Miyashiro,† Lavanya Sankaranarayanan,† Archit Gupta,† Ismael
+A. Elayan,† and J. Terence Blaskovits∗,†,‡
+†Department of Chemistry, University of Alberta, Edmonton, Alberta, Canada, T6G 2G2
+‡Alberta Machine Intelligence Institute, Edmonton, Alberta, Canada, T5J 1S5
+E-mail: jtblaskovits@ualberta.ca
+Contents
+List of Tables
+S3
+List of Figures
+S4
+S1
+Readout Contractions
+S5
+S1.1
+Encoder Features and Learned Projections . . . . . . . . . . . . . . . . .
+S5
+S1.2
+Pair Inputs . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S7
+S1.3
+Site Inputs
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S9
+S2
+Kolmogorov–Arnold Readout Construction
+S11
+S2.1
+Learned Connection Functions
+. . . . . . . . . . . . . . . . . . . . . . .
+S11
+S2.2
+From Descriptors to a Screening Output . . . . . . . . . . . . . . . . . .
+S11
+S2.3
+Spline Implementation and Initialization . . . . . . . . . . . . . . . . . .
+S13
+S2.4
+Rescaling and Screening of Intersite Coulomb Interactions . . . . . . . .
+S13
+S1
+
+
+S3
+Magnetic Transition Moments About the Molecular Centre of Mass
+S14
+S3.1
+Translation of Reference and PPP Moments . . . . . . . . . . . . . . . .
+S14
+S3.2
+Resolution of Magnetic Directions and Dissymmetry
+. . . . . . . . . . .
+S15
+S4
+The S1 Local-π Character Score
+S16
+S5
+Structural Coverage and Reference S1 Local-π Character
+S19
+S6
+Population Selection and Reference Criteria
+S20
+S7
+Training and Checkpoint Selection
+S22
+S7.1
+Loss Normalization . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S22
+S7.2
+Optimization . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S23
+S7.3
+Checkpoint Selection . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S23
+S8
+Failed Test Calculations and Comparison Sizes
+S24
+S8.1
+Failures and Comparison Sizes
+. . . . . . . . . . . . . . . . . . . . . . .
+S24
+S8.2
+Molecular Structures of Failed Cases . . . . . . . . . . . . . . . . . . . .
+S26
+S9
+Joint-Model Predictions and the Role of Gap Supervision
+S28
+S10 Full Cross-Property Comparisons
+S33
+S11 Prediction Errors Across Excitation Character
+S35
+S12 Learned Corrections by Baseline Group
+S37
+References
+S39
+S2
+
+
+List of Tables
+S1
+Pair inputs for atoms i and j. . . . . . . . . . . . . . . . . . . . . . . . . .
+S8
+S2
+Site inputs for atom i. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S10
+S3
+The score of two FORMED molecules, configuration by configuration. Kept
+S1 configurations in order of weight; c2 is the printed squared amplitude, the
+share is c2 over the kept total, and the contribution is c2(focc + fvirt)/2. The
+score is the sum of contributions divided by the sum of c2. The kept con-
+figurations carry 92.4% (KAVHUL) and 95.8% (KEQHET) of the printed
+weight. The π fractions are rounded to three decimals, so recomputed con-
+tributions can differ in the last digit. . . . . . . . . . . . . . . . . . . . . .
+S18
+S4
+Shared optimization settings for all fourteen models.
+. . . . . . . . . . . .
+S23
+S5
+Failed test calculations and evaluation populations (parts a–b) . . . . . . .
+S25
+S6
+Favorable all-model mean absolute errors. All models use the same 884
+molecules, except native and logarithmic unsigned dissymmetry (694
+molecules). Magnetic and derived quantities use the full-molecule centre
+of mass.
+Bold entries identify the lowest MAE in each column, using
+unrounded values.
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S33
+S7
+Favorable all-model Pearson correlations.
+All models use the same 884
+molecules, except native and logarithmic unsigned dissymmetry (694
+molecules). Magnetic and derived quantities use the full-molecule centre
+of mass. Bold entries identify the highest correlation in each column, using
+unrounded values.
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S34
+S8
+Broad all-model mean absolute errors.
+All models use the same 3,432
+molecules, except native and logarithmic unsigned dissymmetry (2,991
+molecules). Magnetic and derived quantities use the full-molecule centre
+of mass.
+Bold entries identify the lowest MAE in each column, using
+unrounded values.
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S34
+S9
+Broad all-model Pearson correlations.
+All models use the same 3,432
+molecules, except native and logarithmic unsigned dissymmetry (2,991
+molecules). Magnetic and derived quantities use the full-molecule centre
+of mass. Bold entries identify the highest correlation in each column, using
+unrounded values.
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S35
+S10
+Single-site corrections by baseline site type. Changes in on-site repulsion
+and explicit site energy across 884 favorable molecules evaluated with the
+epoch-5 COM joint optical–spin model. Each site contributes one observa-
+tion. Entries give the mean and 10th–90th percentiles. Site-type numerals
+denote π-electron contributions. The explicit site offset is bounded at ±5
+eV; the on-site fractional correction is bounded at ±100%. . . . . . . . . .
+S37
+S3
+
+
+List of Figures
+S1
+Readout inputs . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S6
+S2
+KAN readout construction . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S12
+S3
+Prescreening dissymmetry predictions
+. . . . . . . . . . . . . . . . . . . .
+S16
+S4
+Structural coverage and excitation character . . . . . . . . . . . . . . . . .
+S19
+S5
+Population-selection counts
+. . . . . . . . . . . . . . . . . . . . . . . . . .
+S20
+S6
+Effects of the reference criteria
+. . . . . . . . . . . . . . . . . . . . . . . .
+S21
+S7
+Structures of degenerate test cases
+. . . . . . . . . . . . . . . . . . . . . .
+S27
+S8
+Favorable joint optical–spin predictions . . . . . . . . . . . . . . . . . . . .
+S29
+S9
+Broad joint optical–spin predictions . . . . . . . . . . . . . . . . . . . . . .
+S30
+S10
+Favorable energy predictions . . . . . . . . . . . . . . . . . . . . . . . . . .
+S31
+S11
+Broad energy predictions . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+S32
+S12
+Errors across excitation character . . . . . . . . . . . . . . . . . . . . . . .
+S36
+S13
+Pair corrections by endpoint group . . . . . . . . . . . . . . . . . . . . . .
+S38
+S4
+
+
+The Supporting Information provides readout definitions, centre-of-mass magnetic meth-
+ods, population selection, reference-character analyses, training specifications, numerical fail-
+ure criteria and full model comparisons in twelve sections, ten tables and thirteen figures.
+S1
+Readout Contractions
+Fig. S1 shows how the four readouts turn atom-centred features into scalar inputs. Pair
+readouts compare two sites; site readouts summarize one site and its bonded π neighbours.
+We first define the learned projections, then construct the pair and site descriptors.
+S1.1
+Encoder Features and Learned Projections
+We use the frozen MACE-OFF23 large encoder2 to describe each retained π site and its
+surrounding molecular environment within a 5 Å cutoff. From the first interaction layer,
+we extract 224 channels for each angular order, ℓ= 0, 1, 2. These contain one, three and
+five components per channel, respectively, giving 2,016 feature components per atom. We
+retain the features at the PPP π sites. Before constructing the descriptors, we divide each
+feature channel by its root-mean-square (RMS) value over the training π sites and angular
+components, with a minimum scale of 10-8. Each channel uses one scale shared across its 2ℓ
++ 1 components, preserving its transformation under rotation. These feature-normalization
+scales are distinct from the target-error scales used in Section 2.4.
+Each readout has its own query/key projection weights and its own KAN. The encoder
+supplies features F(ℓ)i,c, with atom index i, channel c = 1, …, 224, and angular order ℓ= 0,
+1, 2. Learned linear projections combine the encoder channels into queries and keys:
+q(ℓ,h)
+i,d
+=
+224
+X
+c=1
+wQ,ℓ,h
+dc
+F(ℓ)
+i,c,
+k(ℓ,h)
+i,d
+=
+224
+X
+c=1
+wK,ℓ,h
+dc
+F(ℓ)
+i,c.
+(S1)
+S5
+
+
+a Pair inputs: compare two atomic environments
+Hopping and intersite Coulomb readouts
+Molecular sites
+Invariant comparisons
+KAN inputs
+4 heads × 8 channels per ℓ
+qi, ki
+qj, kj
+Frozen MACE-OFF23
+Learned Q/K projections
+i
+j
+Benzene (H omitted)
+Bond axis ˆuij
+Symmetrized query–key scores: 12 inputs (ℓ= 0, 1, 2)
+s(ℓ,h)
+ij
+∝a(ℓ,h)
+ij
++ a(ℓ,h)
+ji
+a(ℓ,h)
+ij
+= ∑
+d qi,d · kj,d
+Projections along the pair axis: ℓ= 1; 4 inputs
+p(1,h)
+ij
+∝∑
+d
+[
+(qi,d · ˆu)(kj,d · ˆu) + (qj,d · ˆu)(ki,d · ˆu)]
+Angular structure relative to the pair axis: ℓ= 2; 4 inputs
+p(2,h)
+ij
+∝∑
+d(qi,d + ki,d + qj,d + kj,d) · Y2(ˆu)
+Separation and fixed-PPP baseline: 2 inputs
+rij/(1.4 Å),
+t0
+ij/(5 eV) or γ0
+ij/(5 eV)
+xij
+s(0)
+s(1)
+p(1)
+s(2)
+p(2)
+r; t0 or γ0
+22 inputs
+Scores and probes are unchanged when i and j are exchanged.
+b Site inputs: describe one atomic environment
+Site-energy and on-site-repulsion readouts
+At site i
+qi, ki
+Mean bond geometry
+over bonded π neighbours
+¯ui = ⟨ˆuij⟩j∈N(i)
+¯Yi = ⟨Y2(ˆuij)⟩j∈N(i)
+⟨·⟩: arithmetic mean
+Geometric example
+in panel c
+Self-scores: 12 inputs (ℓ= 0, 1, 2)
+s(ℓ,h)
+i
+∝a(ℓ,h)
+ii
+Additional scalar information: ℓ= 0; 4 inputs
+σ(h)
+i
+∝∑
+d q(0,h)
+i,d
+Projection onto the mean bond direction: ℓ= 1; 4 inputs
+p(1,h)
+i
+∝∑
+d(qi,d + ki,d) · ¯ui
+Projection onto the mean angular structure: ℓ= 2; 4 inputs
+p(2,h)
+i
+∝∑
+d(qi,d + ki,d) · ¯Yi
+Fixed-PPP baseline: 1 input
+h0
+ii/(5 eV) or U 0
+i /(5 eV)
+xi
+s(0)
+Σq(0)
+s(1)
+p(1)
+s(2)
+p(2)
+h0
+ii or U 0
+i
+25 inputs
+Score/probe formulas omit only fixed normalization factors; the full definitions follow in Section S1.
+Each readout has its own projections and KAN. Here d = 1, . . . , 8 and h = 1, . . . , 4; order/head indices on q, k are omitted.
+Figure S1: Construction of the readout inputs. (a) Pair readouts combine query–key scores,
+pair-axis probes, separation and the baseline parameter into 22 invariant inputs. (b) Site
+readouts combine self-scores, scalar query sums, mean-geometry probes and the baseline
+parameter into 25 inputs. Bars show the KAN input order. Score and probe formulas omit
+fixed normalization factors; Tables S1–S2 and the equations below give the full definitions.
+S6
+
+
+c
+Local planes vary within a nonplanar π framework
+N(a): the three π neighbours of site a
+¯ua = 1
+3
+∑
+b∈N(a) ˆuab,
+ˆuab = (rb −ra)/∥rb −ra∥
+(a = i, j)
+i
+j
+Unsubstituted [6]helicene
+Illustrative geometry; H omitted
+Local bond directions
+Geometric summaries
+Site i
+Mean of unit bond vectors (dimensionless)
+∥¯ui∥= 0.030
+Second-order plane summary
+¯Yi̸ = 0
+Site j
+Mean of unit bond vectors (dimensionless)
+∥¯uj∥= 0.030
+Second-order plane summary
+¯Yj̸ = 0
+Local bond planes differ by 52◦.
+Zero denotes complete cancellation of bond directions; the second-order means retain local-plane orientation.
+Coloured disks indicate best-fit local bond planes; dashed double-ended axes indicate their normals.
+Figure S1 (continued). (c) In an illustrative [6]helicene geometry, two sites have small
+dimensionless mean bond-direction norms (0.030), while their local bond planes differ by
+52◦. Their second-order means retain the plane orientations. The geometry was optimized
+with MMFF94;1 H atoms are omitted.
+There are eight projected channels d = 1, …, 8 in each of four heads h = 1, …, 4. A query
+or key of order ℓhas 2ℓ+ 1 components. The query and key weights are learned separately
+and shared across molecules.
+Mixing channels within an angular order preserves their transformation under rotation.
+The contractions below therefore combine queries, keys and geometric probes into rotation-
+invariant scalar inputs.
+S1.2
+Pair Inputs
+The hopping readout acts on bonded pairs of π sites, the only pairs with a baseline hopping
+t0ij, and the screening readout on all pairs of π sites. Each receives the 22 inputs of Table S1.
+To construct the scores, we first contract the projected features:
+a(ℓ,h)
+ij
+=
+8
+X
+d=1
+q(ℓ,h)
+i,d
+· k(ℓ,h)
+j,d .
+(S2)
+S7
+
+
+Table S1: Pair inputs for atoms i and j.
+Inputs
+Name
+Description
+1–4
+ℓ= 0 score
+One symmetrized score per head for the scalar features: the
+average of atom i’s query contracted with atom j’s key and atom
+j’s query contracted with atom i’s key
+5–8
+ℓ= 1 score
+The same score for the ℓ= 1 features; it compares the
+directional environments of the two atoms, independently of the
+orientation of the pair
+9–12
+ℓ= 1 probe
+The ℓ= 1 queries of one atom and the keys of the other, each
+projected onto the pair axis, multiplied, and averaged over both
+orders
+13–16
+ℓ= 2 score
+The same score for the ℓ= 2 features
+17–20
+ℓ= 2 probe
+The sum of the ℓ= 2 queries and keys of both atoms, projected
+onto Y2(ˆuij), the five real second-order spherical harmonics of
+the pair axis in the component order of the MACE features,
+scaled so that |Y2(ˆu)| = 1
+21
+Separation
+Interatomic distance rij
+22
+Baseline
+Uncorrected hopping t0ij or intersite interaction γ0ij
+Each contraction sums over the angular components and eight projected channels.
+Queries and keys transform under the same orthogonal rotation, leaving their dot product
+unchanged.3
+The query and key weights differ, so aij need not equal aji. We average the two assignments
+to make the pair score independent of atom ordering:
+s(ℓ,h)
+ij
+= a(ℓ,h)
+ij
++ a(ℓ,h)
+ji
+2
+p
+8(2ℓ+ 1)
+.
+(S3)
+The denominator averages the two atom assignments and normalizes for the channel and
+angular-component counts. Four heads at three angular orders provide twelve scores, used
+directly without softmax or attention weighting.
+The probes supply the additional relationship to the pair axis. With ˆuij the unit vector
+from atom i to atom j, the ℓ= 1 probes are
+p(1,h)
+ij
+=
+1
+2
+√
+8
+8
+X
+d=1
+h
+(q(1,h)
+i,d
+· ˆuij)(k(1,h)
+j,d
+· ˆuij)
++ (q(1,h)
+j,d
+· ˆuij)(k(1,h)
+i,d
+· ˆuij)
+i
+,
+(S4)
+S8
+
+
+and the ℓ= 2 probes are
+p(2,h)
+ij
+=
+1
+2
+√
+8
+8
+X
+d=1
+
+q(2,h)
+i,d
++ k(2,h)
+i,d
++ q(2,h)
+j,d
++ k(2,h)
+j,d
+
+· Y2(ˆuij).
+(S5)
+Both probes preserve atom-exchange symmetry: reversing the pair axis changes the sign
+of both factors in the ℓ= 1 product, whereas Y2 is even in its argument.
+The separation and baseline, inputs 21 and 22, are divided by a typical bonded separation
+and by 5 eV:
+rij
+1.4 Å,
+t0
+ij
+5 eV
+or
+γ0
+ij
+5 eV.
+(S6)
+S1.3
+Site Inputs
+The site-energy and on-site-repulsion readouts receive the 25 inputs in Table S2.
+Their
+probes use the mean bond direction and mean second-order harmonic over the π neighbours
+N(i) connected by baseline hopping. Bonds to atoms outside the π system are excluded. For
+a nonempty neighbour set,
+¯ui =
+1
+|N(i)|
+X
+j∈N(i)
+ˆuij,
+¯Yi =
+1
+|N(i)|
+X
+j∈N(i)
+Y2(ˆuij).
+(S7)
+For a site with no π neighbour, both averages are zero.
+S9
+
+
+Table S2: Site inputs for atom i.
+Inputs
+Name
+Description
+1–4
+ℓ= 0 self-score
+Atom i’s scalar query contracted with its
+own scalar key, one per head
+5–8
+ℓ= 0 query sum
+The sum of atom i’s eight scalar queries,
+one per head
+9–12
+ℓ= 1 self-score
+The same self-score for the ℓ= 1 features
+13–16
+ℓ= 1 probe
+The sum of atom i’s ℓ= 1 queries and
+keys, projected onto the mean bond
+direction ¯ui
+17–20
+ℓ= 2 self-score
+The same self-score for the ℓ= 2 features
+21–24
+ℓ= 2 probe
+The sum of atom i’s ℓ= 2 queries and
+keys, projected onto the mean harmonic
+¯Y i
+25
+Baseline
+Uncorrected core diagonal h0ii
+(site-energy readout) or on-site repulsion
+U0i
+The self-scores, inputs 1–4, 9–12 and 17–20, and query sums, inputs 5–8, are
+s(ℓ,h)
+i
+=
+a(ℓ,h)
+ii
+p
+8(2ℓ+ 1)
+,
+σ(h)
+i
+= 1
+√
+8
+8
+X
+d=1
+q(0,h)
+i,d .
+(S8)
+The site probes need no pair symmetrization because the descriptor is centred on one
+atom. The probes, inputs 13–16 and 21–24, are
+p(1,h)
+i
+=
+1
+2
+√
+8
+8
+X
+d=1
+ q(1,h)
+i,d
++ k(1,h)
+i,d
+
+· ¯ui,
+(S9)
+p(2,h)
+i
+=
+1
+2
+√
+8
+8
+X
+d=1
+
+q(2,h)
+i,d
++ k(2,h)
+i,d
+
+· ¯Yi.
+(S10)
+The baseline, input 25, is
+h0
+ii
+5 eV
+or
+U 0
+i
+5 eV.
+(S11)
+The encoder features describe the local environment, while the probes supply its rela-
+tionship to the bonded π neighbours. For three coplanar bonds separated by 120◦, the mean
+S10
+
+
+direction vanishes but the second-order harmonic mean does not. The scalar query sum is
+included only in site readouts.
+S2
+Kolmogorov–Arnold Readout Construction
+We expand the two KAN layers for a C–C screening readout (Fig. S2), describe the spline
+implementation and initialization, and show how the screening output enters the intersite
+correction. Section S1 gives the descriptor definitions.
+S2.1
+Learned Connection Functions
+Each KAN connection applies a learned scalar function ϕ, consisting of a cubic B-spline
+expansion and a weighted SiLU term.4 In the implementation, only the spline input is
+compressed:
+ϕ(x) =
+X
+k
+ckBk(g(x)) + w SiLU(x),
+g(x) = 3 tanh(x/3).
+(S12)
+The cubic B-spline basis functions Bk are fixed, while their coeﬀicients ck and the SiLU
+weight w are learned separately for every connection in each layer and readout. Biases are
+added when connection outputs are summed at a node. The same connection-function form
+is used in both KAN layers.
+S2.2
+From Descriptors to a Screening Output
+For a C–C pair labelled C1–C2, let x12,d denote input d of the 22-component descriptor in
+Table S1. Each of four hidden units sums the transformed inputs and a learned bias:
+u12,a =
+22
+X
+d=1
+ϕ(1,screen)
+ad
+(x12,d) + β(1,screen)
+a
+,
+a = 1, . . . , 4.
+(S13)
+S11
+
+
+The second layer applies the same spline-plus-SiLU form, with its own coeﬀicients and
+weights, to each hidden value. It then sums the results with an output bias:
+zscreen
+12
+=
+4
+X
+a=1
+ϕ(2,screen)
+a
+ u12,a
+
++ β(2,screen)
+(S14)
+The same learned mapping applies to every pair, while its descriptor determines the
+output. This output enters the bounded Coulomb correction in Section 2.1.4 together with
+the adapted on-site repulsions and intersite distance.
+Figure S2: KAN mapping from a C–C pair descriptor to a screening output. The 22 inputs
+pass through four hidden units to one scalar output; inputs 3–21 are omitted from the dia-
+gram. Each connection applies its own learned cubic B-spline plus weighted-SiLU function,
+and each node sums its incoming values with a bias. Teal connections highlight one hidden
+unit. The second-layer curves illustrate harmonic-oscillator profiles. The lower strip illus-
+trates the spline and SiLU contributions with w = 0.5; the curves are schematic, not fitted
+functions. The output enters the bounded Coulomb update of Section 2.1.4.
+S12
+
+
+S2.3
+Spline Implementation and Initialization
+Each readout passes its inputs through two KAN layers, from the inputs to four hidden
+units and from these to one output. In the connection function defined above, the spline
+terms act on the compressed input g(x) = 3 tanh(x/3), which lies between −3 and 3, and
+the SiLU term acts on x itself. The spline basis is eight cubic B-splines on twelve uniform
+knots 1.2 apart, from −6.6 to 6.6; five knot intervals lie across the compressed range, and
+the outer basis functions extend mostly beyond it. The second layer is initialized to zero, so
+an untrained readout returns zero and the baseline Hamiltonian.
+S2.4
+Rescaling and Screening of Intersite Coulomb Interactions
+We construct the provisional intersite interaction eγij used in Section 2.1.4 in two steps.
+First, we rescale the baseline interaction γ0
+ij by the ratio of the Beveridge–Hinze interactions5
+evaluated with the updated and baseline on-site repulsions at the same intersite distance rij:
+bij = γBH(U ∗
+i , U ∗
+j , rij)
+γBH(U 0
+i , U 0
+j , rij)
+(S15)
+We then apply the screening correction from the pair readout zscreen
+ij
+:
+eγij = γ0
+ij bij
+
+1 + e−rij/λ tanh
+ 0.1zscreen
+ij
+
+,
+λ = 3 Å
+(S16)
+The exponential factor attenuates the learned screening term with distance. The final
+map in Section 2.1.4 bounds the combined effect of rescaling and screening.
+Adapted Coulomb interactions also change the core diagonal through the PPP
+background-charge terms, so the total diagonal shift can exceed the ±5 eV bound on
+the explicit site-energy offset.
+S13
+
+
+S3
+Magnetic Transition Moments About the Molecu-
+lar Centre of Mass
+Reference and PPP magnetic transition moments are compared about the full-molecule cen-
+tre of mass, including hydrogens and atoms outside the PPP π space. We calculate it from
+the archived coordinates using atomic masses H 1.008, C 12.011, N 14.007, O 15.999, F
+18.998, S 32.06 and Cl 35.45.
+S3.1
+Translation of Reference and PPP Moments
+The reference magnetic vector is translated algebraically from its archived origin using
+the printed Gaussian velocity-form transition vector. Let C be the displacement from the
+archived origin to the full-molecule centre of mass, expressed in bohr. In the real conventions
+used by the respective implementations,
+mref
+C = mref
+O −C × vprinted,
+mPPP
+C
+= mPPP
+O
++ C × vred.
+(S17)
+Magnetic components are expressed in µB and velocity coeﬀicients in atomic units. The
+opposite signs reflect the Gaussian gradient-form and PPP reduced physical-velocity con-
+ventions. We use the velocity-form transition vector printed by Gaussian to translate the
+reference magnetic moment. The length-form electric transition dipole is independent of the
+choice of origin.
+The archived Gaussian calculations used NoSymm, and we checked that the reported
+geometries match the input coordinate frame. We take the origin of that frame as the origin
+of the printed magnetic transition moments.
+For both fixed PPP and SHINE, we calculate the magnetic transition moment directly
+using site coordinates measured from the full molecule’s centre of mass.
+We use the magnetic moments about this common origin to compute magnetic magni-
+S14
+
+
+tudes, rotatory strengths, and dissymmetries as defined in Section 2.2.
+S3.2
+Resolution of Magnetic Directions and Dissymmetry
+To decide whether a magnetic reference direction is resolved, we account for rounding in
+both vectors used in the translation. Gaussian prints the magnetic and velocity components
+to four decimal places, giving a maximum rounding error of 5 × 10−5 per component. We
+set the archived magnetic magnitude threshold q0 = 3
+√
+3 × 5 × 10−5 µB at three times the
+rounding bound for the archived magnetic vector. After translation to the centre of mass
+(COM), the rounding bound for each molecule is
+δm =
+q0
+3
+|{z}
+archived magnetic rounding
++
+q0
+3 d
+|{z}
+propagated velocity rounding
+.
+(S18)
+Here d is the distance from the archived origin to the COM, expressed numerically in
+bohr. We treat the reference direction as resolved when the archived magnetic magnitude
+exceeds q0 and the COM magnetic magnitude exceeds 3δm. If either condition fails, the
+magnetic specialist uses the magnitude error alone at full weight. For resolved references,
+the direction term remains in the loss even if the predicted magnetic moment is close to zero.
+Direction comparisons use resolved reference axes and finite saved stabilized unsigned
+cosines, without a predicted-magnitude cutoff. All eight models have finite scores on the
+same reference sets; Table S5(b) gives the counts for electric and magnetic directions.
+For the dissymmetry score, we estimate the rounding uncertainty in the reference magni-
+tude as the root-mean-square change in the unsigned value across 2,048 independent draws
+from uniform half-last-digit rounding intervals for the printed electric, magnetic and velocity
+components (seed 1729). Each draw propagates velocity rounding through the center-of-mass
+translation. For reporting, we retain reference magnitudes at least three times this estimated
+uncertainty. This criterion concerns printed precision, not electronic-structure accuracy.
+S15
+
+
+Figure S3: Prescreening dissymmetry predictions for the joint optical–spin models. Points
+show the 882 favorable and 3,425 broad positive matched pairs. Colour gives the ratio of
+estimated rounding uncertainty to the reference magnitude. Outlines mark the 188 favorable
+and 434 broad pairs excluded by the one-third rule. Dashed lines show exact agreement.
+S4
+The S1 Local-π Character Score
+The reference S1 local-π score, χ, estimates the contribution of p orbitals perpendicular to
+local molecular planes from the archived FORMED6 ωB97X-D/6-31G(d) Tamm–Dancoff
+calculation. Its construction is independent of PPP and follows the four steps below; Ta-
+ble S3 gives two worked examples. The top 15% of the 37,519 calculation-eligible molecules
+(χ ≥89.3%) form the favorable pool, whose reference-qualified members define the favorable
+population (Table 1).
+Step 1: a local normal for each atom. The covalent radii used here match those tabulated
+by Cordero et al.7 (H 0.31, C 0.76, N 0.71, O 0.66, F 0.57, S 1.05 and Cl 1.02 Å), with 0.76
+Å used for all carbon atoms. We treat two atoms, hydrogens included, as bonded if their
+distance is less than 1.3 times the sum of their radii. For an atom A with two bonded
+neighbours, the normal is the normalized cross product of the two unit bond vectors ˆb1 and
+ˆb2:
+S16
+
+
+nA = ˆb1 × ˆb2 / |ˆb1 × ˆb2|
+(S19)
+The normal is undefined when the cross-product norm is below 0.15. With three or more
+neighbours, it is the right singular vector of the uncentred matrix of unit bond vectors with
+the smallest singular value; it is undefined if the second singular value is below 0.15 or the
+smallest exceeds 0.30. Atoms with one neighbour receive no normal for this score. This
+differs from the PPP site-axis construction, which assigns a terminal π site its neighbour’s
+normal projected perpendicular to the bond.
+Step 2: the π fraction of each orbital. For molecular orbital ϕ, cϕµ denotes its coeﬀicient on
+atomic basis function µ. For each p shell s on atom A, the printed Cartesian coeﬀicients form
+a vector cϕ,A,s. Its projection onto the local normal gives the perpendicular p contribution.
+We sum the squared projections over atoms with defined normals and divide by the orbital’s
+total squared coeﬀicient weight:
+fϕ =
+X
+A∈N
+X
+s
+(cϕ,A,s · nA)2 /
+X
+µ
+c2
+ϕµ
+(S20)
+where N is the set of atoms with a normal. Everything else counts only in the denom-
+inator: in-plane p weight, s and d weight, and all weight on atoms without a normal. The
+fraction is an index of squared coeﬀicients, not an orbital population, since no overlap matrix
+enters.
+Step 3: the dominant configurations. We rank the printed occupied-to-virtual S1 config-
+urations by squared amplitude and retain three to eight, stopping when they account for at
+least 75% of the printed weight. The retained share has a median of 89% across the 37,519
+calculated molecules and reaches 75% in 97.8% of them. In 49 cases the eight-configuration
+limit leaves less than half of the printed weight, with a minimum of 29.5%.
+Step 4: the score. Each kept configuration k, an excitation from orbital ik to orbital ak,
+contributes the mean π fraction of its two orbitals, weighted by its squared amplitude:
+S17
+
+
+χ =
+X
+k∈K
+wk (fik + fak) /2,
+wk = c2
+k /
+X
+k′∈K
+c2
+k′
+(S21)
+Here K is the retained configuration set and wk is each configuration’s normalized share
+of its squared-amplitude weight. The score is reported as a percentage. Table S3 gives two
+worked examples.
+Table S3: The score of two FORMED molecules, configuration by configuration.
+Kept
+S1 configurations in order of weight; c2 is the printed squared amplitude, the share is c2
+over the kept total, and the contribution is c2(focc + fvirt)/2.
+The score is the sum of
+contributions divided by the sum of c2. The kept configurations carry 92.4% (KAVHUL)
+and 95.8% (KEQHET) of the printed weight. The π fractions are rounded to three decimals,
+so recomputed contributions can differ in the last digit.
+Molecule
+Configuration
+c2
+Share of kept
+weight
+focc
+fvirt
+Contribution
+KAVHUL
+HOMO →
+LUMO
+0.4364
+94.6%
+0.973
+0.899
+0.4086
+HOMO−1 →
+LUMO+3
+0.0159
+3.4%
+0.993
+0.948
+0.0154
+HOMO−1 →
+LUMO
+0.0089
+1.9%
+0.993
+0.899
+0.0084
+Sum and
+score
+0.4612
+100%
+0.4324 →χ =
+93.8%
+KEQHET
+HOMO−1 →
+LUMO
+0.4086
+85.4%
+0.000
+0.675
+0.1380
+HOMO →
+LUMO
+0.0417
+8.7%
+0.728
+0.675
+0.0292
+HOMO−1 →
+LUMO+1
+0.0283
+5.9%
+0.000
+0.724
+0.0103
+Sum and
+score
+0.4785
+100%
+0.1775 →χ =
+37.1%
+The score describes perpendicular-p coeﬀicient weight in the retained configurations, not
+excitation delocalization or an overlap-weighted orbital population.
+Weight on terminal
+atoms and d functions enters only the denominator. For KEQHET, including the terminal
+oxygen's π* contribution raises χ from 37% to 44%, still below the favorable threshold.
+Section S11 examines prediction errors across the score.
+S18
+
+
+S5
+Structural
+Coverage
+and
+Reference
+S1
+Local-π
+Character
+Any-network coverage is the fraction of heavy atoms belonging to at least one conjugated
+network; largest-network coverage is the fraction belonging to the largest connected network.
+The former measures conjugation across the molecule, and the latter its concentration in one
+framework. Both are obtained from molecular structure without an excited-state calculation.
+Figure S4 compares them with reference S1 local-π character.
+Figure S4: Structural coverage tracks S1 character on average, but not molecule by molecule.
+Mean heavy-atom coverage of any conjugated network (left) and of the largest conjugated
+network (right) is shown across bins of reference S1 local-π character. The analysis uses the
+17,968 molecules that pass the first three reference gates, before the triplet gate removes
+seven.
+Orange points give molecule-weighted bin means, error bars give 95% confidence
+intervals calculated as the mean ±1.96 standard errors, with standard errors clustered by
+Bemis–Murcko scaffold,8 and shading spans the middle 50% of molecules; counts accompany
+each bin. Coverage is available without an excited-state calculation, but its wide within-bin
+spread limits its interpretation for any individual excitation.
+Both measures tend to rise with S1 local-π character, particularly at high scores, but
+their broad within-bin spread limits their use for identifying the character of individual
+excitations.
+S19
+
+
+S6
+Population Selection and Reference Criteria
+Figure S5 records the selection counts, and Fig. S6 shows how the reference criteria change the
+population distributions. Eligibility requires defined local π axes, not a common molecular
+plane. Among the 37,519 calculation-eligible molecules, the reference criteria raise median
+S1 local-π character from 73.8% to 83.4%, largest-network coverage from 50.0% to 63.6%,
+and any-network coverage from 75.0% to 80.0%.
+a
+Calculation eligibility
+Remaining
+Removed
+FORMED records
+120,849
+—
+Readable molecular graph
+117,860
+2,989
+Uncharged, one fragment, no
+radicals
+102,208
+15,652
+Supported elements
+79,541
+22,667
+Conjugated component ≥ 6
+atoms
+66,911
+12,630
+Supported π-site types
+60,931
+5,980
+Closed-shell π-electron
+count
+45,505
+15,426
+Reference archive available
+44,992
+513
+Defined π axes; converged
+baseline SCF
+37,519
+7,473
+b
+Reference criteria
+Remaining
+Removed
+Broad: 37,519 before criteria
+Bright S₁ (f ≥ 0.01)
+18,902
+18,617
+Resolved transition moments
+18,816
+86
+S₂ − S₁ ≥ 0.02 eV
+17,968
+848
+Usable T₁ reference
+17,961
+7
+Favorable: 5,628 before criteria
+Bright S₁ (f ≥ 0.01)
+4,838
+790
+Resolved transition moments
+4,804
+34
+S₂ − S₁ ≥ 0.02 eV
+4,610
+194
+Usable T₁ reference
+4,608
+2
+Removals are sequential; reference bars share the 37,519-molecule scale.
+Figure S5: Population-selection counts. (a) Calculation eligibility reduces 120,849 FORMED
+records to 37,519 calculated cases.
+(b) Reference criteria are applied separately to this
+pool and its 5,628 highest-character molecules, yielding 17,961 broad and 4,608 favorable
+molecules. Removals are counted as sequential first failures; the broad and favorable reference
+bars share one scale. Favorable molecules also belong to the broad population. No gate uses
+PPP prediction error.
+S20
+
+
+Figure S6: Effect of the reference criteria on cohort composition. Each panel shows the cu-
+mulative distribution of available reference values. The comparison uses 37,519 calculation-
+eligible molecules before the reference criteria and the 17,961 molecules in the broad popu-
+lation afterward. Dots mark medians, and counts give the number of finite values. Coverage
+measures are fractions of heavy atoms. The T1 panel shows values after the reference gates.
+The archived reference table does not cover the pre-gate cohort.
+S21
+
+
+At the closed-shell π-electron-count filter (Fig. S5a), the screening code missed hydrogens
+when assigning atom types, undercounting π electrons on some nitrogen and oxygen sites.
+This incorrectly excluded some otherwise eligible closed-shell molecules whose assigned elec-
+tron count became odd. The error restricted benchmark coverage; production calculations
+used explicit-hydrogen geometries for atom typing, so the defect concerns selection rather
+than the calculations on included molecules.
+S7
+Training and Checkpoint Selection
+S7.1
+Loss Normalization
+Each target is normalized by fixed PPP’s RMS error on the training partition:
+sk = max
+
+
+s
+1
+Ntrain,k
+X
+n∈traink
+ yPPP
+n,k −yn,k
+2, εk
+
+
+(S22)
+Here, Ntrain,k counts training molecules with finite reference and fixed-PPP values for
+target k; direction scales additionally require resolved reference axes. Scales are calculated
+separately for each population and target and remain fixed throughout training and valida-
+tion. Validation and test data do not enter their calculation.
+The floors εk are 0.05 eV for S1, 0.1 eV for T1 and the signed gap, 10-3 for oscillator
+strength, 0.02 ea0 for electric magnitude, 0.02 µB for magnetic magnitude, 10-5 (ea0)2 for
+unsigned rotatory strength, 10-4 for unsigned dissymmetry, and 0.02 for direction cosines.
+All training-derived scales exceed these floors, so none is active.
+The specialist and joint objectives follow Section 2.4. For magnetic directions, the train-
+ing scales are 0.3532 and 0.4262 in the favorable and broad populations, respectively, cal-
+culated from 2,572 and 10,802 resolved reference axes. The remaining 402 and 725 training
+molecules retain magnitude supervision alone.
+Every training objective includes an additional penalty of 10−3⟨z2⟩, where the average is
+S22
+
+
+over scalar readout outputs. Since zero outputs recover fixed PPP, this penalty discourages
+unnecessary departures from the baseline. This penalty contributes to the training loss but
+not to the validation score used to select the checkpoint.
+S7.2
+Optimization
+Only the feature projections and KAN readouts are optimized. The implicit RHF response
+is obtained through an adjoint equation solved by GMRES;9 differentiation through CIS and
+the observables follows Section 2.4.
+Table S4: Shared optimization settings for all fourteen models.
+Setting
+Value
+Optimizer
+Adam
+Learning rate
+Constant, 10-3
+Training duration
+20 epochs
+Batch size
+12
+Random seed
+17
+Gradient-norm clipping
+10
+The Adam optimizer10 receives no update from a batch if its forward or response calcula-
+tion fails, or if its gradients are nonfinite. Failed validation and test calculations are handled
+separately.
+S7.3
+Checkpoint Selection
+Checkpoints are selected using the validation criterion described in Section 2.4. For joint
+models, the logarithmic dissymmetry residual uses training-derived scales of 0.724 dex for
+the favorable population and 0.991 dex for the broad population, calculated with the same
+10-5 floor applied during validation.
+Each failed validation calculation contributes a score of 10 and remains in the full val-
+idation denominator. The readout-output penalty is excluded from this score. Section S8
+gives the test-calculation rejection criteria and resulting comparison sets.
+S23
+
+
+S8
+Failed Test Calculations and Comparison Sizes
+The comparisons in Sections 3.1–3.2 require accepted predictions from every model on the
+same molecules. Table S5 records calculation failures and the resulting scalar, direction and
+dissymmetry comparison sets.
+S8.1
+Failures and Comparison Sizes
+RHF is attempted with density-damping factors of 0.25, 0.65 and 0.85 in sequence, allowing
+up to 1,000 iterations per attempt and stopping at the first successful convergence.
+A
+calculation is classified as a self-consistent-field (SCF) failure only if all three attempts fail
+to converge. Test calculations are also rejected if the two lowest CIS roots within either spin
+sector differ by less than 10-8 eV. Table S5(a) reports these failures by model; Table S5(b)
+gives the common evaluation sets used in Sections 3.1 and 3.2.
+All learned-model test failures arise from lowest-root degeneracy and occur among the
+fixed-PPP exclusions in Table S5(a). No additional learned-model SCF failures occur in
+these evaluations.
+The common scalar set requires accepted finite predictions from fixed PPP, all five spe-
+cialists and both joint models. A failure in any required calculation excludes that molecule
+from every scalar model comparison, without changing the registered test partition. Fi-
+nite nonpositive T1 predictions remain in the error statistics. Direction and dissymmetry
+comparisons apply the additional reference-resolution criteria of Section S3.2.
+The rounding screen retains 694 of the 884 favorable molecules and 2,991 of the 3,432
+broad molecules for both native and logarithmic dissymmetry comparisons. It excludes 190
+favorable and 441 broad cases, including two and seven zero references, respectively. These
+exclusions are separate from calculation failures.
+S24
+
+
+Table S5(a). Failed test calculations by model. Failures are counted against the registered
+favorable and broad test partitions. The affected molecular structures appear in Fig. S7.
+Fixed-PPP entries refer to the joint spin calculation; optical predictions can remain available.
+DOBVAR is rejected for singlet-root degeneracy; the other fixed-PPP cases have triplet-root
+degeneracy.
+Population
+Model
+Failed /
+registered
+Failure type
+Failed molecules
+Favorable
+Fixed PPP
+2 / 886
+Triplet degeneracy CEXQOL, HAVSIH
+Broad
+Fixed PPP
+4 / 3,436
+Lowest-root
+degeneracy
+DOBVAR, JOFHUI,
+SAXYIZ, VEXGUA
+Favorable
+S1 specialist
+1 / 886
+Triplet degeneracy CEXQOL
+Favorable
+T1 specialist
+1 / 886
+Triplet degeneracy CEXQOL
+Favorable
+Oscillator
+specialist
+0 / 886
+None
+—
+Favorable
+Electric specialist
+0 / 886
+None
+—
+Favorable
+Magnetic
+specialist
+0 / 886
+None
+—
+Favorable
+Joint optical
+1 / 886
+Triplet degeneracy CEXQOL
+Favorable
+Joint optical–spin 1 / 886
+Triplet degeneracy CEXQOL
+Broad
+S1 specialist
+2 / 3,436
+Triplet degeneracy JOFHUI, SAXYIZ
+Broad
+T1 specialist
+2 / 3,436
+Triplet degeneracy JOFHUI, SAXYIZ
+Broad
+Oscillator
+specialist
+2 / 3,436
+Triplet degeneracy JOFHUI, SAXYIZ
+Broad
+Electric specialist
+2 / 3,436
+Triplet degeneracy JOFHUI, SAXYIZ
+Broad
+Magnetic
+specialist
+2 / 3,436
+Triplet degeneracy JOFHUI, SAXYIZ
+Broad
+Joint optical
+2 / 3,436
+Triplet degeneracy JOFHUI, SAXYIZ
+Broad
+Joint optical–spin 2 / 3,436
+Triplet degeneracy JOFHUI, SAXYIZ
+S25
+
+
+Table S5(b). Evaluation populations used throughout the model comparisons. The com-
+mon scalar sets retain 99.8% of the favorable and 99.9% of the broad registered partitions.
+The dissymmetry row gives counts after applying the same rounding screen to all models.
+Reference-axis rows give the eligible references for the saved stabilized direction scores. The
+registered test partitions contain 773 favorable and 3,153 broad resolved magnetic reference
+axes. Within the common scalar sets, 113 favorable and 281 broad magnetic reference axes
+are unresolved; their scalar predictions remain included. Calculation failures overlap across
+models, so Table S5(a) must not be summed to obtain exclusions.
+Properties evaluated
+Favorable molecules
+Broad molecules
+Energies, transition magnitudes,
+oscillator strength
+884
+3,432
+Native and logarithmic unsigned
+dissymmetry
+694
+2,991
+Resolved electric reference axes within
+the common scalar set
+884
+3,432
+Resolved COM magnetic reference axes
+within the common scalar set
+771
+3,151
+S8.2
+Molecular Structures of Failed Cases
+The six fixed-PPP degeneracy cases in Fig. S7 are listed in Table S5(a). Each contains
+repeated identical π systems that are not conjugated with one another. Within PPP, these
+equivalent fragments can produce degenerate excited states; the rejected roots are triplets
+in five molecules and singlets in DOBVAR.
+The learned-model failures are confined to three of these molecules: CEXQOL, JOFHUI
+and SAXYIZ. Table S5(a) identifies the affected models.
+S26
+
+
+Figure S7: Test molecules excluded by the fixed-PPP lowest-root degeneracy criterion. Heavy
+atoms are shown with two-lobed glyphs along the local π axes of PPP sites; colours distin-
+guish π networks. Bold annotations give the gap between the nearly degenerate roots; grey
+annotations give the corresponding gap in the other spin sector. Panels (a–b) show favorable
+test molecules and (c–f) broad test molecules. The degeneracy occurs in the singlet sector
+for DOBVAR (f) and in the triplet sector for the other five molecules.
+S27
+
+
+S9
+Joint-Model Predictions and the Role of Gap Su-
+pervision
+The joint optical and joint optical–spin models use the same training protocol, with check-
+points selected separately by their validation objectives. The optical-only objective averages
+the five optical groups, while the optical–spin objective also includes the signed singlet–triplet
+gap.
+Figures S8–S9 show the individual joint optical–spin predictions for the favorable and
+broad populations, including transition-moment direction agreement. Among resolved com-
+parisons, the median unsigned direction cosines are 0.997 for µ and 0.992 for m in the
+favorable population, and 0.990 and 0.943, respectively, in the broad population. These
+comparisons measure alignment with the reference axes without distinguishing parallel from
+antiparallel vectors.
+The strongest effect of gap supervision is on triplet energetics (Figs. S10–S11). T1 MAE
+decreases from 0.534 to 0.118 eV in the favorable population and from 1.823 to 0.130 eV
+in the broad population; the corresponding signed-gap errors decrease from 0.513 to 0.105
+eV and from 1.806 to 0.127 eV. The broad optical-only model produces 291 nonpositive T1
+predictions, compared with none for optical–spin training. Neither favorable joint model
+produces a nonpositive T1 prediction. These finite predictions remain included in the plots
+and error calculations; they are not calculation failures.
+S28
+
+
+1.5
+3.0
+4.5
+6.0
+Reference
+1.5
+3.0
+4.5
+6.0
+Prediction
+a
+S1 / eV
+MAE 0.336 r 0.887
+MAE 0.127 r 0.961
+n 884
+1.5
+3.0
+4.5
+Reference
+1.5
+3.0
+4.5
+b
+T1 / eV
+MAE 0.702 r 0.914
+MAE 0.118
+r 0.962
+n 884
+0.8
+1.6
+2.4
+Reference
+0.8
+1.6
+2.4
+c
+S1 −T1 / eV
+MAE 0.430 r 0.754
+MAE 0.105 r 0.875
+n 884
+0.0
+0.5
+1.0
+Minimum |cos|
+0.0
+0.5
+1.0
+Fraction of molecules
+d
+Median |cos|
+SHINE-PPP
+Fixed PPP
+μ
+0.997
+0.993
+m
+0.992
+0.989
+Moment direction
+0.0
+2.5
+5.0
+7.5
+Reference
+0.0
+2.5
+5.0
+7.5
+Prediction
+e
+|μ| / e a0
+MAE 0.543 r 0.859
+MAE 0.270 r 0.957
+n 884
+0.0
+2.5
+5.0
+7.5
+Reference
+0.0
+2.5
+5.0
+7.5
+f
+|m| / μB
+MAE 0.284 r 0.797
+MAE 0.231 r 0.880
+n 884
+0.0
+1.5
+3.0
+Reference
+0.0
+1.5
+3.0
+g
+f
+MAE 0.188 r 0.901
+MAE 0.110
+r 0.969
+n 884
+−8
+−6
+−4
+−2
+Reference
+−8
+−6
+−4
+−2
+h
+log10 |gabs|
+MAE 0.677 r 0.698
+MAE 0.684 r 0.729
+n 694
+Fixed PPP
+SHINE-PPP
+Figure S8: Favorable joint optical–spin predictions. Panels compare ∆E(S1), ∆E(T1) and
+∆EST (a–c), and ∥µ∥, ∥m∥, f and log10 |gabs| (e–h), with their references. Teal filled points
+show SHINE-PPP and orange open circles show fixed PPP on the same molecules. Matching
+annotations give each method’s MAE and Pearson r; n is the comparison count, and dashed
+diagonals mark exact agreement. Panel d compares unsigned direction agreement: teal curves
+show SHINE-PPP and orange curves show fixed PPP; solid lines indicate µ and dashed lines
+indicate m. Its table gives the median absolute direction cosines. Scalar comparisons use
+884 molecules, except logarithmic unsigned dissymmetry, which uses the 694 passing the
+reference-rounding screen. Direction curves use 884 electric and 771 magnetic references
+whose axes are resolved.
+S29
+
+
+1.5
+3.0
+4.5
+6.0
+Reference
+1.5
+3.0
+4.5
+6.0
+Prediction
+a
+S1 / eV
+MAE 0.383 r 0.849
+MAE 0.136 r 0.958
+n 3,432
+1.5
+3.0
+4.5
+Reference
+1.5
+3.0
+4.5
+b
+T1 / eV
+MAE 0.812 r 0.911
+MAE 0.130 r 0.963
+n 3,432
+0
+1
+2
+3
+Reference
+0
+1
+2
+3
+c
+S1 −T1 / eV
+MAE 0.559 r 0.555
+MAE 0.127 r 0.842
+n 3,432
+0.0
+0.5
+1.0
+Minimum |cos|
+0.0
+0.5
+1.0
+Fraction of molecules
+d
+Median |cos|
+SHINE-PPP
+Fixed PPP
+μ
+0.990
+0.973
+m
+0.943
+0.919
+Moment direction
+0.0
+2.5
+5.0
+7.5
+Reference
+0.0
+2.5
+5.0
+7.5
+Prediction
+e
+|μ| / e a0
+MAE 0.580 r 0.745
+MAE 0.330 r 0.877
+n 3,432
+0
+2
+4
+6
+Reference
+0
+2
+4
+6
+f
+|m| / μB
+MAE 0.328 r 0.599
+MAE 0.236 r 0.787
+n 3,432
+0.0
+1.5
+3.0
+4.5
+Reference
+0.0
+1.5
+3.0
+4.5
+g
+f
+MAE 0.170 r 0.780
+MAE 0.103 r 0.911
+n 3,432
+−6
+−4
+−2
+Reference
+−6
+−4
+−2
+h
+log10 |gabs|
+MAE 0.820 r 0.481
+MAE 0.773 r 0.529
+n 2,991
+Fixed PPP
+SHINE-PPP
+Figure S9: Broad joint optical–spin predictions. Panels compare ∆E(S1), ∆E(T1) and ∆EST
+(a–c), and ∥µ∥, ∥m∥, f and log10 |gabs| (e–h), with their references. Teal filled points show
+SHINE-PPP and orange open circles show fixed PPP on the same molecules. Matching
+annotations give each method’s MAE and Pearson r; n is the comparison count, and dashed
+diagonals mark exact agreement. Panel d compares unsigned direction agreement: teal curves
+show SHINE-PPP and orange curves show fixed PPP; solid lines indicate µ and dashed lines
+indicate m. Its table gives the median absolute direction cosines. Scalar comparisons use
+3,432 molecules, except logarithmic unsigned dissymmetry, which uses the 2,991 passing the
+reference-rounding screen. Direction curves use 3,432 electric and 3,151 magnetic references
+whose axes are resolved.
+S30
+
+
+Figure S10: Effect of gap supervision on favorable energy predictions. Rows compare fixed
+PPP, joint optical and joint optical–spin predictions for ∆E(S1), ∆E(T1) and ∆EST on the
+common 884-molecule evaluation set. Axes span the full prediction range and are shared
+within each property. Neither learned joint model produces a nonpositive T1 prediction in
+this set.
+S31
+
+
+Figure S11: Effect of gap supervision on broad energy predictions. Rows compare fixed PPP
+and the two joint models on the common 3,432-molecule evaluation set. The optical-only
+model’s 291 nonpositive T1 predictions are retained in the plotted points and errors; the
+optical–spin model produces none in this set. Axes are shared within each property.
+S32
+
+
+The following section provides the full comparison across fixed PPP, both joint models
+and all five specialists (Tables S6–S9).
+S10
+Full Cross-Property Comparisons
+These tables bring together the scalar-property MAEs and Pearson correlations for fixed
+PPP, both joint models and all five specialists, supporting the accuracy and cross-property
+comparisons in Sections 3.1 and 3.2.
+Table S6: Favorable all-model mean absolute errors. All models use the same 884 molecules,
+except native and logarithmic unsigned dissymmetry (694 molecules). Magnetic and derived
+quantities use the full-molecule centre of mass. Bold entries identify the lowest MAE in each
+column, using unrounded values.
+Model
+S1 (eV)
+T1 (eV)
+Gap (eV)
+Electric
+(e a0)
+Magnetic
+(µB)
+f
+Native |g|
+log10 |g|
+(dex)
+Fixed PPP
+0.336
+0.702
+0.430
+0.543
+0.284
+0.188
+0.00138
+0.677
+Joint optical
+0.113
+0.534
+0.513
+0.243
+0.204
+0.095
+0.00123
+0.645
+Joint
+optical–spin
+0.127
+0.118
+0.105
+0.270
+0.231
+0.110
+0.00123
+0.684
+S1 specialist
+0.060
+0.121
+0.122
+0.380
+0.303
+0.156
+0.00134
+0.658
+T1 specialist
+0.109
+0.041
+0.098
+0.409
+0.319
+0.164
+0.00161
+0.687
+Oscillator
+specialist
+0.584
+0.744
+0.217
+0.271
+0.226
+0.075
+0.00109
+0.689
+Electric +
+direction
+specialist
+0.377
+0.716
+0.360
+0.256
+0.233
+0.122
+0.00221
+0.712
+Magnetic +
+direction
+specialist
+0.483
+1.099
+0.635
+0.369
+0.224
+0.156
+0.00179
+0.733
+S33
+
+
+Table S7: Favorable all-model Pearson correlations. All models use the same 884 molecules,
+except native and logarithmic unsigned dissymmetry (694 molecules). Magnetic and derived
+quantities use the full-molecule centre of mass. Bold entries identify the highest correlation
+in each column, using unrounded values.
+Model
+S1 (eV)
+T1 (eV)
+Gap (eV)
+Electric
+(e a0)
+Magnetic
+(µB)
+f
+Native |g|
+log10 |g|
+(dex)
+Fixed PPP
+0.887
+0.914
+0.754
+0.859
+0.797
+0.901
+0.486
+0.698
+Joint optical
+0.969
+0.877
+0.788
+0.962
+0.895
+0.973
+0.475
+0.747
+Joint
+optical–spin
+0.961
+0.962
+0.875
+0.957
+0.880
+0.969
+0.646
+0.729
+S1 specialist
+0.990
+0.965
+0.897
+0.952
+0.857
+0.966
+0.509
+0.737
+T1 specialist
+0.965
+0.994
+0.869
+0.936
+0.828
+0.954
+0.230
+0.717
+Oscillator
+specialist
+0.969
+0.908
+0.807
+0.971
+0.872
+0.983
+0.708
+0.742
+Electric +
+direction
+specialist
+0.949
+0.854
+0.757
+0.960
+0.863
+0.968
+0.228
+0.725
+Magnetic +
+direction
+specialist
+0.895
+0.572
+0.578
+0.909
+0.869
+0.929
+0.164
+0.680
+Table S8: Broad all-model mean absolute errors. All models use the same 3,432 molecules,
+except native and logarithmic unsigned dissymmetry (2,991 molecules). Magnetic and de-
+rived quantities use the full-molecule centre of mass. Bold entries identify the lowest MAE
+in each column, using unrounded values.
+Model
+S1 (eV)
+T1 (eV)
+Gap (eV)
+Electric
+(e a0)
+Magnetic
+(µB)
+f
+Native |g|
+log10 |g|
+(dex)
+Fixed PPP
+0.383
+0.812
+0.559
+0.580
+0.328
+0.170
+0.00305
+0.820
+Joint optical
+0.143
+1.823
+1.806
+0.319
+0.236
+0.097
+0.00303
+0.770
+Joint
+optical–spin
+0.136
+0.130
+0.127
+0.330
+0.236
+0.103
+0.00270
+0.773
+S1 specialist
+0.098
+0.278
+0.272
+0.540
+0.323
+0.184
+0.00326
+0.789
+T1 specialist
+0.287
+0.056
+0.271
+0.604
+0.339
+0.192
+0.00357
+0.827
+Oscillator
+specialist
+0.927
+1.389
+0.481
+0.409
+0.265
+0.097
+0.00315
+0.857
+Electric +
+direction
+specialist
+0.200
+0.661
+0.728
+0.320
+0.252
+0.107
+0.00292
+0.822
+Magnetic +
+direction
+specialist
+0.663
+1.295
+0.676
+0.530
+0.241
+0.152
+0.00300
+0.856
+S34
+
+
+Table S9: Broad all-model Pearson correlations. All models use the same 3,432 molecules, ex-
+cept native and logarithmic unsigned dissymmetry (2,991 molecules). Magnetic and derived
+quantities use the full-molecule centre of mass. Bold entries identify the highest correlation
+in each column, using unrounded values.
+Model
+S1 (eV)
+T1 (eV)
+Gap (eV)
+Electric
+(e a0)
+Magnetic
+(µB)
+f
+Native |g|
+log10 |g|
+(dex)
+Fixed PPP
+0.849
+0.911
+0.555
+0.745
+0.599
+0.780
+0.124
+0.481
+Joint optical
+0.957
+0.424
+0.193
+0.884
+0.791
+0.917
+0.167
+0.540
+Joint
+optical–spin
+0.958
+0.963
+0.842
+0.877
+0.787
+0.911
+0.289
+0.529
+S1 specialist
+0.976
+0.908
+0.516
+0.830
+0.706
+0.872
+0.127
+0.523
+T1 specialist
+0.919
+0.989
+0.583
+0.822
+0.677
+0.846
+0.058
+0.504
+Oscillator
+specialist
+0.916
+0.789
+0.560
+0.882
+0.709
+0.911
+0.083
+0.508
+Electric +
+direction
+specialist
+0.913
+0.888
+0.607
+0.883
+0.758
+0.903
+0.143
+0.504
+Magnetic +
+direction
+specialist
+0.836
+0.771
+0.377
+0.818
+0.768
+0.837
+0.155
+0.515
+The full comparison shows smaller, property-dependent differences in optical accuracy
+between the two joint objectives. Optical-only training gives lower electric-magnitude and
+oscillator-strength MAEs in both populations, and lower magnetic-magnitude MAE in the
+favorable population.
+Both broad models give a magnetic-magnitude MAE of 0.236 µB
+at the displayed precision. Logarithmic dissymmetry errors are also lower for optical-only
+training: 0.645 versus 0.684 dex in the favorable population and 0.770 versus 0.773 dex in
+the broad population (Tables S6–S9).
+S11
+Prediction Errors Across Excitation Character
+The 3,432 common broad-test molecules are ranked by reference S1 local-π character, and
+the lowest-ranked are removed in 5% steps using the saved tie ordering. Figure S12 compares
+each retained subset's median percentage error with its unscreened value. The predictions
+remain fixed throughout.
+Higher-character subsets show lower percentage errors for excitation energies, the signed
+gap, electric magnitude and oscillator strength. Magnetic-magnitude error initially decreases
+S35
+
+
+0
+20
+40
+60
+80
+90
+Lowest-character molecules removed (%)
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+1.1
+1.2
+1.3
+Median percentage error / unscreened value
+Unscreened error
+S1 energy
+T1 energy
+S1 −T1 gap
+Electric magnitude
+Oscillator strength
+Magnetic magnitude
+Figure S12: Errors under reference-character screening. Each curve is the retained subset's
+median of 100|ypred−yref|/|yref|, divided by its unscreened value for the same property. Unity
+marks the unscreened error; 0.8 denotes a 20% reduction. Crosses mark 5% steps; dashed
+lines guide the eye.
+S36
+
+
+slightly, then rises. Because percentage errors depend on reference magnitude, these associ-
+ations do not establish lower native-unit errors or performance beyond the reference-filtered
+population.
+S12
+Learned Corrections by Baseline Group
+To see whether environment-dependent corrections differ among sites and pairs with the
+same baseline parameters, we group the favorable joint optical–spin results by site type and
+pair endpoints. Table S10 and Fig. S13 show the distributions within each group. For the
+selected epoch-5 COM model, C–C hopping magnitude increases by 11.30% on average, with
+a 10th–90th percentile range of 6.98–15.17%. Carbon on-site repulsion decreases by 0.88 eV
+on average, while the explicit carbon site-energy offset increases by 0.47 eV. These pooled
+distributions combine differences between molecules with differences within each molecule;
+main Fig. 8 separates those two contributions.
+Table S10: Single-site corrections by baseline site type. Changes in on-site repulsion and
+explicit site energy across 884 favorable molecules evaluated with the epoch-5 COM joint
+optical–spin model. Each site contributes one observation. Entries give the mean and 10th–
+90th percentiles. Site-type numerals denote π-electron contributions. The explicit site offset
+is bounded at ±5 eV; the on-site fractional correction is bounded at ±100%.
+Site type
+Sites
+Molecules
+∆U, mean
+(eV)
+∆U, 10th–90th
+(eV)
+δε, mean (eV)
+δε, 10th–90th
+(eV)
+C
+16,281
+884
+-0.88
+-2.34 to +0.31
++0.47
++0.27 to +0.71
+O2
+1,002
+482
++2.79
++2.26 to +3.43
++0.49
++0.42 to +0.56
+N1
+995
+492
+-1.39
+-2.52 to -0.14
++0.31
++0.12 to +0.53
+N2
+582
+412
++1.14
++0.56 to +1.73
++1.00
++0.61 to +1.32
+O1
+316
+230
+-0.98
+-1.19 to -0.70
+-0.75
+-0.84 to -0.64
+S2
+267
+149
++2.66
++2.26 to +3.22
++0.18
++0.18 to +0.18
+F
+95
+47
++0.54
++0.40 to +0.78
++0.27
++0.26 to +0.30
+Cl
+84
+55
+-2.02
+-2.16 to -1.93
+-0.11
+-0.16 to -0.06
+S37
+
+
+Figure S13: Pair corrections by endpoint group. Corrections from the epoch-5 favorable
+COM joint optical–spin model on 884 evaluation molecules. Intersite corrections use each
+group’s modal-distance reference (0.05 Å bins, midpoint, lowest bin for ties), holding learned
+outputs fixed; all pairs are included. Hopping uses adjacent pairings. Both fractional cor-
+rections have ±100% bounds. Shading is the distribution, orange points the mean, and bars
+the 10th–90th percentiles; counts are pair observations. Each endpoint group is evaluated at
+its own reference separation, so differences in distribution width reflect both endpoint type
+and the chosen separation.
+S38
+
+
+References
+(1) Halgren, T. A. Merck Molecular Force Field. I. Basis, Form, Scope, Parameterization,
+and Performance of MMFF94. Journal of Computational Chemistry 1996, 17, 490–519.
+(2) Kovács, D. P.; Moore, J. H.; Browning, N. J.; Batatia, I.; Horton, J. T.; Pu, Y.;
+Kapil, V.; Witt, W. C.; Magdáu, I.-B.; Cole, D. J.; Csányi, G. MACE-OFF: Short-
+Range Transferable Machine Learning Force Fields for Organic Molecules. Journal of
+the American Chemical Society 2025, 147, 17598–17611.
+(3) Fuchs, F. B.; Worrall, D. E.; Fischer, V.; Welling, M. SE(3)-Transformers: 3D Roto-
+Translation Equivariant Attention Networks. Advances in Neural Information Process-
+ing Systems. 2020.
+(4) Liu, Z.; Wang, Y.; Vaidya, S.; Ruehle, F.; Halverson, J.; Soljačić, M.; Hou, T. Y.;
+Tegmark, M. KAN: Kolmogorov–Arnold Networks. International Conference on Learn-
+ing Representations. 2025.
+(5) Hinze, J.; Beveridge, D. L. Parametrization of Semiempirical π-Electron Molecular
+Orbital Calculations. π Systems Containing Carbon, Nitrogen, Oxygen, and Fluorine.
+Journal of the American Chemical Society 1971, 93, 3107–3114.
+(6) Blaskovits, J. T.; Laplaza, R.; Vela, S.; Corminboeuf, C. Data-Driven Discovery of Or-
+ganic Electronic Materials Enabled by Hybrid Top-Down/Bottom-Up Design. Advanced
+Materials 2024, 36, 2305602, Published online in 2023; issue year 2024.
+(7) Cordero, B.; Gómez, V.; Platero-Prats, A. E.; Revés, M.; Echeverría, J.; Cremades, E.;
+Barragán, F.; Alvarez, S. Covalent radii revisited. Dalton Transactions 2008, 2832–
+2838.
+(8) Bemis, G. W.; Murcko, M. A. The Properties of Known Drugs. 1. Molecular Frame-
+works. Journal of Medicinal Chemistry 1996, 39, 2887–2893.
+S39
+
+
+(9) Saad, Y.; Schultz, M. H. GMRES: A Generalized Minimal Residual Algorithm for Solv-
+ing Nonsymmetric Linear Systems. SIAM Journal on Scientific and Statistical Com-
+puting 1986, 7, 856–869.
+(10) Kingma, D. P.; Ba, J. Adam: A Method for Stochastic Optimization. International
+Conference on Learning Representations. 2015.
+S40

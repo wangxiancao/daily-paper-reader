@@ -1,0 +1,2775 @@
+DISTANCE-DEPENDENT ANGULAR RESOLUTION
+FOR EQUIVARIANT INTERATOMIC POTENTIALS
+Ansar Khangeldin*, Gergo Ignacz*, Bernard Ghanem
+King Abdullah University of Science and Technology (KAUST)
+*Equal contribution.
+ABSTRACT
+Equivariant machine-learned interatomic potentials (MLIPs) typically use the
+same angular resolution on every edge, regardless of interatomic distance. We
+introduce radial gates with learnable cutoff radii that adapt angular resolution to
+interatomic distance within each message-passing block. We further introduce a
+band mixture-of-experts (Band-MoE) that uses these learned radial cutoffs to route
+edges deterministically to parameter-sharing experts with different maximum re-
+tained degrees. Separately, we also show that a reflection-symmetric simplifica-
+tion of the edge-frame operator can lead to 25.9% parameter reduction. We reach
+2.10× batched inference speedup with 50% training memory reduction, while
+maintaining accuracy close to the noise thresholds for forces and energy at maxi-
+mum angular degree of 4. We show that at higher angular degree (Lmax = 6), our
+method outperforms the baseline model by 2.83% on forces while having the same
+inference throughput. We evaluate the method on the OMol25 and the OMat24
+datasets. We show that Band-MoE and the learnable radial cutoff methodologies
+are also applicable to other MLIPs.
+1
+INTRODUCTION
+Machine-learned interatomic potentials (MLIPs) predict energies and forces from atomic configu-
+rations and replace density functional theory (DFT) calculations in molecular dynamics (MD) and
+geometry optimization, when a DFT calculation at every step is too expensive. Most current MLIPs
+are equivariant: their features transform under rotations as irreducible representations indexed by the
+spherical-harmonic degree ℓup to a global maximum degree Lmax (Thomas et al., 2018; Batzner
+et al., 2022; Batatia et al., 2022; Passaro & Zitnick, 2023). Throughout this work, the maximum
+retained degree of an edge, ke, is the highest degree ℓevaluated on that edge; every degree above ke
+is exactly zero there. The angular resolution of a feature is the finest angular variation its retained
+degrees can represent, and is therefore set by the highest degree the feature retains.
+In popular MLIP methods including NequIP, Allegro, MACE, eSCN, EquiformerV2, and UMA
+(Batzner et al., 2022; Musaelian et al., 2023; Batatia et al., 2022; Passaro & Zitnick, 2023; Liao
+et al., 2024; Wood et al., 2025), Lmax is a global setting. So, every edge uses the same maximum
+retained degree regardless of its length (Figure 1a). Raising Lmax increases both the number of
+features and the size of the linear maps between degrees. At Lmax = 4, the edgewise computation
+accounts for 89.5% of a forward pass of eSEN backbone at 6500 atoms (Appendix B). Lowering
+the maximum retained degree of an edge according to its length could therefore lower both the
+computational and memory cost, provided that the reduction preserves equivariance and introduces
+no discontinuity in the potential-energy surface (Figure 1a).
+Our work is motivated based on the distance dependent electrostatic multipole expansion of the
+electrostatic potential (Jackson, 1999). In the multipole expansion of the electrostatic potential of a
+localized charge distribution, the degree-ℓterm decays as r−(ℓ+1):
+Φ(x) =
+1
+4πϵ0
+∞
+∑︂
+ℓ=0
+ℓ
+∑︂
+m=−ℓ
+4π
+2ℓ+ 1qℓm
+Yℓm(θ, ϕ)
+rℓ+1
+,
+(1)
+1
+arXiv:2612.19902v1  [cs.LG]  12 Dec 2026
+
+
+Aggregate
+to atoms
+a
+b
+c
+d
+Dense
+RAL
+Graph-cutoff
+= 2
+= 3
+= 4
+Edges
+L-handed
+L-handed
+R-handed
+R-handed
+Stage A1
+Stage A2
+Stage B
+Learn gate radii (dense)
+Freeze radii, optimize weights
+Band-MoE (sparse)
+retained degrees
+experts
+router
+(learned radii)
+shared weights
+Figure 1: Range-adaptive Lmax (RAL). (a) Dense Lmax against RAL: the dense model evaluates
+degrees ℓ= 0, . . . , 4 on every edge, while RAL assigns each degree a gate radius. (b) Reflection-
+symmetric restriction. (c) Band-MoE: the band boundaries assign each edge to one degree-k op-
+erator, and the operators use nested slices of one weight set. (d) Staged training: Stage A1 learns
+weights and gate radii with the masked computation, Stage A2 freezes the gate radii, and Stage B
+trains through Band-MoE.
+where Yℓm denotes the spherical harmonics of degree ℓand order m with polar angle θ and azimuthal
+angle ϕ, qℓm denotes the multipole moments of the source charge distribution, r denotes the distance
+from the source, and ϵ0 denotes the vacuum permittivity. Spherical harmonics’ based equivariant
+MLIPs (Passaro & Zitnick, 2023; Fu et al., 2025) build their feature set similarly to the electrostatic
+multipole expansion, but they are usually not enforced to represent the physical charge moments
+or decay. The shared angular structure between equivariant MLIPs and the multipole expansion
+motivates our hypothesis that less angular resolution would suffice between distant atoms. Currently,
+there is no equivariant MLIP that lowers the maximum retained degree of an edge by its length.
+Concretely, we hypothesize that: (i) training assigns shorter useful ranges to higher degrees and (ii)
+the force mean absolute error (MAE) of a model with such ranges stays within the noise of the dense
+model.
+In this work, we introduce range-adaptive Lmax (RAL). In RAL, each message-passing block learns
+one gate radius per nonzero degree (Figure 1a). A radial gate multiplies the degree-ℓfeatures and be-
+comes exactly zero beyond this radius. A mean-gate penalty encourages smaller gate radii. We also
+introduce a band mixture-of-experts (Band-MoE, Figure 1c), which groups edges by their maximum
+retained degree and evaluates each group with the degree-k operator, the edge operator restricted to
+degrees 0 to k. We combine these methods through staged training (Figure 1d). Our contributions
+are as follows:
+• RAL. Each block learns one gate radius per degree; a twice continuously differentiable
+radial gate sets the degree-ℓfeatures to zero beyond it, so the maximum retained degree of
+an edge depends on its length.
+• Band-MoE. Learned radial ranges define a smooth routing function over reduced-degree
+operators that share one parameter set. After conversion from the gated model, training
+resumes with reduced edgewise cost.
+• Reflection-symmetric restriction. We impose reflection symmetry on the eSCN edge-
+frame operator by removing its imaginary weights (Figure 1b), which makes the message
+passing operations O(2)-equivariant. The O(2) message operations use 25.9% fewer pa-
+rameters and increase the energy and force accuracy on OMol25 and force accuracy on the
+OMat24 datasets, while simultaneously increasing throughput through faster edge compu-
+tations.
+2
+
+
+2
+RELATED WORK
+Efficiency of MLIPs.
+Equivariant MLIPs reach lower energy and force errors than non-equivariant
+MLIPs on common molecular benchmarks but usually have slower training and inference speed
+(Elhag et al., 2026). In catalyst (Chandrasekhar et al., 2026), pharmaceutical or material discovery
+(Lee et al., 2026), MLIPs can replace expensive DFT calculations with a cost that is orders of
+magnitude lower than DFT (Kang et al., 2026). Therefore, a faster MLIP directly expedites these
+discovery applications. For example, replacing the e3nn operations of MACE by cuEquivariance
+resulted in significant training time reduction (Benoit, 2025). Faster Clebsch-Gordan tensor products
+(Bochkarev et al., 2026; Xie et al., 2026), relaxed equivariance (Qu et al., 2026), and architectures
+without Clebsch-Gordan products (Aykent & Xia, 2025) lower the cost per tensor product, while
+other approaches reduce the overall cost of the model (Li et al., 2025; Kavanagh et al., 2026). In the
+same spirit, our proposed RAL lowers the maximum retained degree for each edge.
+Angular resolution and operator cost.
+NequIP, MACE, and EquiformerV2 use features of every
+degree up to Lmax (Batzner et al., 2022; Batatia et al., 2022; Liao et al., 2024). eSCN reduces the
+cost of angular mixing from O((Lmax)6) to O((Lmax)3) by rotating each edge into its own frame,
+where the SO(3) convolution becomes an SO(2) convolution (Passaro & Zitnick, 2023), and eSEN
+builds its blocks on this convolution (Fu et al., 2025). Gaunt tensor products offer another operator
+construction (Luo et al., 2024). In contrast, RAL retains the SO(2) convolution and global Lmax,
+but uses learned gate radii to reduce the maximum retained degree for each edge (Figure 1a).
+Conditional computation.
+Sparse mixtures of experts allocate computation according to the input
+(Jacobs et al., 1991a;b; Eigen et al., 2013; Masoudnia & Ebrahimpour, 2014; Shazeer et al., 2017).
+UMA uses a mixture of linear experts, where system-level routing combines same-shaped expert
+weights before the forward pass (Wood et al., 2025). Expert routing has been applied to UMA (Liu
+et al., 2026), to Allegro (de Miranda Nascimento et al., 2026), and to other attention-based MLIPs
+(Zhou et al., 2026). For a comparison on different mixture of experts in MLIPs applications see Liu
+et al. (2026). In our proposed Band-MoE, the experts are the degree-k operators of one parameter
+set, and the router compares the edge length with the learned gate radii, so Band-MoE lowers the
+computational cost on the edges without adding capacity.
+Reflection symmetry in edge frames.
+Equivariance to the full orthogonal group O(3), including
+parity, is standard in Clebsch–Gordan tensor-product MLIPs such as NequIP, Allegro, and MACE
+(Batzner et al., 2022; Musaelian et al., 2023; Batatia et al., 2022), whereas eSCN-style edge-frame
+convolutions are only SO(3)-equivariant (Passaro & Zitnick, 2023). A concurrent work derives the
+real-valued weight constraint for natural-parity edge convolutions and a general local-O(2) formu-
+lation (Xu et al., 2026b;a). Our reflection-symmetric restriction turns the SO(2) message operations
+into O(2)-equivariant message passing while still retaining the fast eSCN rotation edge-frame com-
+putation (Figure 1b).
+3
+METHOD
+3.1
+BACKBONE AND STAGED TRAINING
+We build our RAL (Figure 1c) MLIP on the eSEN-base architecture (Fu et al., 2025), using an
+adapted version of FAIRChem’s UMA backbone (Wood et al., 2025) with the eSCN message passing
+block (Passaro & Zitnick, 2023). We use a three-stage training pipeline (Figure 1d). Stage A1
+(Figure 1d) learns the gate radii and the weights with the masked computation. Stage A2 (Figure 1d)
+freezes the gate radii and continues training the weights with the masked computation, so that Stage
+B starts from weights adapted to the frozen radii; Stages A1 and A2 together occupy a relatively
+small fraction of the training budget, with Stage B accounting for the remaining steps. The allocation
+across stages and its ablation are detailed in Appendix E.5.
+The eSCN message-passing uses SO(2) edge-frame convolution (Passaro & Zitnick, 2023), where
+atom i carries features xi ∈RD×C and D = (Lmax + 1)2 is the number of spherical-harmonic
+coefficients and C is the channel count. For edge (i, j), a block-diagonal Wigner-D matrix rotates
+the features into the edge frame, where the SO(3) convolution reduces to an SO(2) convolution.
+3
+
+
+Two SO(2) mixing operations, separated by a gated nonlinearity, form the message. Our modifi-
+cations operate within this edgewise computation (Figure 9a) and the main difference between the
+small eSEN and our RAL model is that we use Lmax = 4 and 8 rather than 2. First, the reflection-
+symmetric restriction halves the number of m > 0 mixing weights (Section 3.2). Second, the radial
+gates multiply the degree-resolved features after the forward rotation, after each mixing operation,
+and before the inverse rotation (Section 3.3). Third, Band-MoE (Fig 1c-d) replaces the masked com-
+putation in Stage B, after the gate radii are frozen (Section 3.4). RAL, Band-MoE and the reflection
+symmetry restriction are compatible with both direct force and conservative force prediction train-
+ing. In direct force prediction, the model has separate output heads for energy and force predictions.
+In conservative force prediction, the model has a single energy head and force is calculated by dif-
+ferentiating the energy with respect to atomic position by Fi = −∂E/∂ri; where ri are the atomic
+positions.
+An edge with maximum retained degree k has (k +1)2 spherical-harmonic coefficients per channel,
+and its SO(2) mixing cost scales as ∑︁k
+m=0(k−m+1)2C2, which leads to the cost model: cost(k) ∝
+(k + 1)3 (2). Refer to Appendix B for the derivation, the runtime attribution, and the masking
+overhead.
+3.2
+REFLECTION SYMMETRY RESTRICTION
+For each order m > 0, the edge-frame operator applies the complex map W1 + iW2 to the paired
+real spherical-harmonic components (x+m, x−m); this map is the general linear map that commutes
+with rotations about the edge axis. The stabilizer of the edge axis in O(3) is O(2), which adds the
+mirrors through planes containing the axis. Such a mirror maps (x+m, x−m) ↦→(x+m, −x−m),
+and commuting with it forces W2 = 0. We therefore delete W2 and apply the same real matrix
+W1 to both components, which halves the number of m > 0 edge weights at an unchanged channel
+count (Figure 1b). The resulting backbone is O(3)-equivariant with O(2) edge messages. TECE
+uses the same restriction, but its architecture is not fully O(3)-equivariant (Xu et al., 2026b) as it
+retains complex-valued weights in certain SO(2) layers. While the SO(3) flexibility might improve
+in-domain accuracy, it relies on data-driven learning rather than structural constraints to handle
+reflection. However, mirror-image (chiral pairs) configurations differ in energy only through parity-
+violating weak interaction, at a scale of approximately 10−11 J mol−1 for organic molecules (Quack
+et al., 2022), which is 12 to 15 orders of magnitude below DFT and MLIP energy errors. This chem-
+ical domain knowledge inspires us and many other MLIP designs to enforce reflection symmetry for
+chiral configurations (Batzner et al., 2022; Musaelian et al., 2023; Batatia et al., 2022).
+3.3
+RADIAL GATES AND TRAINING OBJECTIVE
+We keep Lmax as a fixed upper bound and make the contribution of each degree depend on the edge
+length. In message-passing block b, a radial gate multiplies the degree-ℓfeatures. We use the quintic
+smoothstep function (Perlin, 2002), which reaches exactly zero at a trainable gate radius R(b)
+ℓ
+over
+a fixed transition width wℓ> 0. With the block index suppressed, the radial gate gℓ(r) on an edge
+of length r is:
+gℓ(r) = σ5(t) ,
+t = clamp
+(︃Rℓ−r
+wℓ
+, 0, 1
+)︃
+,
+σ5(t) = 6t5 −15t4 + 10t3,
+(3)
+where σ5 denotes the quintic smoothstep polynomial which is the special case of polynomial enve-
+lope function described in DimeNet (Gasteiger et al., 2022) and t the normalized distance. We keep
+g0(r) ≡1. The radial gate equals one for r ≤Rℓ−wℓand zero for r ≥Rℓ, and its first two deriva-
+tives vanish at both transition boundaries, so the gate introduces no discontinuity into the forces or
+their first derivatives. Because the edge length is rotation-invariant and the gate multiplies all com-
+ponents of the degree-ℓfeatures, radial gating commutes with rotations (Corollary 1, Appendix J).
+A twice continuously differentiable potential-energy surface also requires the same smoothness of
+the remaining network operations and of the graph construction, which gate smoothness alone does
+not establish.
+The gate radii are learned independently, without an ordering constraint across degrees (Ap-
+pendix M). In the final configuration, the effective gate radius of degree ℓis max(Rℓ, rfloor
+ℓ
+) with
+the radius floor rfloor = [6.5, 0, 0, 0] Å, and the transition widths are w = [0.5, 2, 2, 2] Å, so the
+4
+
+
+dipole gate equals one throughout the 6 Å graph cutoff. Refer to Appendix E for the ablations of the
+dipole penalty and the transition widths.
+We add a degree-weighted mean-gate penalty to the weighted sum of the energy and force losses
+LEF:
+L = LEF + γ(s)
+Lmax
+∑︂
+ℓ=1
+λℓ· 1
+|B|
+∑︂
+b∈B
+Ee
+[︁
+g(b)
+ℓ(re)
+]︁
+,
+(4)
+where B denotes the set of message-passing blocks, Ee the expectation value over the edges of a
+batch, λℓthe penalty weight of degree ℓ, and γ(s) a schedule of the training step s that rises linearly
+from zero to one over the first 3000 steps of the 400k runs, the first 2000 steps of the 102M run, and
+the first 1000 steps of the 4M runs (Table 15).
+3.4
+BAND-MOE
+Radial gating saves computation only if the model skips the operations on inactive degrees. Through-
+out this work, a degree is active on an edge if its gate value is nonzero, and the maximum retained
+degree ke of edge e refers to the largest k such that degrees 1 to k are all active. Edges with the
+same ke can be evaluated with the degree-ke operator, which uses the corresponding slices of the full
+weights. When the active degrees form the set {0, . . . , ke}, masking the inactive degrees after every
+operation and evaluating the degree-ke operator give the same outputs and gradients (Proposition 1,
+Appendix J); this masking-reduction equivalence assumes the degree-diagonal gated nonlinearity of
+eSEN. If a gate radius increases with degree within a block, the active set is not contiguous, and the
+degree-ke operator discards active degrees (Appendix J.1).
+Band-MoE deploys the degree-k operators as experts (Figure 1c). For Lmax = 4, the experts have
+maximum degrees 1, 2, and 4, and the band boundaries are the gate radii averaged over blocks R2
+and R3 learned in Stage A1 (Fig 1d); for Lmax = 2 and Lmax = 8, the experts have maximum de-
+grees {1, 2} and {1, 2, 4, 8}. A twice continuously differentiable partition of unity with a transition
+width of 0.15 Å assigns each edge to one expert, or to two experts inside a transition window, so the
+energy stays twice continuously differentiable in the positions. At the start of Stage B, Band-MoE
+replaces the radial gates with a smooth partition of unity over the experts. This replacement changes
+the model output, so Stage B trains through the deployed computation.
+4
+EXPERIMENTAL SETUP
+For OMol25, we train on the first 400k structures of its 4M training split, the 4M split, and the 102M
+split, and evaluate on its 2.76M validation structures (Levine et al., 2025). For OMat24, we use its
+1.01M training structures and validation structures (Barros-Luque et al., 2024).
+As a baseline, we use a custom eSEN-like model with Lmax = mmax = 4 with four layers, using
+the original eSCN SO(2) edge convolution (Fu et al., 2025). We use the eSEN model as a baseline
+because it is currently the state-of-the art model on the OMol25 benchmark. We compare this
+dense SO(2) eSEN model to our dense O(2) variant to study the effect of the reflection symmetry.
+We further analyze the effect of RAL and BandMoE compared directly to the dense SO(2) eSEN
+model and our eSEN O(2) variant as well to study the speed–accuracy tradeoff. We also evaluate
+officially released MLIPs from other architectures that were trained either solely on OMol25 or
+on datasets that include OMol25. These models include eSEN-sm-d, eSEN-sm-cons, eSEN-md-d
+(Fu et al., 2025); UMA-m-1.1, UMA-s-1.1, UMA-s-1.2.1 (Wood et al., 2025); MACE-omol-0-
+XL, MACE-POLAR-1-M (Batatia et al., 2026); and AllScAIP-md-d, AllScAIP-md-cons (Qu et al.,
+2026) pretrained models. We use each models force prediction according to their original setting
+(d: direct, cons: conservative force head). Within each comparison, the data, seed, step count,
+hardware, maximum atoms per GPU batch, learning rate, and activation checkpointing are matched.
+Training uses distributed data parallelism and BF16. Architecture settings, training hardware, and
+hyperparameters are listed in Appendix K. We report energy MAE in meV/atom and force MAE in
+meV/Å. Throughout this work, the noise thresholds refer to single-run differences exceeding the
+variation measured across five seeds of the dense O(3) model trained on 400k structures: 2.6% for
+force MAE and 7.9% for energy MAE per atom (Appendix H). Forward inference is timed in FP32
+on one NVIDIA H200 using batches of 6500 atoms of validation geometry, unless stated otherwise.
+5
+
+
+2k
+5k
+10k
+20k
+50k
+Inference throughput (a/s)
+4
+6
+8
+10
+12
+Force MAE (meV/A)
+ours (4M)
+ours (102M)
+eSEN-sm-d
+eSEN-sm-cons
+eSEN-md-d
+AllScAIP-md-d
+AllScAIP-md-cons
+UMA-s-1.1
+UMA-s-1.2.1
+UMA-m-1.1
+MACE-OMol-0-XL
+MACE-POLAR-1-M
+a
+2k
+5k
+10k
+20k
+50k
+Inference throughput (a/s)
+0.5
+1.0
+1.5
+2.0
+Energy MAE (meV/atom)
+ours (4M)
+ours (102M)
+eSEN-sm-d
+eSEN-sm-cons
+eSEN-md-d
+AllScAIP-md-d
+AllScAIP-md-cons
+UMA-s-1.1
+UMA-s-1.2.1
+UMA-m-1.1
+MACE-OMol-0-XL
+MACE-POLAR-1-M
+b
+ours, OMol
+OMol 102M
+UMA dataset
+Hollow: OOM at
+6500-atom batch
+direct forces
+conservative
+forces
+Figure 2: (a) Force MAE against inference throughput. (b) Energy MAE against inference through-
+put. Both panels show results of the 12 models on the OMol25 validation split. Arrows shows the
+RAL improvement compared to similarly sized models. Marker area is proportional to the parameter
+count. Throughput is measured on one NVIDIA H200 with batches of 6500 atoms; UMA-m-1.1 was
+evaluated on 1000 atoms per GPU, AllScAIP-md-cons and MACE-POLAR-1-M with a maximum
+batch size of 4000 atoms, the largest batches that fit in memory (Appendix I). All released models
+were run with their default published inference settings, unmodified.
+Forward speedup is the throughput of RAL divided by that of the dense model with the same GPU
+and training parameters.
+MD simulations. The NVT MD simulations run at constant temperature for 50 ps with a Langevin
+thermostat and a 1 fs time step, starting from the first frame of each MD22 reference trajectory.
+From each trajectory we computed the distribution of all interatomic distances and compared it with
+the ground truth distribution of the MD22 ab initio trajectories (more details in Appendix G). The
+NVE MD simulations run in the microcanonical ensemble similarly to the literature examples (Fu
+et al., 2025; Qu et al., 2026; Wood et al., 2025; Bigi et al., 2025). In NVE the number of particles,
+volume and energy are constant and the dynamics conserve the total energy. Each molecule was
+equilibrated for 5 ps with a Langevin thermostat at 2000 K and then propagated without a thermostat
+for 100 ps with the velocity-Verlet integrator (Hairer et al., 2003) at a time step of 0.5 fs. A trajectory
+was marked as failed if two atoms approached closer than 0.5Å or the kinetic temperature exceeded
+10,000 K (more details in Appendix G). The six OMol25 molecules are displayed in the Appendix
+Figure 7.
+5
+RESULTS
+Figure 2 shows the force MAE against inference throughput across 12 models. RAL trained on the
+102M OMol25 split sits on the speed–accuracy Pareto front. The three equivariant MLIP models
+that are closest to the scale of our models are UMA-s-1.1, UMA-s-1.2.1, and eSEN-sm-d. RAL
+reaches 14.8% lower force MAE than UMA-s-1.1 at 7.1× its throughput, and is 5.7% less accurate
+than UMA-s-1.2.1 at 7.2× its throughput.Both UMA models has lower energy MAE. eSEN-sm-d is
+slightly faster than our model but has 20% higher force MAE. Applying RAL on the scale of larger
+models such as UMA-m-1.1, eSEN-md-d or AllScAIP, could further reduce their inference cost,
+although the resulting speed-accuracy tradeoff is yet to be evaluated. These large models are deeper
+and wider than our RAL-trained model; therefore, they have better energy and force MAEs. For an
+inference speed comparison using optimized model-specific configurations, see Appendix P.
+Table 1 compares the components against the dense baseline. RAL with reflection symmetry re-
+striction run 2.10× faster than the dense baseline at 2.21% force MAE (energy MAE +0.81%). On
+the 102M OMol25 split, RAL showed a similar trend, with 3.44% higher force MAE and 2.01%
+higher energy MAE than the dense model (panel b). On OMat24, RAL with direct force predic-
+tion achieved a 1.62× forward speedup, with force MAE decreasing by 2.59% and energy MAE
+increasing by 0.9%. Using the conservative force head, RAL reached a similar forward speedup of
+1.64× compared to the direct force head version. However, the conservative RAL had nearly twice
+the relative force MAE gap to the baseline, while being within threshold for the energy MAE on
+the OMol25 dataset. A likely cause is that the conservative force differentiates the routing weights
+6
+
+
+Table 1: RAL against dense models with Lmax = 4 on the 4M and 102M OMol25 subsets (200k
+steps) and the 1M OMat24 training split (60k steps). Reflection-symmetric restrictions are denoted
+with (O(3)) or without (SO(3)). Force MAE in meV/Å, energy MAE in meV/atom, throughput in
+atoms/s. ∆is relative to the dense model in the same pair. Forward speedup is relative to the dense
+model.
+model
+symmetry
+throughput
+fw. speedup
+F MAE
+∆F (%)
+E MAE
+∆E (%)
+OMol25 4M (a): effect of RAL and reflection symmetry, direct force head
+dense baseline
+SO(3)
+22.9k
+–
+10.276
+–
+1.749
+–
+dense
+O(3)
+29.4k
+1.28×
+10.250
+−0.25
+1.727
+−1.26
+RAL
+O(3)
+48.2k
+2.10×
+10.503
++2.21
+1.763
++0.81
+OMol25 102M (b): direct force head
+dense
+O(3)
+29.4k
+–
+8.267
+–
+1.246
+–
+RAL
+O(3)
+48.2k
+1.64×
+8.551
++3.44
+1.271
++2.01
+OMol25 4M (c): conservative force head, 400k steps
+dense
+O(3)
+11.4k
+–
+9.058
+–
+1.490
+–
+RAL
+O(3)
+18.7k
+1.64×
+9.607
++6.06
+1.602
++7.52
+OMat24 1M (d): direct force head
+dense
+SO(3)
+30.1k
+–
+81.371
+–
+15.91
+–
+RAL
+O(3)
+48.9k
+1.62×
+79.267
+−2.59
+16.05
++0.9
+in BandMoE, which adds a force term inside each transition window that a direct force head never
+sees. Reflection symmetry restriction alone had a minor but steady improvement on the force MAE
+on both datasets and on energy on OMol25, OMat24 energy is within noise (Table 6); the improve-
+ment was more pronounced in low-data regimes, consistent with the added symmetry bias (Table 6).
+Together, these results suggest that less angular resolution is needed at longer interatomic distances,
+consistent with the faster decay of higher-degree terms in the electrostatic multipole expansion.
+While RAL introduces a measurable MAE increase, it improves inference speed significantly while
+remaining fully equivariant.
+Table 2 shows the effect of increasing Lmax = 4..8 and compares the speedup and energy and
+force accuracies on the same number of steps. As expected, RAL with Lmax = 4 has a higher
+F/E MAE compared to the dense baseline. Increasing Lmax gradually decreases the E/F MAE
+while simultaneously decreasing the forward speedup. However, RAL at Lmax = 6 represents a
+sweet-spot: it has similar speed as the dense baseline but has 2.83% and 0.8% lower MAEs for
+F/E, respectively. These results highlight, that with the same number training steps, RAL can reach
+better accuracy than their dense counterpart while preserving the same forward speedup. Further
+increasing Lmax widens the gap between the dense baseline and the RAL models. For example,
+the Lmax = 8 RAL model is roughly half the speed of the dense baseline, with 4.68% lower force
+MAE, while the corresponding dense model at Lmax = 8 reached 9.57% lower force MAE while
+being four times slower than the baseline. The dense counterparts for all the RAL models are in the
+Appendix Table 7.
+Increasing the gate penalty strengthens angular truncation, improving throughput at the cost of force
+accuracy (Appendix E.3). Fixed band boundaries perform within the measured noise of learned
+boundaries, whereas uniformly reducing Lmax to 3 substantially degrades accuracy (Appendix E.6).
+Because Stage A1 optimizes the weights and gate radii jointly, we tracked how the radii evolve across
+six runs that differ in cutoff, optimizer, and dataset size (Figure 3). All radii start at the 6.0 Å cutoff.
+The active angular fraction drops quickly and has completed most of its decline by step 5000 in every
+run (Figure 3b). In all runs the learned radii decrease with degree (Figure 3a): after Stage A1 on 400k
+structures without a floor, they are [6.2, 3.47, 3.28, 3.03] Å on OMol25 and [6.15, 4.00, 3.76, 3.64] Å
+on OMat24, with the dipole radius rising above the cutoff. This ordering agrees with the r−(ℓ+1)
+decay of Equation (1). Because R1 lies close to the cutoff, the final configuration fixes the dipole
+gate radius at max(R1, 6.5 Å). Varying the stage durations and learning-rate schedules gave no
+significant improvement (Appendix E.5).
+7
+
+
+Table 2: Lmax ablation of RAL against the dense baseline on the 4M OMol25 subset trained for
+400k steps. All models use O(3) setting on a direct training. ∆and forward speedup are relative to
+the dense baseline model. Force MAE in meV/Å, energy MAE in meV/atom, throughput in atoms/s
+trained and evaluated on GH200.
+model
+Lmax
+throughput
+fw. speedup
+F MAE
+∆F (%)
+E MAE
+∆E(%)
+dense baseline
+4
+30.1k
+–
+10.056
+–
+1.722
+–
+RAL+BandMoE
+4
+48.5k
+1.61×
+10.431
++3.73
+1.768
++2.65
+RAL+BandMoE
+5
+36.1k
+1.20×
+10.043
+−0.13
+1.742
++1.17
+RAL+BandMoE
+6
+28.3k
+0.94×
+9.771
+−2.83
+1.709
+−0.80
+RAL+BandMoE
+7
+22.4k
+0.74×
+9.630
+−4.24
+1.667
+−3.19
+RAL+BandMoE
+8
+15.9k
+0.53×
+9.585
+−4.68
+1.704
+−1.09
+dense
+8
+6.9k
+0.23×
+9.094
+−9.57
+1.611
+−6.45
+On a sample of 500 molecules from the OMol25 dataset comprising 1.81M edges, the gate radii
+kept the degree-1 active on every edge and degrees 2, 3, and 4 active on 38%, 34%, and 31% of the
+edges, respectively. Refer to Appendix M for the per-degree and per-block values and the gate plots
+(Figure 9).
+2
+3
+4
+Angular degree l
+3.5
+4.0
+4.5
+Shell radius Rl (Å)
+a
+0
+2500
+5000
+Stage-A step
+0.6
+0.8
+1.0
+Active angular fraction
+b
+OMol 4M
+SOAP
+OMol 4M
+AdamW
+OMol 4M
+AdamW soft-λ
+OMol 400k
+SOAP
+OMat24 1M
+SOAP
+OMol 4M
+12 Å cutoff
+Figure 3: Angular truncation learned during Stage A, for six runs differing in dataset, scale, opti-
+mizer and cutoff. (a) Average shell radius Rℓin Å at the end of Stage A against angular degree ℓ.
+(b) Active angular fraction against Stage-A step. The plotted quantity is the averaged gate value
+gℓ(re), normalized by its own value at step 0. The AdamW 4M OMol25 run was trained for 40k
+steps, 400k subset for 30k steps, SOAP for 85k. The run on the 1M OMat24 training split used 60k
+steps. The radii are frozen at step 5000 in every run.
+To test whether RAL and Band-MoE transfer beyond the eSCN family, we applied them to NequIP
+(Batzner et al., 2022) and EquFlashV2 (Lee et al., 2025). For NequIP-L (Lmax = 3), we trained
+the dense baseline and RAL using direct force head and the recipe from the official code, with a
+constant learning rate for 60k steps. For NequIP-XL, we compared dense and RAL under cosine
+scheduler for 120k steps, doubling the budget. For EquFlashV2, we followed the official training
+recipe and used the custom kernels from the official code. All models were trained on the OMat24
+1M training split and evaluated on the official 100k validation split on a 4× NVIDIA H100 GPUs,
+speed was measured on a single H200, matching our earlier setup. Further configuration details can
+be found in Appendix O.
+Table 3 shows that RAL transfers to both architectures. RAL increased the throughput of NequIP-
+L by 1.49× at +0.47% force MAE, and that of the larger NequIP-XL by 2.12× at +2.23%. On
+EquFlashV2, which uses a conservative force head, RAL achieved a 1.54× speedup at +2.9% force
+MAE. Peak memory usage decreased from 21.15 to 14.52 GB (31.3%) for NequIP-L, from 54.31
+to 32.58 GB (40.0%) for NequIP-XL, and from 108.4 to 59.0 GB (45.6%) for EquFlashV2. These
+results demonstrate consistent computational and memory savings across distinct equivariant archi-
+tectures, with modest accuracy trade-offs.
+We performed zero-shot molecular dynamics simulation on the MD22 dataset’s seven molecules
+(Figures 4 and 6). Figure 4a–d shows the interatomic distance distributions from molecular dynam-
+ics simulations of four MD22 molecules using six models and the reference distributions (with the
+only exception of buckyball-catcher (Figure 6b)). We must highlight that our model was only trained
+on 4M OMol25 datapoints, while the other models were trained on all 102M OMol25 datapoints.
+8
+
+
+Table 3: RAL approach transferability study on 1M OMat24 dataset. E MAE is in meV/atom, F
+MAE is in meV/Å. ∆is relative to the dense baseline. NequIP models’ inference speed were eval-
+uated at 16k atoms batch size. EquFlashV2 models were evaluated at 12k atoms which maximum
+batchsize for dense model.
+model
+Lmax
+throughput
+fw. speedup
+F MAE
+∆F (%)
+E MAE
+∆E (%)
+NequIP-L dense
+3
+110.4k
+–
+98.936
+–
+23.547
+–
+NequIP-L RAL
+3
+164.3
+1.49×
+99.403
++0.47
+23.748
++0.85
+NequIP-XL dense
+4
+22.8k
+–
+93.320
+–
+20.544
+–
+NequIP-XL RAL
+4
+48.2
+2.12×
+95.406
++2.23
+21.188
++3.14
+EquFlashV2 dense
+4
+15.0k
+–
+70.32
+–
+15.97
+–
+EquFlashV2 RAL
+4
+23.1k
+1.54x
+72.35
++2.9
+16.58
++3.84
+RAL produces distributions similar to those of the matched dense baseline, suggesting that angu-
+lar truncation preserves structural sampling under the tested conditions. Its distributions are also
+comparable to those obtained with larger models, such as AllScAIP-md-cons and UMA-m-1.1.
+0
+2
+4
+6
+8
+10
+Distance (Å)
+0.0
+0.1
+0.2
+Probability density
+a
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+Distance (Å)
+0.0
+0.1
+0.2
+Probability density
+b
+0
+5
+10
+15
+20
+Distance (Å)
+0.00
+0.05
+0.10
+0.15
+Probability density
+c
+0
+5
+10
+15
+Distance (Å)
+0.00
+0.05
+0.10
+0.15
+Probability density
+d
+PBE+MBD ref
+ours (4M)
+dense baseline (4M)
+eSEN-sm-cons
+eSEN-sm-d
+AllScAIP-md-cons
+UMA-m-1.1
+Figure 4: Interatomic distance distributions from zero-shot MD with six MLIPs against the MD22
+reference trajectories. a Ac-Ala3-NHMe. b DHA. c AT-AT. d Stachyose. The remaining MD22
+systems are shown in Appendix G.
+Figure 5 shows NVE MD simulations at 2000 K of the seven MD22 molecules and six OMol25
+validation molecules (Figure 7a–b) with the dense baseline and RAL for both the conservative and
+direct force heads. The conservative models were trained on the 4M OMol25 subset, while the
+direct-force head was trained on the full 102M OMol25 training set. With the conservative force
+head, none of the 78 trajectories failed during the 100 ps simulation. The largest energy drift was
+0.018 meV/atom/ps for the dense baseline and 0.014 meV/atom/ps for RAL (Figure 5a). Further-
+more, both the dense and the RAL conservative trajectories showed similar mean and standard de-
+viations and different seeds did not have a major effect on the conservative experiments. Out of
+13 the direct force head trajectories 5 failed for both the dense baseline and RAL. The failure of
+the direct force head was expected and reported previously (Fu et al., 2025; Bigi et al., 2025). The
+standard deviation of the energy of a conservative model needs to follow the dt2 scaling in a stable
+MD simulation with the used velocity-Verlet integrator (Hairer et al., 2003). Figure 8 shows on an
+λ5-phosphorane (1) and Ac-Ala3-NHMe that the RAL models have the same standard deviation and
+follow the same dt2 scaling as the dense baselines. If the quintic smoothstep between the degree
+bands is turned off, the RAL model degraded energy over time the on DHA molecule compared
+to the RAL or the dense baseline (Figure 5c). Overall, these results shows that our conservative
+RAL+BandMoE and direct models behave the same as their dense counterparts. More importantly,
+the conservative models are consistent in the MD simulations even up to 2000K for several different
+molecules from both in-domain and zero-shot testing cases.
+9
+
+
+0
+20
+40
+60
+80
+100
+Time (ps)
+−100
+−10
+−1
+0
+1
+10
+100
+1000
+¢Etot=N (meV/atom)
+3
+2kBT
+a
+direct
+failed
+conservative
+mean § sd
+0
+20
+40
+60
+80
+100
+Time (ps)
+−100
+−10
+−1
+0
+1
+10
+100
+1000
+¢Etot=N (meV/atom)
+3
+2kBT
+b
+direct
+failed
+conservative
+mean § sd
+0
+2
+4
+6
+8
+10
+Time (ps)
+−2.5
+−2.0
+−1.5
+−1.0
+−0.5
+0.0
+0.5
+¢Etot=N (meV/atom)
+c
+dense baseline
+RAL + Band-MoE
+w/o quintic
+Figure 5: Energy conservation in NVE molecular dynamics at 2000K. a, b Change of the total en-
+ergy per atom over 100 ps for 13 molecules, seven from MD22 and six from the OMol25 validation
+set, with RAL + Band-MoE (a) and the dense baseline (b). Thin lines are single trajectories: direct–
+(one seed) and conservative force head (three seeds) per model. The dark line and shaded band are
+the mean and ±1 standard deviation over the 39 conservative trajectories. Crosses mark failed tra-
+jectories. c Total-energy change over 10 ps for DHA with the conservative models: dense baseline,
+RAL + Band-MoE, and the same RAL + Band-MoE model without the quintic smoothstep (w/o
+quintic).
+6
+DISCUSSION
+Our results suggest that allocating different angular resolutions to edges can be considered alongside
+other model parameters, such as depth or channel count. RAL retains higher-degree features on
+shorter edges and reduces computational cost. These learned radii therefore describe the retained
+angular resolution under the training objective, rather than being physical interaction ranges. Our
+trained RAL models also have significantly higher inference throughput compared to similarly sized
+UMA models while having comparable energy and force accuracy. With a higher computational
+budget, training RAL on deeper and wider models would allow us to further push the speed–accuracy
+Pareto front of MLIPs. We showed that enforcing reflection symmetry on the eSCN-style edge-
+convolutions simplifies learning energy predictions for mirror-image configurations from data. The
+larger accuracy improvements in the low-data regime support this interpretation. The reflection-
+symmetry restriction can be used independently of RAL. We performed extensive NVE and NVT
+experimentations on the MD22 and OMol25 datasets molecules and showed that both the direct
+conservative RAL+BandMoE shows similar trajectories as their dense counterparts.
+Therefore, the practical use of RAL depends on the intended application. For example, in large-scale
+molecular simulations, where current MLIPs are still too expensive or memory-limited, RAL can
+offer up to 2× speedup with only a minor accuracy loss. Furthermore, RAL is architecture-agnostic
+and could be applied to other MLIPs as a general approach.
+ACKNOWLEDGMENTS
+The research reported in this publication was supported by the Center of Excellence for Generative
+AI at King Abdullah University of Science and Technology (KAUST). The authors acknowledge
+the computational resources provided by Ibex, Orix, and Shaheen III GPU partition, managed by
+the Supercomputing Core Laboratory at KAUST.
+7
+CONCLUSION
+In this work, we introduced RAL and Band-MoE, which adapt angular resolution to edge length
+and reduce edgewise computation in equivariant MLIPs. RAL scores higher in terms of speed and
+accuracy than models of similar size. Furthermore, we showed that with the same training setup,
+RAL with higher Lmax can reach lower E/F MAE while having similar inference throughput. We
+also showed that replacing the symmetry operations in the SO(2) to an SO(2) edge convolution
+reduces the model’s parameter count by 25.9% while slightly improving speed and energy and force
+10
+
+
+prediction accuracy. We found that the gate radii averaged over blocks decreased with degree on
+OMol25 and OMat24 under degree-increasing penalty weights. We showed that the penalty weights
+set the speed–accuracy trade-off. On the 4M OMol25 training split, RAL reached 2.10× the batched
+inference throughput of the dense baseline at 2.21% higher force MAE, and on the 102M split it
+reached 1.64× at 3.44% compared to the dense baseline. These findings support allocating angular
+resolution according to distance as an approach to reducing MLIP evaluation cost.
+AI USE STATEMENT
+Generative AI tools assisted with editing, restructuring, and formatting of this manuscript. Gener-
+ative AI tools were used to implement code snippets, scripts; and to help with general coding and
+debugging during development. Generative AI tools were not used to generate ideas, create figures,
+plan the research, design experiments, evaluate the results. The authors are responsible for the final
+text, claims, and all supporting artifacts.
+ETHICS STATEMENT
+This work uses published molecular and materials datasets to study interatomic potentials. It in-
+volves no human subjects, no personal data, and no dual-use concern beyond computational chem-
+istry in general.
+REPRODUCIBILITY STATEMENT
+Section 4 describes the experimental setup; Appendices K, J, and B provide training settings, proofs
+and gate-support conditions, and the cost model and speed predictor, respectively.
+11
+
+
+REFERENCES
+Gene M. Amdahl. Validity of the single processor approach to achieving large scale computing
+capabilities. In Proceedings of the April 18-20, 1967, Spring Joint Computer Conference, AFIPS
+’67 (Spring), pp. 483–485, New York, NY, USA, 1967. ACM. doi: 10.1145/1465482.1465560.
+Sarp Aykent and Tian Xia. GotenNet: Rethinking Efficient 3D Equivariant Graph Neural Networks.
+In The Thirteenth International Conference on Learning Representations, 2025.
+Luis Barros-Luque, Muhammed Shuaibi, Xiang Fu, Brandon Wood, Misko Dzamba, Meng Gao,
+Ammar Rizvi, Matt Uyttendaele, C. Lawrence Zitnick, and Zachary Ulissi. The Open Materials
+2024 (OMat24) inorganic materials dataset and models, 10 2024.
+Ilyes Batatia, David P Kovacs, Gregor Simm, Christoph Ortner, and Gabor Csanyi. MACE: Higher
+Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields. In
+Advances in Neural Information Processing Systems, volume 35, pp. 11423–11436. Curran As-
+sociates, Inc., 2022. doi: 10.52202/068431-0830.
+Ilyes Batatia, William J. Baldwin, Domantas Kuryla, Joseph Hart, Elliott Kasoar, Alin M. Elena,
+Harry Moore, Mikołaj J. Gawkowski, Benjamin X. Shi, Venkat Kapil, Panagiotis Kourtis, Ioan-
+Bogdan Magd˘au, and Gábor Csányi. MACE-POLAR-1: A Polarisable Electrostatic Foundation
+Model for Molecular Chemistry, 2026.
+Simon Batzner, Albert Musaelian, Lixin Sun, Mario Geiger, Jonathan P. Mailoa, Mordechai Ko-
+rnbluth, Nicola Molinari, Tess E. Smidt, and Boris Kozinsky.
+E(3)-equivariant graph neural
+networks for data-efficient and accurate interatomic potentials. Nature Communications, 13(1),
+2022.
+Alexandre Benoit. Speeding Up MACE: Low-Precision Tricks for Equivarient Force Fields, 2025.
+Filippo Bigi, Marcel Langer, and Michele Ceriotti. The dark side of the forces: assessing non-
+conservative force models for atomistic machine learning, 2025. URL https://arxiv.org/
+abs/2412.11569.
+Anton Bochkarev, Yury Lysogorskiy, and Ralf Drautz. Fast contracted Clebsch–Gordan tensor prod-
+ucts for equivariant graph neural networks, 2026.
+Achuth Chandrasekhar, Janghoon Ock, and Amir Barati Farimani. Catalyst-Agent: Autonomous
+heterogeneous catalyst screening with an LLM Agent, 2026.
+Stefan Chmiela, Valentin Vassilev-Galindo, Oliver T. Unke, Adil Kabylda, Huziel E. Sauceda,
+Alexandre Tkatchenko, and Klaus-Robert Müller. Accurate global machine learning force fields
+for molecules with hundreds of atoms. Science Advances, 9(2), January 2023. ISSN 2375-2548.
+doi: 10.1126/sciadv.adf0873. URL http://dx.doi.org/10.1126/sciadv.adf0873.
+Gabriel de Miranda Nascimento, Marc L. Descoteaux, Laura Zichi, Chuin Wei Tan, William C. Witt,
+Nicola Molinari, Sriteja Mantha, Daniil Kitchaev, Mordechai Kornbluth, Karim Gadelrab, Charles
+Tuffile, and Boris Kozinsky. Mixture of Experts Framework in Machine Learning Interatomic
+Potentials for Atomistic Simulations, 2026.
+David Eigen, Marc’Aurelio Ranzato, and Ilya Sutskever. Learning Factored Representations in a
+Deep Mixture of Experts, 12 2013.
+Ahmed A. Elhag, Arun Raja, Alex Morehead, Samuel M. Blau, Hongtao Zhao, Christian Tyrchan,
+Eva Nittinger, Garrett M. Morris, and Michael M. Bronstein. Learning Inter-Atomic Potentials
+without Explicit Equivariance, 2026.
+Xiang Fu, Brandon M Wood, Luis Barroso-Luque, Daniel S. Levine, Meng Gao, Misko Dzamba,
+and C. Lawrence Zitnick. Learning Smooth and Expressive Interatomic Potentials for Physical
+Property Prediction. In Forty-second International Conference on Machine Learning, 2025.
+Johannes Gasteiger, Janek Groß, and Stephan Günnemann. Directional Message Passing for Molec-
+ular Graphs, 2022.
+12
+
+
+Mario Geiger and Tess Smidt. e3nn: Euclidean Neural Networks, 07 2022.
+Ernst Hairer, Christian Lubich, and Gerhard Wanner.
+Geometric numerical integration illus-
+trated by the störmer–verlet method.
+Acta Numerica, 12:399–450, 2003.
+doi:
+10.1017/
+S0962492902000144.
+Gil Harari, Yoel Zimmermann, Ola Tangen Kulseng, Laura Zichi, Chuin Wei Tan, Marc L. De-
+scoteaux, and Boris Kozinsky.
+Beyond Adam: SOAP and Muon for Faster, Label-Efficient
+Training of Machine Learning Interatomic Potentials.
+ArXiv, abs/2607.02499, 2026.
+URL
+https://api.semanticscholar.org/CorpusID:289748880.
+John David Jackson. Classical Electrodynamics. John Wiley & Sons, 3rd edition, 1999. ISBN
+978-0471309321.
+Robert A. Jacobs, Michael I. Jordan, and Andrew G. Barto. Task decomposition through competition
+in a modular connectionist architecture: The what and where vision tasks. Cognitive Science, 15
+(2):219–250, 1991a. ISSN 0364-0213. doi: 10.1016/0364-0213(91)80006-Q.
+Robert A. Jacobs, Michael I. Jordan, Steven J. Nowlan, and Geoffrey E. Hinton. Adaptive Mixtures
+of Local Experts. Neural Computation, 3(1):79–87, 1991b. doi: 10.1162/neco.1991.3.1.79.
+Hanwen Kang, Tenglong Lu, Sheng Meng, and Miao Liu. Are Machine Learning Interatomic Po-
+tentials Truly Practical? A Benchmark of 23 Mainstream Models, 2026.
+Seán R. Kavanagh, Chuin Wei Tan, Menghang Wang, Marc L. Descoteaux, Gabriel de Mi-
+randa Nascimento, Ulrik Unneberg, Laura Zichi, Francesco Libbi, Norma Rivano, Austin Glover,
+Vivek Bharadwaj, Anders Johansson, William C. Witt, Albert Musaelian, and Boris Kozinsky.
+Fast and Accurate Equivariant Foundation Models for Atomistic Simulation, 2026.
+Jaewoong Lee, Taeun Bae, and Jihan Kim. SimMOF: AI agent for Automated MOF Simulations,
+2026.
+Seung Yul Lee, Hojoon Kim, Yutack Park, Dawoon Jeong, Seungwu Han, Yeonhong Park, and
+Jae W. Lee. FlashTP: Fused, Sparsity-Aware Tensor Product for Machine Learning Interatomic
+Potentials. In Forty-second International Conference on Machine Learning, 2025.
+Daniel Levine, Muhammed Shuaibi, Evan Spotte-Smith, Michael Taylor, Muhammad Hasyim, Kyle
+Michel, Ilyes Batatia, Gábor Csányi, Misko Dzamba, Peter Eastman, Nathan Frey, Xiang Fu,
+Vahe Gharakhanyan, Aditi Krishnapriyan, Joshua Rackers, Sanjeev Raja, Ammar Rizvi, Andrew
+Rosen, Zachary Ulissi, and Brandon Wood. The Open Molecules 2025 (OMol25) Dataset, Eval-
+uations, and Models, 05 2025.
+Wenwen Li, Nontawat Charoenphakdee, Yong-Bin Zhuang, Ryuhei Okuno, Yuta Tsuboi,
+So Takamoto, Junichi Ishida, and Ju Li. LightPFP: A Lightweight Route to Ab Initio Accuracy at
+Scale, 2025.
+Yi-Lun Liao, Brandon M Wood, Abhishek Das, and Tess Smidt. EquiformerV2: Improved Equiv-
+ariant Transformer for Scaling to Higher-Degree Representations. In The Twelfth International
+Conference on Learning Representations, 2024.
+Yuzhi Liu, Duo Zhang, Anyang Peng, Weinan E, Linfeng Zhang, and Han Wang. Mixture of experts
+architectures for machine learning interatomic potentials. npj Artificial Intelligence, August 2026.
+ISSN 3005-1460. doi: 10.1038/s44387-026-00144-9.
+Shengjie Luo, Tianlang Chen, and Aditi S. Krishnapriyan. Enabling Efficient Equivariant Operations
+in the Fourier Basis via Gaunt Tensor Products. In The Twelfth International Conference on
+Learning Representations, 2024.
+Saeed Masoudnia and Reza Ebrahimpour. Mixture of experts: A literature survey. Artificial Intelli-
+gence Review, 42, 08 2014. doi: 10.1007/s10462-012-9338-y.
+Albert Musaelian, Simon Batzner, Anders Johansson, Lixin Sun, Cameron J. Owen, Mordechai Ko-
+rnbluth, and Boris Kozinsky. Learning local equivariant representations for large-scale atomistic
+dynamics. Nature Communications, 14(1):579, 2023. doi: 10.1038/s41467-023-36329-y.
+13
+
+
+Saro Passaro and C. Lawrence Zitnick. Reducing SO(3) convolutions to SO(2) for efficient equiv-
+ariant GNNs. In Proceedings of the 40th International Conference on Machine Learning, volume
+202. PMLR, 2023.
+Ken Perlin. Improving noise. ACM Trans. Graph., 21(3):681–682, July 2002. ISSN 0730-0301.
+doi: 10.1145/566654.566636.
+Eric Qu, Brandon Wood, Aditi Krishnapriyan, and Zachary Ulissi. A recipe for scalable attention-
+based MLIPs: unlocking long-range accuracy with all-to-all node attention, 03 2026.
+Martin Quack, Georg Seyfang, and Gunther Wichmann. Perspectives on parity violation in chiral
+molecules: theory, spectroscopic experiment and biomolecular homochirality. Chemical Science,
+13(36):10598–10643, 2022. ISSN 2041–6539. doi: 10.1039/d2sc01323a.
+Noam Shazeer, Azalia Mirhoseini, Krzysztof Maziarz, Andy Davis, Quoc Le, Geoffrey Hinton, and
+Jeff Dean. Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer.
+In International Conference on Learning Representations, 2017.
+Nathaniel Thomas, Tess Smidt, Steven Kearnes, Lusann Yang, Li Li, Kai Kohlhoff, and Patrick
+Riley. Tensor Field Networks: Rotation- and Translation-Equivariant Neural Networks for 3D
+Point Clouds, 02 2018.
+Nikhil Vyas, Depen Morwani, Rosie Zhao, Itai Shapira, David Brandfonbrener, Lucas Janson, and
+Sham M. Kakade. SOAP: Improving and Stabilizing Shampoo using Adam for Language Mod-
+eling. In The Thirteenth International Conference on Learning Representations, 2025.
+Brandon Wood, Misko Dzamba, Xiang Fu, Meng Gao, Muhammed Shuaibi, Luis Barroso-
+Luque, Kareem Abdelmaqsoud, Vahe Gharakhanyan, John Kitchin, Daniel Levine, Kyle Michel,
+Anuroop Sriram, Taco Cohen, Abhishek Das, Ammar Rizvi, Sushree Sahoo, Zachary Ulissi, and
+C. Lawrence Zitnick. Uma: A family of universal models for atoms. In Advances in Neural
+Information Processing Systems, 06 2025. doi: 10.48550/arXiv.2506.23971.
+YuQing Xie, Ameya Daigavane, Mit Kotak, and Tess Smidt. Asymptotically Fast Clebsch-Gordan
+Tensor Products with Vector Spherical Harmonics, 2026.
+Zemin Xu, Peijun Hu, and Wenbo Xie. Complete O(3) interactions from Wigner-6j recoupling to
+local O(2) frames, 2026a. arXiv:2608.16592.
+Zemin Xu, Wenbo Xie, and P. Hu. Edge cluster expansion with radial rotary attention for interatomic
+potentials, 2026b. arXiv:2607.10664.
+Yuanchang Zhou, Hongyu Wang, Yiming Du, Yan Wang, Mingzhen Li, Siyu Hu, Xiangyu Zhang,
+Weijian Liu, Chen Wang, Zhuoqiang Guo, Long Wang, Jingde Bu, Yutong Lu, Guangming Tan,
+and Weile Jia. Breaking the Training Barrier of Billion-Parameter Universal Machine Learning
+Interatomic Potentials, 2026.
+14
+
+
+A
+RESULTS FOR 400K OMOL25 SUBSET
+Table 4 lists the penalty weights, energy and force MAE, and speedups of the six 400k runs that
+Section 4 describes.
+Table 4: Six 400k runs, 30k steps each, 4×H200, no activation checkpointing, one run per row. All
+six use the SO(3) backbone, and the RAL rows execute the degree-k operators through per-edge
+bucketing (not Band-MoE); λ1 = 0 with the radius floor rfloor
+1
+= 6.5 Å. ∆E and ∆F are relative
+to the dense baseline of the same domain. Inference measurement: forward is one forward pass;
+gradient-serving is one forward and one backward pass. F MAE is in (meV/Å) and E MAE is in
+(meV/atom). Accuracy was measured on 10k slice of official validation sets for both domains. Fw
+and bckw denote forward and backward respectively.
+domain
+model
+λ2,3,4 E MAE ∆E (%) F MAE ∆F (%) forward fw + bckw
+OMat24
+dense baseline
+–
+16.667
+–
+93.062
+–
+1.00×
+1.00×
+RAL
+0.5, 0.7, 0.9
+16.652
+−0.09
+94.695
++1.75
+1.45×
+1.36×
+RAL
+1.0, 1.4, 1.8
+16.871
++1.22
+95.550
++2.67
+1.58×
+1.49×
+OMol25
+dense baseline
+–
+3.026
+–
+16.494
+–
+1.00×
+1.00×
+RAL
+0.5, 0.7, 0.9
+2.870
+−5.16
+17.030
++3.25
+1.43×
+1.42×
+RAL
+1.0, 1.4, 1.8
+3.035
++0.30
+17.147
++3.96
+1.52×
+1.50×
+B
+COMPUTATIONAL COST AND SPEEDUP
+At maximum retained degree k, the SO(2) mixing work of an edge is ∑︁k
+m=0(k −m + 1)2C2 ≈
+1
+3(k + 1)3C2, because the order-m block acts on k −m + 1 degrees, while the two Wigner rotations
+cost (k + 1)4C. The ratio of the two terms is C/(3(k + 1)), which is 8.5 at C = 128 and k = 4, so
+the mixing term gives Equation (2). Under this cube model, reducing an edge from k = 4 to k = 2
+lowers its cost 4.63×, while the coefficient count (25 →9) would suggest 2.78×.
+B.1
+RUNTIME BREAKDOWN AND GATING OVERHEAD
+We estimated the share of runtime spent on edgewise computation by setting the edgewise output
+of every block to zero. The estimation attributed 88% of the training-step time at 4000 atoms and
+89.5% of the forward-pass time at 6500 atoms to edgewise computation. Both measurements used
+the SO(3) backbone in BF16 with activation checkpointing disabled. Each batch contained one
+non-periodic system of uniformly random atoms in a cube at a number density of 0.033 Å
+−3, with
+a 6 Å cutoff. Profiling the same script and batch attributed 87.4–87.8% of the forward-pass time to
+edgewise computation, providing a cross-check of the ablation.
+The synthetic geometry had 26.4 edges per atom, compared with 35.5–36.0 in OMol25 validation
+batches. With an edgewise share of 0.895, retaining a fraction s of the edgewise cost bounds the
+total speedup by 1/(0.895 s + 0.105), assuming the remaining cost is unchanged. At s = 0.4, this
+bound is approximately 2.2×.
+The masked computation evaluates the full expansion before applying the gates. Gating increased
+the forward-pass time relative to the dense baseline by 9–11% for batches of 1000–6500 atoms and
+by 6% for smaller batches. The degree-k operators incorporate two of the four gate multiplications
+into the Wigner matrices using diag(g)(Dx) = (diag(g)D)x. This change is bit-exact and recovers
+3.7% of the forward-pass time, leaving approximately 7% overhead. The degree-k operators must
+therefore run more than 1.07× faster than the dense computation to offset this overhead.
+B.2
+RETAINED COMPUTATION AND SPEEDUP PREDICTION
+We estimate the fraction of angular computation retained by a checkpoint from its gate radii and a
+sample of edge lengths. Relative to evaluating every edge at Lmax, this fraction is:
+Shard = Ee
+[︃(ke + 1)3
+(Lmax + 1)3
+]︃
+,
+(5)
+15
+
+
+Table 5: Fraction of angular computation retained and realized fraction for the four RAL runs of
+Table 4. Shard is computed from the checkpoint radii and validation edge lengths without a forward
+pass. The end-to-end ceiling is Equation (6) at ρ = 1; ρ is calculated from the measured forward
+speedup of Table 4. Edgewise ceiling and end-to-end ceiling refer to the upper bound on edgewise
+speedup and upper bound on total speedup, respectively.
+domain
+λ2,3,4
+Shard
+edgewise ceiling 1/Shard
+end-to-end ceiling
+ρ
+OMat24
+0.5, 0.7, 0.9
+0.395
+2.53×
+2.18×
+0.381
+OMat24
+1.0, 1.4, 1.8
+0.319
+3.13×
+2.56×
+0.372
+OMol25
+0.5, 0.7, 0.9
+0.410
+2.44×
+2.12×
+0.384
+OMol25
+1.0, 1.4, 1.8
+0.359
+2.79×
+2.35×
+0.386
+where ke denotes the maximum retained degree of edge e, the largest k with re < Rℓfor every ℓ≤k
+(equivalently gℓ(re) > 0 for every ℓ≤k; g0 ≡1). Shard needs no forward pass and no additional
+training, and at fixed radii it does not depend on the transition widths. The mean-gate penalty in
+Equation (4) does not directly measure the computation skipped. Narrowing the degree-1 transition
+increased the summed mean gate value S = ∑︁
+ℓEe[gℓ] from 1.21 to 1.37 without changing the
+measured speed. Moreover, the same value of S = 1.375 in the two domains corresponded to
+speeds differing by 1.5×.
+The reduction applies only to edgewise computation, and the degree-k operators introduce gather,
+scatter, and concatenation costs. We account for the unchanged computation using an Amdahl model
+(Amdahl, 1967) and fit one factor to the fraction of the predicted gain realized:
+speedup = 1 + ρ
+(︃
+1
+f Shard + (1 −f) −1
+)︃
+,
+f = 0.895,
+(6)
+where ρ denotes the realized fraction of the predicted speedup above one and f the edgewise share
+of a forward pass at 6500 atoms. The model estimates speed after the radii have been learned; it
+does not estimate accuracy. Table 5 lists Shard, the two ceilings, and ρ for the four RAL runs of
+Table 4.
+B.3
+SPEEDUP MODEL CALIBRATION
+Across the two domains and a 1.3× range of Shard, ρ varied by 4% (Table 5). The pooled value
+ρ = 0.379 reproduced all four measured forward speedups within 1.0%, and ρ calibrated on one
+run predicted the other three within 0.8% (calibration on OMat24, λ2,3,4 = 0.5, 0.7, 0.9) to 1.7%
+(calibration on OMat24, λ2,3,4 = 1.0, 1.4, 1.8). The functional form matters: calibrated on one
+run and evaluated on another, speedup ∝1/Shard erred by −23%, the model without the Amdahl
+term by −1.1%, and Equation (6) by +0.1%. Given a checkpoint, the estimate takes seconds on a
+CPU. These four runs are the SO(3) runs of Table 4, which execute the degree-k operators without
+Band-MoE; for the Band-MoE path, ρ back-solved on three Band-MoE runs on measured OMol25
+geometry was 0.40 to 0.44 (mean 0.425), so ρ must be refit for each execution path.
+C
+SPEED–ACCURACY TRADEOFF
+Per 1% of force MAE increase, the forward speedup above one in Table 4 was 0.26 and 0.22 on
+OMat24 and 0.13 at both penalty settings on OMol25, so OMat24 gave 1.7 to 2.0 times more
+speedup per unit of force MAE than OMol25. Neither run of either domain reached the force MAE
+of its dense baseline. A linear fit of the force MAE increase against Shard through the two points of
+each domain, propagated through Equation (6), extrapolates to a speedup of 1.2 to 1.3× (OMat24)
+and 1.15 to 1.2× (OMol25) at zero force MAE increase. This extrapolation lies outside the measured
+range and rests on two points per domain.
+16
+
+
+Table 6: Effect of the reflection-symmetric restriction: (a) compares the dense O(3) model with the
+corresponding dense baseline; each pair shares all training settings except the restriction, and each
+entry is a single run. ∆E and ∆F are relative to the dense baseline. (b) tests whether the gain can
+be explained by reduced parameter count alone. The phase-locked control uses W1 = cos(π/4) W
+and W2 = sin(π/4) W.
+(a) Dense O(3) restriction across datasets, training scales, and force heads.
+E MAE (meV/atom)
+F MAE (meV/Å)
+domain
+force
+head
+steps
+dense
+baseline
+dense O(3)
+∆E (%)
+dense
+baseline
+dense O(3)
+∆F (%)
+OMol25 40k
+direct
+30k
+8.043
+7.607
+−5.4
+32.74
+29.40
+−10.2
+OMol25 40k
+cons.
+40k
+6.440
+6.084
+−5.5
+26.58
+24.65
+−7.3
+OMol25 4M
+direct
+240k
+1.393
+1.340
+−3.8
+8.72
+8.63
+−1.0
+OMat24 1M
+direct
+60k
+13.18
+13.28
++0.7
+69.00
+66.58
+−3.5
+OMat24 1M
+cons.
+60k
+12.50
+12.39
+−0.9
+62.98
+62.06
+−1.5
+(b) Capacity controls on OMol25 40k with a direct force head and 30k training steps.
+capacity control
+E MAE (meV/atom)
+F MAE (meV/Å)
+parameters
+SO(3), C = 128 (dense baseline)
+8.043
+32.74
+22.78M
+SO(3), C = 110 (width-matched)
+8.088
+33.23
+16.89M
+SO(3), phase-locked
+8.548
+34.99
+16.88M
+O(3), reflection-symmetric restriction
+7.607
+29.40
+16.88M
+D
+REFLECTION SYMMETRY AND COMBINED RESULTS
+Table 6 compares the dense baseline with the dense O(3) model, which differs from it only in the
+reflection-symmetric restriction (Section 3.2), in five pairs of runs, and lists three capacity controls
+at OMol25 40k.
+The restriction alone lowered the force MAE by 1.0 to 10.2% in the five comparisons and the energy
+MAE in four of the five (Table 6); the width-matched and phase-locked SO(3) controls did not
+reproduce the decrease, so the parameter count does not explain it. Combining RAL, Band-MoE,
+the restriction, and the SOAP optimizer gave 25.9% fewer parameters, 50% lower training memory,
+38% higher Stage B training throughput, 25.4% lower force MAE, and 38.4% lower energy MAE
+than the dense baseline trained with AdamW (direct force head, 6500 atoms per GPU batch). Most
+of this accuracy change comes from the optimizer, because SOAP alone lowered the force MAE of
+the dense 400k model by 25.6% (Appendix F).
+E
+ABLATIONS
+E.1
+EFFECT OF Lmax ON DENSE AND RAL
+Table 7 reports the full Lmax sweep for RAL and for the corresponding dense models. The forward
+speedup of RAL over the dense model of the same Lmax grows with Lmax, from 1.05× at Lmax = 2
+to 2.32× at Lmax = 8, because the higher degrees dominate the edgewise cost (Eq. 2) and RAL
+removes them on the long edges. The force MAE of RAL is 1.5% above that of the dense model
+at Lmax = 2 and 3.0–4.5% above it for Lmax ≥4, which exceeds the single-run noise threshold
+of ≈2.5% (Appendix H). The energy MAE gap is not monotone in Lmax (+1.2% to +4.5% for
+Lmax ≥4) and is below the noise threshold of 6–8% in all rows. Both dense and RAL models
+improve with Lmax, so a higher Lmax combined with RAL can reach a given accuracy at lower cost
+than the dense model at a smaller Lmax (Table 2).
+17
+
+
+Table 7: Lmax ablation of RAL against dense models on the 4M OMol25 subset trained for 400k
+steps. All models use O(3) setting on a direct training. ∆is relative to the dense model in the same
+pair. Forward speedup is relative to the dense model.
+model
+Lmax
+throughput
+fw. speedup
+F MAE
+∆F (%)
+E MAE
+∆E(%)
+dense baseline
+2
+70.0k
+–
+13.078
+–
+2.015
+–
+RAL
+2
+73.5k
+1.05×
+13.274
++1.50
+2.056
++2.05
+dense baseline
+4
+30.1k
+–
+10.056
+–
+1.722
+–
+RAL
+4
+48.5k
+1.61×
+10.431
++3.73
+1.768
++2.65
+dense baseline
+5
+20.1k
+–
+9.705
+–
+1.685
+–
+RAL
+5
+36.1k
+1.79×
+10.043
++3.48
+1.742
++3.38
+dense baseline
+6
+14.0k
+–
+9.427
+–
+1.652
+–
+RAL
+6
+28.3k
+2.01×
+9.771
++3.65
+1.709
++3.41
+dense baseline
+7
+11.1k
+–
+9.242
+–
+1.668
+–
+RAL
+7
+22.4k
+2.01×
+9.630
++4.20
+1.667
+−0.06
+dense baseline
+8
+6.9k
+–
+9.094
+–
+1.611
+–
+RAL
+8
+15.9k
+2.32×
+9.585
++5.40
+1.704
++5.73
+E.2
+DIPOLE PENALTY
+An initial penalty proportional to the coefficient count, λℓ= λ (2ℓ+ 1), moved R1 below the graph
+cutoff, although degree 1 costs 8 of the 125 units of the full expansion under Equation (2). Table 8
+pairs runs with identical λ2,3,4 that differ only in λ1. Lowering λ1 to 0.001 left R2,3,4 unchanged and
+reduced the force MAE increase from +5.6% to +1.9% and from +10.0% to +3.0%, so λ1 controls
+R1 and λ2,3,4 control R2,3,4. The runs with the larger λ1 were faster because an edge beyond R1
+keeps only degree 0, that is, 1 spherical-harmonic coefficient instead of the 4 of degrees 0 and 1; this
+speedup cost 3.7 and 7.0 percentage points of force MAE. The final configuration therefore sets the
+radius floor rfloor
+1
+= 6.5 Å, which keeps the dipole gate at one on every edge within the cutoff.
+Table 8: Dipole penalty ablation on OMol25 400k, one run per row. Each pair shares λ2,3,4 and
+differs only in λ1; R2,3,4 differ by at most 0.53% within a pair.
+λ1
+λ2,3,4
+R1 (Å)
+R2,3,4 (Å)
+∆F vs. dense baseline (%)
+relative speed
+0.15
+0.25, 0.35, 0.45
+5.60
+4.23, 4.01, 3.79
++5.6
+1.40×
+0.001
+0.25, 0.35, 0.45
+6.43
+4.24, 4.00, 3.80
++1.9
+1.36×
+0.45
+0.75, 1.05, 1.35
+4.97
+3.74, 3.55, 3.36
++10.0
+1.60×
+0.001
+0.75, 1.05, 1.35
+6.46
+3.76, 3.56, 3.37
++3.0
+1.49×
+E.3
+λ-PENALTY WEIGHTS ABLATION
+The weights λ2,3,4 set how strongly Stage A1 shrinks the gate radii R2, R3, R4, and hence the
+trade-off between speed and accuracy.
+Table 9 compares two settings on OMol25 4M, with
+speedups measured relative to the dense O(3) model. Doubling all weights from (0.25, 0.35, 0.45)
+to (0.5, 0.7, 0.9) moves the band boundaries (R2, R3) from (4.09, 3.82)Å to (3.75, 3.58)Å, raises
+the forward speedup from 1.39× to 1.45×, and increases the force MAE relative to the dense model
+from +0.01% to +0.80%. Both differences in force MAE are below the single-run noise threshold
+of ≈2.5% (Appendix H), so this experiment resolves the effect of λ on speed and on the band
+boundaries, but not on accuracy. The larger-scale sweep on 400k structures (Table 4, both OMol25
+and OMat24) shows the same monotone trend, with larger λ giving higher speedup and larger force
+error. The speedup gained per unit of λ is small in this range, and the achievable speedup is bounded
+by the retained-computation fraction Shard (Appendix B). The accuracy and speedup in Table 1 differ
+from those in this table because Table 1 uses more training steps and therefore learns different radii.
+18
+
+
+Table 9: Penalty weights and the resulting band boundaries, force MAE, and forward speedup (fw).
+OMol25 4M, 40k steps with 5k Stage A1 steps, 8×H100; forward speedup relative to the dense
+O(3) model. Band bound. denotes the band boundaries R2 and R3.
+model
+λ2,3,4
+band bound. (Å)
+F MAE (meV/Å)
+∆F (%)
+fw. speedup
+dense O(3)
+–
+–
+12.880
+–
+1.00×
+RAL
+0.25, 0.35, 0.45
+4.093, 3.820
+12.881
++0.01
+1.39×
+RAL
+0.50, 0.70, 0.90
+3.754, 3.582
+12.983
++0.80
+1.45×
+E.4
+TRANSITION WIDTH
+The transition width wℓsets which edges give Rℓa gradient, because ∂gℓ/∂Rℓ̸ = 0 only for Rℓ−
+wℓ< r < Rℓ, and it sets how strongly the active degrees are attenuated. At fixed radii, it does
+not change which degrees are active, because that condition is r < Rℓ. With w1 = 0.5 and 1.0 Å,
+the force MAE differed by 0.02 percentage points (two seeds), and both settings had a lower force
+MAE than w1 = 2.0 Å at equal inference speed. For ℓ≥2, Rℓ= 3 to 3.5 Å and wℓ= 2 Å place
+Rℓ−wℓat 1 to 1.5 Å, so the gate equals one only for the shortest edges and most active edges at
+these degrees are attenuated. We fixed w1,2,3,4 = 0.5, 2, 2, 2 Å throughout.
+E.5
+TRAINING-STAGE DURATION AND LEARNING-RATE SCHEDULING
+Across Stage A shares of 20 to 50% and Stage B peak learning-rate factors of 0.6 and 0.8, the force
+MAE varied by at most 1.21%, below the 2.6% noise threshold (Table 10; OMol25 4M, 200k steps,
+8×GH200, full validation split).
+Table 10: Stage A share and learning-rate (LR) schedule ablation on OMol25 4M, 200k steps, one
+run per row. Stage B start LR vs. single cosine compares the learning rate at the start of Stage B with
+that of single uninterrupted cosine schedule at the same step; LR sum is the learning rate summed
+over the run, relative to the same single-cosine schedule. F MAE is reported in (meV/Å), E MAE
+in (meV/atom). ∆F is relative to the best row.
+Stage A
+share (%)
+Stage B peak
+LR (× base)
+Stage B start LR
+vs. cosine (%)
+LR sum vs.
+single cosine (%)
+E MAE
+F MAE
+∆F
+vs. best (%)
+20
+0.6
+−33.7
+−13.3
+1.7842
+10.467
++1.21
+20
+0.8
+−11.6
++2.5
+1.7783
+10.369
++0.26
+30
+0.6
+−24.6
+−2.5
+1.7798
+10.416
++0.72
+30
+0.8
++0.5
++11.4
+1.7609
+10.342
+0.00
+50
+0.6
++18.8
++11.4
+1.7471
+10.388
++0.44
+50
+0.8
++58.4
++21.3
+1.7451
+10.352
++0.10
+E.6
+ANGULAR ALLOCATION
+To test whether the learned radii matter, we compared RAL with learned band boundaries against
+two fixed allocations of the band boundaries (R2, R3) and against a uniform reduction of the angular
+bandwidth to Lmax = 3 (Table 11). All three RAL variants use Band-MoE with expert degrees
+{1, 2, 4} and differ only in the boundaries. The first fixed allocation, (3.41, 3.16) Å, is taken from
+a reference run, and the second, (5.00, 2.64) Å, is an alternative allocation. Learned radii gave the
+lowest force MAE of the three RAL variants, whereas the energy MAE did not favor either option.
+All of these differences are below the single-run noise thresholds (≈2.5% for force and 6–8% for
+energy; Appendix H), so this ablation shows that RAL is not sensitive to the exact boundaries in this
+range, rather than that learned radii are strictly better. Uniformly reducing the angular bandwidth
+to Lmax = 3 was +5.7% worse in force MAE relative to learned RAL and +8.0% relative to the
+dense Lmax = 4 model, which indicates that the benefit comes from retaining the higher degrees on
+short edges only. The three RAL variants follow a staged schedule that differs from that of the main
+RAL run, and Table 11 does not report throughput, which depends on the fraction of edges assigned
+to each expert.
+19
+
+
+Table 11: Angular-allocation ablations on the full OMol25 validation split after training on the 4M
+split. All models use direct force prediction and the reflection-symmetric O(2) edge operator. Band
+boundaries (R2, R3) are in Å. All three RAL variants use Band-MoE with maximum expert degrees
+{1, 2, 4}. Their staged training schedule differs from that of the main RAL run.
+Model
+Band boundaries (Å)
+Lmax
+E MAE (meV/atom)
+F MAE (meV/Å)
+Dense baseline
+–
+4
+1.749
+10.276
+Dense, uniform
+–
+3
+1.7981
+11.102
+RAL, learned
+learned
+4
+1.763
+10.503
+RAL, fixed
+(3.4096, 3.1598)
+4
+1.7551
+10.564
+RAL, fixed
+(5.00, 2.64)
+4
+1.7420
+10.667
+F
+OPTIMIZERS
+Table 1 uses AdamW, as the UMA configuration does (Wood et al., 2025). SOAP (Vyas et al.,
+2025) lowered the force error of NequIP and Allegro (Harari et al., 2026), and we tested whether
+this transfers to the eSEN backbone.
+On OMol25 400k, replacing AdamW with SOAP in a matched grid lowered the force MAE by
+25.6% for the dense model and by 23.4% for RAL (λ2,3,4 = 0.5, 0.7, 0.9). The force MAE increase
+from the same truncation therefore grew from +3.56% under AdamW to +6.73% under SOAP
+(1.9×); the +3.56% is the AdamW reference run repeated in this comparison, while the separate
+anchor of Table 4 gives +3.25%. The forward speedup above one per 1% of force MAE increase fell
+from 0.12 to 0.073. SOAP also lowered Shard at fixed λ from 0.405 to 0.365; the 0.405 is the same
+re-run anchor, and the separate checkpoint of Table 5 gives 0.410. Table 12 repeats the comparison
+on OMol25 4M. On this scale, with a matched 85k-step budget, SOAP lowered the force MAE by
+19.4% for the dense model and by 18.4% for RAL, and the force MAE increase from truncation
+grew from +1.74% under AdamW to +3.04% under SOAP, the same trend as on 400k.
+Table 12: Optimizer comparison on OMol25 4M on a matched budget of 85k steps. Force MAE
+in meV/Å on the full validation split (2.76M structures), EMA weights, evaluated in bf16 autocast.
+Column headings give the learning rate (LR) and the step budget; the two columns use different
+budgets and are not comparable with each other. ∆F is relative to the dense O(3) model trained
+with the same optimizer and budget.
+model
+AdamW, LR 1.13 × 10−3
+SOAP, LR 3.39 × 10−3
+dense O(3) model
+12.272
+9.891
+RAL, λ2,3,4=0.5, 0.7, 0.9
+12.486
+10.192
+∆F vs. dense O(3) model
++1.74
++3.04
+SOAP’s optimizer state was 824 MB at 16.9M parameters, 12.8 times the model weights and 6.4
+times the 129 MB state of AdamW. The four 3840 × 128 radial-MLP output layers held 56% of it,
+113 MB each for the 3840 × 3840 left preconditioner and its eigenbasis; limiting the preconditioned
+dimension to below 3840 reduces the state to 373 MB. At 6500 atoms per GPU batch, the state was
+1.7% of the 21 GB peak allocation of the dense O(3) model trained with activation checkpointing
+and 0.9% of the 42 GB peak of the RAL (phase B) runs trained without it.
+G
+MOLECULAR DYNAMICS
+Following Qu et al. (2026); Chmiela et al. (2023), we assess molecular-dynamics predictions under
+distribution shift using zero-shot NVT simulations of seven MD22 molecules. Figure 6 shows the
+results for the three molecules not included in Figure 4. The one exception is the buckyball catcher
+(Figure 6) RAL releases the C60 guest within the 50 ps trajectory, with a host–guest centre-of-mass
+distance of 9.7 ± 0.6 Å against 5.3 ± 0.2 Å in the reference and 5.3 ± 0.3 Å for the matched dense
+model, which keeps the guest bound. This failure follows from the learned band boundaries: 96%
+20
+
+
+of the cross-fragment edges of this system are longer than the outer boundary of 3.54 Å, so the
+dispersion-bound host–guest contact is evaluated at dipole resolution only. Because the boundaries
+were learned on OMol25, where such contacts are rare, the penalty weights or the boundaries should
+be re-validated before RAL is applied to non-covalent complexes.
+0
+5
+10
+15
+20
+Distance (Å)
+0.00
+0.05
+0.10
+Probability density
+a
+0
+5
+10
+15
+Distance (Å)
+0.0
+0.1
+Probability density
+b
+0
+10
+20
+30
+Distance (Å)
+0.00
+0.05
+0.10
+Probability density
+c
+PBE+MBD ref
+ours (4M)
+dense baseline (4M)
+eSEN-sm-cons
+eSEN-sm-d
+AllScAIP-md-cons
+UMA-m-1.1
+Figure 6: Zero-shot MD on MD22: radial distribution h(r). (a) AT-AT-CG-CG; (b) buckyball-
+catcher, (c) double-walled nanotube.
+a
+C28H33IrN7O3
+q = +3 · 2S+1 = 1 (singlet)
+ID 2692888
+b
+C9H22AsBO4
+q = −2 · 2S+1 = 1 (singlet)
+ID 1466705
+c
+C13H7N6O5
+q = −1 · 2S+1 = 1 (singlet)
+ID 2542509
+d
+C12H16NP
+q = 0 · 2S+1 = 1 (singlet)
+ID 762957
+e
+C10H19ClN3O6P3
+q = 0 · 2S+1 = 1 (singlet)
+ID 2295677
+f
+C22H41N2O3S2
+q = 0 · 2S+1 = 2 (doublet)
+ID 1415264
+Figure 7: The six OMol25 validation molecules used in the NVE simulations of Figure 5, with
+molecular formula, total charge q, spin multiplicity 2S + 1, and OMol25 identifier (ID). a Irid-
+ium complex; b Dianion containing arsenic and boron; c Anion with fused aromatic rings; d λ5-
+Phosphorane with the phosphorous in the ring (1); e Neutral phosphoric acid organic analogue; f
+Nitroxide radical (TEMPO analogue); The structures were perceived from the three-dimensional
+geometries with RDKit. For a and b, bond orders could not be assigned and only the connectivity is
+drawn.
+21
+
+
+0.25
+0.5
+1.0
+¢t (fs)
+10−1
+100
+sd Etot=N (meV/atom)
+λ5-phosphorane 1
+dense baseline
+RAL + Band-MoE
+Ac-Ala3-NHMe
+λ5-phosphorane 1
+Figure 8: Time-step dependence of the energy fluctuation in NVE molecular dynamics at 2000 K
+with the conservative models. Standard deviation of the total energy per atom over 20 ps at time
+steps of 0.25, 0.5 and 1.0 fs for Ac-Ala3-NHMe and the λ5-phosphorane 1 (Figure 7d). The dashed
+line is proportional to dt2. The fitted exponents are 2.00 and 2.06 for the dense baseline and 2.45
+and 1.89 for RAL + Band-MoE (Ac-Ala3-NHMe and 1, respectively).
+H
+VARIATION ACROSS RANDOM SEEDS
+To measure the noise, we trained the dense O(3) model five times on the first 400k structures of
+the 4M OMol25 training split, changing only the random seed for parameter initialization and data
+order. All other settings, including 30k steps on 4×H100, 6500 atoms per GPU batch, the SOAP
+optimizer (Vyas et al., 2025) with learning rate 2.4×10−3 and weight decay 10−3, a cosine learning-
+rate schedule, BF16, and equal loss weights on the energy per atom and on the forces, were kept
+constant. We evaluated the EMA weights (decay 0.999) in FP32 on the same 500,000 structures,
+drawn uniformly without replacement from the OMol25 validation split (2.76M structures). We
+repeated the same five-seed analysis with AdamW to test whether the observed run-to-run variation
+was specific to SOAP.
+Table 13: Run-to-run variation across five random seeds for SOAP and AdamW. The 95% threshold
+is t0.975,4
+√
+2, CV, the approximate single-run relative difference required to exceed the observed
+seed-to-seed variation.
+optimizer
+metric
+mean ± sd
+CV
+range / mean
+95% threshold
+SOAP
+F MAE (meV/Å)
+13.20 ± 0.09
+0.66%
+1.55%
+2.6%
+E/atom MAE (meV)
+2.94 ± 0.06
+2.01%
+4.26%
+7.9%
+E/structure MAE (meV)
+178.3 ± 4.9
+2.73%
+6.51%
+10.7%
+AdamW
+F MAE (meV/Å)
+17.556 ± 0.111
+0.63%
+1.68%
+2.5%
+E/atom MAE (meV)
+4.231 ± 0.068
+1.60%
+4.31%
+6.3%
+E/structure MAE (meV)
+264.32 ± 4.15
+1.57%
+3.57%
+6.2%
+median E/atom (meV)
+0.876 ± 0.014
+1.64%
+3.71%
+6.4%
+With SOAP, force MAE was 13.20 ± 0.09, meV/Å (CV 0.66%), while energy MAE was 2.94 ±
+0.06, meV/atom (CV 2.01%). The corresponding 95% single-run detection thresholds were 2.6%
+for force and 7.9% for energy.
+AdamW showed the same pattern: force MAE was 17.556 ±
+0.111, meV/Å (CV 0.63%) and energy MAE was 4.231 ± 0.068, meV/atom (CV 1.60%), giving
+thresholds of 2.5% and 6.3%, respectively. Validation sampling explains only a small fraction of
+this variance, so the spread is dominated by training noise.
+Force MAE is therefore the primary comparison metric in this work. Across both optimizers, single-
+run force differences below roughly 2.5% and energy differences below roughly 6–8% should be
+interpreted cautiously.
+22
+
+
+Table 14: Inference throughput (atoms/s) versus atoms per batch. OOM: out of memory at that
+batch size; “–”: not run due to OOM. Measured on 1× NVIDIA H100 (80GB) with a fp32 precision
+on a OMol25 validation systems packed into one batch. 4k and 8k values differ from Table 1 as
+measured on different hardware.
+atoms per batch
+model
+parameters
+1k
+2k
+4k
+8k
+16k
+32k
+64k
+128k
+RAL + Band-MoE (OMol25 4M)
+17M
+24,683
+27,557
+32,074
+34,869
+35,874
+32,066
+OOM
+–
+eSEN-sm-direct (Fu et al., 2025)
+6M
+30,519
+36,340
+41,966
+43,962
+45,672
+43,603
+46,130
+OOM
+eSEN-sm-cons
+6M
+12,742
+13,557
+15,732
+OOM
+–
+–
+–
+–
+eSEN-md-direct
+51M
+6,555
+6,996
+7,387
+7,401
+7,366
+OOM
+–
+–
+AllScAIP-md-direct (Qu et al., 2026)
+87M
+14,134
+13,903
+11,598
+OOM
+–
+–
+–
+–
+AllScAIP-md-cons
+86M
+5,423
+5,537
+OOM
+–
+–
+–
+–
+–
+UMA-s-1.1 (Wood et al., 2025)
+147M
+8,269
+6,214
+5,480
+OOM
+–
+–
+–
+–
+UMA-s-1.2.1
+291M
+7,959
+6,841
+5,388
+OOM
+–
+–
+–
+–
+UMA-m-1.1
+1397M
+1,604
+OOM
+–
+–
+–
+–
+–
+–
+MACE-OMol-0-XL (Batatia et al., 2022)
+52M
+911
+1,740
+2,620
+2,834
+OOM
+–
+–
+–
+MACE-POLAR-1-S (Batatia et al., 2026)
+8M
+1,773
+10,785
+11,324
+10,149
+OOM
+–
+–
+–
+MACE-POLAR-1-M
+15M
+1,600
+5,721
+6,035
+OOM
+–
+–
+–
+–
+I
+INFERENCE THROUGHPUT
+Table 14 lists the inference throughput of RAL and of published models for batches of 1000 to
+128,000 atoms, and the batch size at which each model ran out of memory.
+J
+PROOFS
+Let Lmax denote the global maximum degree and C the number of channels per degree. The feature
+space is V := ⨁︁Lmax
+ℓ=0 R(2ℓ+1)×C, and a feature x = ⨁︁
+ℓxℓ∈V is decomposed into its degree-ℓ
+blocks xℓ. The atomic positions are r = (r1, . . . , rN) ∈(R3)N, the joint space is X := V ×(R3)N,
+and rij := ∥ri −rj∥denotes the length of the edge (i, j). A rotation Q ∈SO(3) acts on V
+through the degree-ℓWigner matrices D(ℓ)(Q) ∈R(2ℓ+1)×(2ℓ+1) in the real spherical-harmonic
+basis, Q · x := ⨁︁
+ℓD(ℓ)(Q) xℓ, which are orthogonal, D(ℓ)(Q)−1 = D(ℓ)(Q)T (Passaro & Zitnick,
+2023); it acts on positions as Q · rn := Qrn and on X as Q · (x, r) := (Q · x, (Qr1, . . . , QrN)). For
+each degree ℓ, a gate is a scalar function cℓ: X →R, and the gated map G : X →V is
+G(x, r) :=
+⨁︂
+ℓ
+cℓ(x, r) xℓ.
+(7)
+The statements below also hold for channel-wise gates cℓ: X →RC, with the scalar product
+replaced by right multiplication by Diag(cℓ(x, r)), because left multiplication by D(ℓ)(Q) acts on
+the degree axis of xℓand right multiplication by a diagonal matrix on its channel axis.
+Lemma 1 (Equivariance). The gated map G of Equation (7) is SO(3)-equivariant, G(Q · (x, r)) =
+Q · G(x, r) for all Q ∈SO(3) and all (x, r) ∈X, if and only if cℓ(Q · (x, r)) = cℓ(x, r) for every
+ℓ, every Q ∈SO(3), and every (x, r) ∈X with xℓ̸ = 0.
+Proof of Lemma 1. Fix Q and (x, r). Because a scalar commutes with the linear map D(ℓ)(Q),
+the degree-ℓblock of G(Q · (x, r)) −Q · G(x, r) equals
+(︁
+cℓ(Q · (x, r)) −cℓ(x, r)
+)︁
+D(ℓ)(Q) xℓ.
+If the gates are invariant, this block vanishes for every ℓ, also when xℓ= 0, so G is equivariant.
+Conversely, if G is equivariant, the block vanishes for every (x, r); for xℓ̸ = 0 the vector D(ℓ)(Q) xℓ
+is nonzero because D(ℓ)(Q) is invertible, so the scalar factor must vanish, which is the invariance
+condition.
+Corollary 1 (Radial gating is equivariant). If cℓ(x, r) := gℓ(rij) for an edge (i, j), where gℓ:
+R>0 →R is any function, in particular the radial gate of Equation (3), then G is SO(3)-equivariant.
+Proof of Corollary 1. Since QTQ = I, cℓ(Q·(x, r)) = gℓ(∥Qri−Qrj∥) = gℓ(∥ri−rj∥) = cℓ(x, r)
+for every ℓ, so the condition of Lemma 1 holds.
+23
+
+
+Proposition 1 (Masking-reduction equivalence). Fix an edge with active degrees {0, . . . , k} and
+gate values g0, . . . , gk. The degree-ℓ≤k outputs of the masked computation, in which the edgewise
+computation at Lmax is evaluated and every degree above k is set to zero after every operation,
+equal the outputs of the degree-k operator, which is the same computation under the following pa-
+rameter restriction: orders |m| > k are dropped; each remaining per-|m| linear map is restricted to
+degrees ℓ= |m|, . . . , k on its input and on its output; the m = 0 map is additionally restricted to the
+activation-gate scalar rows of degrees 1, . . . , k; the radial MLP keeps the output rows of the remain-
+ing (m, ℓ) pairs; and the same gate values gℓmultiply the remaining degrees. The identity holds for
+the forward values and for the gradients with respect to the remaining inputs and parameters, and
+in the masked computation the gradients of all discarded entries vanish.
+Proof of Proposition 1. Each per-|m| linear map acts on the degrees of that order, so setting the input
+degrees ℓ> k to zero removes the corresponding columns and masking the output degrees removes
+the corresponding rows, which leaves exactly the restricted map; under the reflection-symmetric re-
+striction this is the leading sub-block of W1, and otherwise the same restriction applies to W1 and
+W2 separately. The m = 0 map has a second output section of activation-gate scalars indexed by
+degree, which is restricted to ℓ= 1, . . . , k in the same way, and the radial MLP produces coefficients
+indexed by (m, ℓ, c) that act diagonally on the corresponding features, so keeping ℓ≤k selects the
+matching output rows. The Wigner rotations are block-diagonal in ℓand the gate values act degree-
+wise, so both commute with the restriction, and because the mask is reapplied after every operation,
+the bias and activation-gate entries of the discarded degrees, which produce output independently
+of the input, are set to zero downstream, which gives the vanishing gradients. Every restriction is
+a linear projection and composition preserves the identity, so the vector-Jacobian products of all
+remaining quantities are identical.
+J.1
+GATE SUPPORT AND NESTED RADII
+Stage B evaluates degrees 0, . . . , ke on each edge and skips the rest. This computation equals the
+masked computation only if the radial gate is exactly zero beyond its gate radius, gℓ(r) = 0 for
+r ≥Rℓ, and if the gate radii are nested within each block, R1 ≥R2 ≥· · · ≥RLmax. Because
+g0 ≡1 and the radius floor sets R1 ≥6.5 Å, degrees 0 and 1 are never skipped, but nothing orders
+R2, . . . , RLmax. A sigmoid gate, gℓ(r) = sigmoid((Rℓ−r)/τ), is positive at every distance, so a
+threshold of zero skips nothing and a threshold of one half drops half of the degree-ℓcontribution at
+r = Rℓ, a jump at which the force −∂E/∂x is undefined; a direct force head does not differentiate
+through this jump, but the predicted energy keeps it. The radial gate of Equation (3) is zero for r ≥
+Rℓand positive for r < Rℓ, so skipping at threshold zero removes only exact zeros. Replacing the
+sigmoid gate by Equation (3) reduced the difference between the masked and the degree-k features
+from 4.5% to 1.4 × 10−6 and made the energy C2 instead of discontinuous at every gate radius.
+J.2
+NON-NESTED RADII
+The degree-k operator requires the active degrees to be {0, . . . , k}, so each edge is assigned the
+largest such run, ke = max{k : gℓ(re) > 0 ∀ℓ≤k}. If the gate radii are nested, this set is exactly
+the set of active degrees and Proposition 1 applies. If they are not, the degree-ke operator drops a
+degree ℓ′ with a positive gate only on edges with re ≥Rℓfor some ℓ< ℓ′, so the dropped gate
+value is at most σ5
+(︁
+(Rℓ′ −Rℓ)/wℓ′)︁
+. The bucket assignment is made independently in each block,
+so nesting has to hold per block: of the 77 runs of Appendix M, the 36 that use the deployed gate
+shape (33 molecular, 3 periodic; floored dipole, rfloor
+1
+= 6.5 Å) are nested in every block in 25 cases,
+and in the remaining 11 the non-nesting is confined to the last block in every case, and to the last
+block alone in 9. The bound never exceeded 6.2 × 10−3: at most 3.0% of the OMol25 validation
+edges lose one degree in one block, at a mean dropped gate value of 0.0006. Stage B trains with the
+deployed assignment, so only the transition from Stage A2 to Stage B can change the output.
+K
+HYPERPARAMETERS
+Table 15 lists the training settings of the reported runs.
+24
+
+
+Table 15: Training settings. All runs use four blocks, 128 channels, Lmax = mmax = 4, a 6 Å cutoff,
+and 256 maximum neighbors. Shared settings are AdamW, weight decay 10−3, gradient clipping
+100, EMA 0.999, energy and force loss weights 30 each, BF16, and a cosine learning-rate schedule.
+Forces are predicted directly unless stated otherwise. Paired entries give dense/RAL values. RAL
+uses the reflection-symmetric restriction and staged training: A uses radial gates, and B uses Band-
+MoE with frozen boundaries derived from Stage A1. “–” denotes not applicable or unspecified.
+400k runs
+Dense/RAL, 102M
+Dense/RAL, 4M
+Training data
+400k per domain
+102M
+4M
+Total steps
+30k
+200k
+200k
+Hardware
+4×H200
+128×GH200
+8×GH200
+Atoms per GPU
+6500/4500a
+2300
+2300/6500
+Base LR
+8 × 10−4
+2 × 10−3
+10−3 /
+1.13 × 10−3
+Warmup
+–
+0.1; 0.2
+(RAL: Stage A)
+0.01; 0.2
+(RAL: Stage A)
+Final LR
+–
+1% of peak
+1% of peak /
+1% of base
+Activation checkpointing
+off
+off /
+A on, B off
+on /
+A on, B off
+Reflection restriction
+no
+no/yes
+optional/yes
+Parameters (M)
+22.8
+22.8/16.9
+22.8 or 16.9 /
+16.9
+Radial-gate settings; not used by dense models
+Stage A1 steps
+5k
+10k
+5k
+Penalty ramp (steps)
+3000
+2000
+1000
+λ1,2,3,4
+[0, 0.5, 0.7, 0.9]
+Widths w1,2,3,4
+[0.5, 2, 2, 2] Å
+Radius floor
+R1 ≥6.5 Å
+Band-MoE settings; RAL only
+Stage B starts at
+–
+40k
+{40, 60, 100}k
+Stage B peak LR
+–
+1.81 × 10−3
+{0.8, 0.6}× base
+Expert degrees
+–
+{1, 2, 4}
+{1, 2, 4}
+Transition width
+–
+0.15 Å
+0.15 Å
+aOMol25/OMat24. The 400k runs are reported in Table 4.
+L
+SYNTHETIC VALIDATION
+The training datasets do not specify how the contribution of each spherical-harmonic degree depends
+on distance. We therefore construct a synthetic target with a prescribed distance dependence for each
+degree and test whether the radial gates recover the ordering of these ranges.
+The degree-ℓcontent of the target has the range ξℓ= ξ0κℓwith ξ0 = 4.0 Å and κ = 0.7:
+M (ℓ)
+i
+=
+∑︂
+j
+e−rij/ξℓenv(rij) Yℓ(ˆrij),
+E =
+∑︂
+i,ℓ
+aℓ⃦⃦M (ℓ)
+i⃦⃦
+2,
+(8)
+where Yℓdenotes the real spherical harmonics of degree ℓ, env(r) =
+1
+2(1 + cos(πr/rc)) with
+rc = 5.0 Å, and aℓ= 1; the forces are the analytic gradient of E, and the exponential is the
+only term that couples ℓto r. Each system has 28 atoms in a 5.5 Å box, rejection-sampled with
+a minimum separation of 0.9 Å, with 64 training and 48 validation systems per seed. The model
+is a two-layer tensor-field network implemented in e3nn (Geiger & Smidt, 2022), trained in three
+variants that differ only in the gate radii: dense (gℓ≡1 for every degree), uniform Lmax=k (gℓ≡1
+for ℓ≤k), and RAL with every gate radius initialized at Rℓ= rc, so that any ordering must be
+learned.
+25
+
+
+Table 16: Synthetic validation on the validation systems, three seeds (mean ± standard deviation).
+R1,2,3,4: gate radii averaged over blocks per degree; ordered seeds: seeds in which R1 > R2 >
+R3 > R4; RAL is initialized at Rℓ= rc = 5.0 Å. The last column gives the change in force MAE
+and in GFLOP relative to the dense variant. Ord. denotes ordered; unif denotes uniform
+model
+R1,2,3,4 (Å)
+ord. seeds
+F MAE
+GFLOP
+∆F / ∆gflop v dense
+dense
+–
+–
+0.803 ± 0.068
+1.926
+–
+unif. Lmax=1
+–
+–
+1.195 ± 0.072
+0.521
++48.9% / −72.9%
+unif. Lmax=2
+–
+–
+0.962 ± 0.078
+0.967
++19.9% / −49.8%
+unif. Lmax=3
+–
+–
+1.204 ± 0.065
+1.443
++50.0% / −25.1%
+RAL, λ=0
+5.20, 5.30, 5.26, 5.32
+0/3
+0.834 ± 0.172
+1.815
++3.9% / −5.7%
+RAL, λ=0.02
+5.28, 5.25, 5.17, 4.89
+1/3
+0.851 ± 0.198
+1.751
++6.0% / −9.1%
+RAL, λ=0.05
+5.29, 5.23, 4.98, 4.32
+3/3
+0.939 ± 0.173
+1.635
++17.0% / −15.1%
+RAL, λ=0.15
+5.17, 4.92, 3.97, 3.15
+3/3
+0.813 ± 0.051
+1.265
++1.25% / −34.3%
+In FP64 the model is exactly equivariant (∆E = 0, force residual 1.5×10−16), and finite-difference
+forces match the autograd forces to 1.1 × 10−8 across a gate radius. The gate radii were unordered
+in every seed at λ = 0 and ordered in every seed at λ ≥0.05, moving by up to 1.85 Å from the
+initialization (Table 16); the penalty weight sets the absolute radii, while the ordering is the property
+of the target that training recovers. At λ = 0.15, RAL used 34.3% fewer GFLOP than the dense
+variant at 1.25% higher force MAE (0.813 vs. 0.803; t = 0.21, n = 3), and its force MAE was
+15.5% lower than that of uniform Lmax=2 (t = −2.78) and 32.5% lower than that of uniform
+Lmax=3 (t = −8.27). We report forces only, because the loss weights the forces 30:1 over the
+energies, and the energy is not learned at this weighting.
+M
+LEARNED RADII
+The gate radii are learned independently, yet the block-mean ordering R1 > R2 > R3 > R4
+held in 70 of the 77 runs at Lmax = 4, and in all 29 runs at 400k and above; the seven ex-
+ceptions are all in the 40k screen.
+In runs without the radius floor (λ1 = 0.001) and with
+λ2,3,4 = [1.5, 2.1, 2.7], the gate radii averaged over blocks were [6.23, 3.47, 3.28, 3.03] Å on
+OMol25 400k and [6.15, 4.00, 3.76, 3.64] Å on OMat24 400k (Figure 9b). Because R1 lay close
+to the 6.0 Å cutoff, the final configuration sets rfloor
+1
+= 6.5 Å; the floor is applied in every forward
+pass, so g1 ≡1 on every edge within the cutoff from the start of Stage A1.
+The gate radii also depend on the block and on the domain. The following comparisons use the final
+Stage A runs on OMol25 4M and OMat24 1M, both with the radius floor applied. On OMat24,
+the block-mean R2 increased from 4.51 to 4.95 Å over the four blocks, and the number of active
+spherical-harmonic coefficients increased with it, while OMol25 showed no monotonic trend across
+blocks OMat24 edges are 1.13× longer on average than OMol25 edges, which with the OMol25
+gate radii would leave 16.9% of the OMat24 edges at the full expansion; the OMat24 gate radii are
+1.31× larger, which raises this fraction to 38.7%, against 30.8% on OMol25. The larger gate radii
+on OMat24 therefore offset its longer edges, and the two full-expansion fractions differ by 1.3×
+instead of the 1.8× implied by the edge lengths alone.
+Over 1.81M OMol25 validation edges from 500 systems, the reduction in active spherical-harmonic
+coefficients was 55.7%, 52.7%, 56.1%, and 58.7% in blocks 0 to 3. A uniform edge density (∝r2)
+predicts that degrees 2, 3, and 4 are active on 24%, 21%, and 18% of the edges, against the measured
+38%, 34%, and 31% (Figure 9c), because the lengths of the validation edges are concentrated at
+intermediate values (mean 4.07 Å).
+26
+
+
+Input
+Input
+Embedding
+Band-MoE
+SO2 Conv
+Edgewise
+Convolution
+Nodewise
+Feed-Forward
+Energy
+Output Head
+Energy
+Forces,
+Stress
+Global
+Embedding
+Edge 
+Geometry
+Radial-L gate
+(a)
+0
+0.5
+1
+0.5
+3
+3.5
+6
+···
+···
+Distance r (Å)
+Gate gℓ(r)
+3.75
+3.58
+3.38
+cutoff 6 Å
+Å
+Å
+Å
+Å
+(b)
+1
+2
+3
+4
+0
+20
+40
+60
+80
+100
+100
+38
+34
+31
+degree ℓ
+edges [%]
+(c)
+Figure 9: Learned radial gates and their effect on the active spherical-harmonic coefficients. (a)
+Edgewise computation of eSEN with the radial gate gℓ(rij) and the Band-MoE router, which take
+the edge length rij as an additional input. (b) Learned radial gates on OMol25 400k: g1 = 1 within
+the cutoff, and gℓfor ℓ≥2 reaches zero at 3–3.5 Å. (c) Share of OMol25 validation edges (500
+systems) with a nonzero gate per degree, computed from the 4M AdamW RAL gate radii; on average
+11.1 of 25 coefficients per edge are active (55.8% fewer).
+Table 17: Training settings of the models compared in Fig. 2. All baselines are official released
+checkpoints that we evaluated under one protocol (same OMol25 validation split, same hardware).
+Settings are taken from the respective papers and repository.
+model
+params
+training data
+optimizer / schedule
+global batch size
+budget
+force head
+eSEN-sm-d
+6.3M
+OMol25 all
+AdamW, cosine
+89.6k atoms
+12 epochs
+direct
+eSEN-sm-cons
+6.3M
+OMol25 all
+AdamW, cosine
+89.6k atoms
+12 epochs
+conservative
+eSEN-md-d
+50.7M
+OMol25 all
+AdamW, cosine
+89.6k atoms
+12 epochs
+direct
+UMA-s-1.1
+150M (6M active)
+UMA-1.1 data
+AdamW, cosine
+88k atoms
+5+5 days, 128/256 H200
+direct + cons. fine-tune
+UMA-s-1.2.1
+290M (6M active)
+UMA-1.2 data
+AdamW, cosine
+88k atoms
+2+1 epochs
+direct + cons. fine-tune
+UMA-m-1.1
+1.4B (50M active)
+UMA-1.1 data
+AdamW, cosine
+44k atoms
+14+14 days
+direct + cons. fine-tune
+AllScAIP-md-d/cons
+87M/86M
+OMol25
+not stated
+not stated
+10 epochs
+direct / cons. (from scratch)
+MACE-omol-0-XL
+52M
+OMol25
+AMSGrad Adam
+not stated
+not stated
+conservative
+MACE-POLAR-1-M
+15M
+AMSGrad Adam
+256 structures
+not stated
+conservative
+ours (4M)
+16.9M
+OMol25 4M
+AdamW, cosine
+1500 atoms/GPU, 32 GPUs
+200k steps
+direct
+ours (102M)
+16.9M
+OMol25 102M
+AdamW, cosine
+2000 atoms/GPU, 128 GPUs
+200k steps
+direct
+N
+RELEASEAD MODELS’ SETTINGS
+O
+TRANSFERABILITY STUDY
+For NequIP we start from the official NequIP-OAM-L and NequIP-OAM-XL OMat24 pre-training
+configurations (Batzner et al., 2022) and keep the model hyperparameters, loss, optimizer (AdamW,
+learning rate 5 × 10−3), EMA, gradient clipping and per-GPU batch size unchanged. These config-
+urations are designed for the full OMat24 dataset and control training with epoch-based ReduceL-
+ROnPlateau and early stopping (patience of 100 and 80 epochs), neither of which can trigger within
+27
+
+
+our budget on the 1M-structure subset. We therefore train for a fixed number of optimizer steps on
+4 GPUs (320 structures per step). For NequIP-L the official schedule then amounts to a constant
+learning rate, which we keep (19 epochs). NequIP-XL, which has 4.7× more parameters, had not
+converged under this schedule after 19 epochs, so we train it for 38 epochs with a cosine decay to
+10−6. EquFlashV2 follows its official recipe (OneCycleLR, 12 epochs). Within each pair, the dense
+and RAL models share every setting: RAL spends the first 15k steps (NequIP) or 3 epochs (Equ-
+FlashV2) learning the radii (phase A) and the remainder of the same budget training the Band-MoE
+model (phase B). All models are evaluated in fp32 on the full validation split.
+Table 18: Training settings of the models compared in Tab. 3. Settings are taken from the respective
+papers and repository.
+model
+params
+optimizer / schedule
+global batch size
+budget
+precision
+force head
+NequIP-L dense
+6.8M
+AdamW, constant†
+6k atoms
+19 epochs
+tf32
+cons.
+NequIP-L RAL
+6.8M
+AdamW, constant†
+6k atoms
+19 epochs
+tf32
+cons.
+NequIP-XL dense
+32.1M
+AdamW, cosine
+6k atoms
+38 epochs
+tf32
+cons.
+NequIP-XL RAL
+32.1M
+AdamW, cosine
+6k atoms
+38 epochs
+tf32
+cons.
+EquFlashV2
+44.9M
+AdamW, OneCycleLR
+4k atoms
+12 epochs
+fp32
+cons.
+EquFlashV2
+44.9M
+AdamW, OneCycleLR
+4k atoms
+12 epochs
+fp32
+cons.
+†Official ReduceLROnPlateau schedule (patience 100 epochs), which never triggers within 19 epochs.
+P
+OPTIMIZED INFERENCE BENCHMARK ACROSS MLIPS
+Figure 2 compares publicly released MLIPs’ checkpoints using the same inference configurations
+across all models, withoud additional model-specific optimizations. To address the potential impact
+of implementation choices on this comparison, we conduct an additional benchmark using the fastest
+configurations we identified for each model under a common inference workload.
+Benchmark protocol.
+We benchmark all models on a single NVIDIA H100 using identical
+OMol25 validation batches, each containing different molecules of varying sizes and compositions,
+packed to approximately 6500 atoms as in Figure 2. We retain the released weights and force-
+prediction modes, and evaluate the fastest compatible configurations using TF32, torch.compile,
+expert merging, and accelerated equivariant kernels where supported (Table 19).
+Some optimizations are incompatible with heterogeneous batching. UMA’s merged experts and
+umas_fast_gpu require uniform composition, charge, and spin, while compiling its unmerged im-
+plementation fails in FAIRChem. AllScAIP’s compiled path pads to a fixed number of systems,
+exceeding the supported batch size, and TF32 leaves its outputs unchanged. For RAL, varying batch
+shapes trigger torch.compile recompilation, so we report uncompiled TF32 throughput. For MACE,
+we enable cuEquivariance where supported. We measure throughput directly using the configura-
+tions listed in Table 19. To account for numerical-precision changes, we evaluate the corresponding
+changes in force and energy MAE on 5000 identical validation structures for each model. We then
+apply these paired relative changes to the Figure 2 MAEs, originally evaluated on 500k validation
+structures.
+Speedup discussion.
+The optimized benchmark changes the relative performance of some mod-
+els. In particular, compiled eSEN-sm-d achieves the highest throughput, processing 87.0k atoms/s
+compared with 54.9k atoms/s for RAL. Nevertheless, RAL retains a substantial throughput advan-
+tage over several other architectures in the tested workload: 2.05× over eSEN-sm-cons, 2.45× over
+eSEN-md-d, 5.76× over AllScAIP-md-d, and more than 12× over the tested UMA small models.
+28
+
+
+Table 19: Optimized inference throughput and OMol25 validation accuracy under heterogeneous
+molecular batching. All models are timed on one NVIDIA H100 using identical mixed-composition
+batches packed to approximately 6500 atoms. Force and energy MAEs are the Figure 2 values (500k
+validation systems), adjusted by the paired relative change from the corresponding precision con-
+figuration measured on 5000 identical validation systems. Speedup is the throughput of our model
+divided by that of the comparison model. ∗Out of memory at 6500 atoms; throughput measured at
+the largest fitting batch size (shown in parentheses).
+Model
+Params
+Training data
+Force MAE
+Energy MAE
+Throughput
+Speedup
+Optimized configuration
+(meV/Å)
+(meV/atom)
+(atoms/s)
+(ours/model)
+Ours (4M)
+16.9M
+OMol25 4M
+9.99
+1.762
+54,948
+1.00×
+TF32
+Ours (102M)
+16.9M
+OMol25 102M
+8.19
+1.267
+54,948
+1.00×
+TF32
+eSEN-sm-d
+6.3M
+OMol25 all
+9.91
+1.256
+87,023
+0.63×
+TF32 + torch.compile
+eSEN-sm-cons
+6.3M
+OMol25 all
+8.35
+1.016
+26,826
+2.05×
+TF32 + torch.compile
+eSEN-md-d
+50.7M
+OMol25 all
+4.75
+0.750
+22,455
+2.45×
+TF32 + torch.compile
+AllScAIP-md-d
+86.8M
+OMol25 all
+5.26
+0.648
+9,540
+5.76×
+FP32a
+AllScAIP-md-cons
+86.0M
+OMol25 all
+5.80
+0.652
+5,930∗(1650)
+9.27×
+TF32a
+UMA-s-1.1
+146.6M
+UMA data mix
+9.63
+0.950
+4,504
+12.20×
+TF32b
+UMA-s-1.2.1
+291.5M
+UMA data mix
+7.85
+0.766
+4,449
+12.35×
+TF32b
+UMA-m-1.1
+1396.7M
+UMA data mix
+5.97
+0.730
+2,432∗(812)
+22.59×
+TF32b
+MACE-OMol-0-XL
+52.4M
+OMol25 all
+10.73
+1.996
+2,788
+19.71×
+TF32, cuEquivariance
+MACE-POLAR-1-M
+15.2M
+OMol25 all
+11.86
+2.125
+5,755∗(3250)
+9.55×
+TF32c
+aTF32 produces identical outputs for AllScAIP; its compiled path requires fixed system-count padding
+incompatible with the tested batches. bMerged experts and umas_fast_gpu require common composition,
+charge, and spin within a batch; torch.compile fails for the unmerged implementation. ccuEquivariance does
+not support the POLAR model. Our model is evaluated without compilation because changing batch shapes
+trigger recompilation.
+29

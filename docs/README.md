@@ -6,8 +6,8 @@
   <div class="dpr-home-notice-entry">
     <time class="dpr-home-notice-date" datetime="2026-12-14">12.14</time>
     <div>
-      <strong class="dpr-home-notice-entry-title">论文源新增 ChemRxiv 与 OpenAlex 期刊追踪（Nature / Science / JACS / JCTC）</strong>
-      <span class="dpr-home-notice-entry-summary">日常订阅论文源新增 ChemRxiv 化学预印本与 OpenAlex 期刊源，all 现覆盖 arXiv、bioRxiv、ChemRxiv 与 OpenAlex。OpenAlex 默认追踪 Nature、Science、JACS、JCTC，仅抓取标题、摘要与 DOI 并存储至你的个人 Supabase，可运行 scripts/setup_openalex_supabase.sh 一键完成建库与密钥配置。</span>
+      <strong class="dpr-home-notice-entry-title">论文源新增 ChemRxiv 与 OpenAlex 期刊追踪（默认 11 本化学/综合期刊）</strong>
+      <span class="dpr-home-notice-entry-summary">日常订阅论文源新增 ChemRxiv 化学预印本与 OpenAlex 期刊源，all 现覆盖 arXiv、bioRxiv、ChemRxiv 与 OpenAlex。OpenAlex 默认追踪 Nature、Science、JACS、JCTC、JCIM、Nature Chemistry、Nature Communications、Nature Machine Intelligence、PCCP、JPCL、Chemical Science，仅抓取标题、摘要与 DOI 并存储至你的个人 Supabase，支持在 config.yaml 的 openalex.journals 中通过 ISSN 自由增删期刊，可运行 scripts/setup_openalex_supabase.sh 一键完成建库与密钥配置。</span>
     </div>
   </div>
   <div class="dpr-home-notice-entry">
@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-15</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-16 ~ 2026-12-15</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 8 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 26 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>4</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>4</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>26</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 04:13:37 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 08:48:23 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日精选8篇，精读4篇、速读4篇，聚焦机器学习原子间势与物理模拟前沿。最值得看的是《Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials》（9.0/10），以及《Generalizable Physics Simulation through Compositional Energy Minimization》（8.0/10）；此外还有关于钙硅酸盐水合物缺陷误差、固态表面热力学基础势评估，以及在光子处理器上进行分子动力学的工作。普通读者可优先翻看这两篇精读的摘要与结论，关注“加速”和“泛化”两项主题，其余速读篇目按需检索。</p>
+<p>本期共速读26篇论文（精读0篇），主题集中在机器学习原子间势与等变神经网络方向。最值得关注的是两篇满分10分的工作，分别从力场对齐的等变路径复形网络、距离依赖的角分辨率两方面改进等变势函数精度，另有一篇9分的《Efficient Machine Learning Interatomic Potentials》可作效率视角补充。普通读者建议先读这两篇满分论文，把握等变势函数建模思路，再按需挑选精读。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +78,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">4 篇</strong>
+    <strong class="dpr-home-dashboard-count">0 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials">Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Generalizable Physics Simulation through Compositional Energy Minimization">Generalizable Physics Simulation through Compositional Energy Minimization</span></li><li><span class="dpr-home-dashboard-paper-title" title="Hidden Freedom in Machine-Learned Charges: Subsystem Chemical Potential Fixes Charge Transfer">Hidden Freedom in Machine-Learned Charges: Subsystem Chemical Potential Fixes Charge Transfer</span></li></ul>
+<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-potential <strong>4</strong></span></div>
+
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">4 篇</strong>
+    <strong class="dpr-home-dashboard-count">26 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Configurational spread and machine-learning potential error in a defective calcium silicate hydrate">Configurational spread and machine-learning potential error in a defective calcium silicate hydrate</span></li><li><span class="dpr-home-dashboard-paper-title" title="Evaluating foundational machine learning interatomic potentials on solid-state surface thermodynamics">Evaluating foundational machine learning interatomic potentials on solid-state surface thermodynamics</span></li><li><span class="dpr-home-dashboard-paper-title" title="Machine-learned molecular dynamics on a photonic processor">Machine-learned molecular dynamics on a photonic processor</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials">Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Distance-Dependent Angular Resolution for Equivariant Interatomic Potentials">Distance-Dependent Angular Resolution for Equivariant Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Efficient Machine Learning Interatomic Potentials">Efficient Machine Learning Interatomic Potentials</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-potential <strong>4</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-building <strong>23</strong></span><span class="dpr-home-dashboard-tag">ml-excited <strong>3</strong></span></div>
 </section>
 </div>
 

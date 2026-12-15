@@ -1,0 +1,787 @@
+Identifying Informative Configurations for Training Machine Learning Potentials
+Songze Huo and Xiao-Ming Cao∗
+State Key Laboratory of Synergistic Chem-Bio Synthesis, School of Chemistry and Chemical Engineering,
+Shanghai Jiao Tong University, 800 Dongchuan Road, Shanghai 200240, China
+(Dated: December 8, 2026)
+Identifying informative configurations is central to data-efficient training of machine learning po-
+tentials (MLPs). Model-dependent uncertainty estimates may overlook critical configurations when
+knowledge of the target system is limited, whereas configurational sparsity does not necessarily
+imply high training value. Here, we reveal a reversal in the relative effectiveness of configurational
+density and committee disagreement in identifying large prediction errors as fine-tuning progresses.
+Exploiting this complementarity, we formulate a joint probabilistic framework that progressively
+shifts configuration selection from density-guided exploration, enabled by a continuous normalizing
+flow, to uncertainty-driven model refinement. For Pt13, fine-tuning on 256 selected configurations
+recovers the reference PBE global minimum motif, which is not preserved upon relaxation by po-
+tentials trained using committee disagreement or farthest point sampling alone. For liquid water,
+fine-tuning on only 16 revPBE0-D3 reference configurations reproduces the reference liquid structure
+and yields a more accurate equilibrium density than either baseline with 32 configurations, without
+an auxiliary ∆-MLP. Our findings establish a strategy for data-efficient adaptation of pretrained
+MLPs by accounting for the evolving informativeness of configurations during learning.
+Machine learning potentials (MLPs) have emerged as
+foundation tools for atomistic simulations. Besides model
+expressivity [1–4], their predictive accuracy relies signif-
+icantly on the training data from first-principles calcula-
+tions, particularly their configurational coverage on the
+target system. The recent emergence of pretrained uni-
+versal MLPs offers a promising starting point for sim-
+ulations of new systems, yet their adaptation still re-
+quires informative reference data. Conventional molec-
+ular dynamics (MD) sampling often revisits similar con-
+figurations, yielding redundant datasets and squander-
+ing unnecessary costs on computationally expensive first-
+principles labeling. Active learning is thus essential for
+identifying informative configurations for first-principles
+labeling, enabling reliable MLPs to be constructed within
+a limited computational budget [5–7].
+Existing active learning strategies mainly rely on two
+types of information. One probes the limits of model re-
+liability using criteria such as D-optimality [8], model
+disagreement in concurrent learning [9], and Bayesian
+predictive uncertainty [10], with committee models and
+evidential learning providing practical uncertainty esti-
+mates [11, 12]. The other prioritizes data diversity or nov-
+elty, as exemplified by DIRECT sampling [13] and ran-
+dom network distillation (RND) [14]. Although combin-
+ing configurations independently selected by both strate-
+gies seems advantageous, neither criterion alone reliably
+identifies informative configurations. Uncertainty esti-
+mates are inherently model-dependent. Committee mem-
+bers sharing a pretrained prior may agree even where the
+potential energy surface (PES) is inaccurate, systemati-
+cally overlooking informative configurations. Conversely,
+diversity-based criteria disregard the model’s predictive
+capabilities, leaving the informativeness of sparsely dis-
+tributed configurations uncertain. Hence, simple data ag-
+gregation may fail to efficiently identify configurations
+Decision boundary
+Low density
+Training data
+Configurational
+Entropy
+Predictive
+Uncertainty
+Improve model knowledge
+Explore diversity
+Joint modeling
+Low density
+Boundary
+Joint
+FIG. 1. Probabilistic characterization of predictive uncer-
+tainty and configurational coverage. Green, purple, and red
+points denote candidates in low-density regions, near the
+schematic decision boundary, and satisfying both criteria,
+respectively. Boundary sampling refines model predictions,
+while CNF-guided sampling explores sparsely represented
+configurations. The curves (right) illustrate the complemen-
+tary objectives of reducing predictive uncertainty and increas-
+ing configurational entropy, defined as the differential entropy
+of the CNF-learned distribution.
+critical to model improvement.
+We therefore formulate a joint probabilistic framework
+that integrates MLP predictive uncertainty with explicit
+configurational density estimates from a continuous nor-
+malizing flow (CNF). As illustrated in Fig. 1, our strategy
+simultaneously promotes configurational exploration and
+reduces predictive uncertainty by targeting sparsely rep-
+resented configurations with high predictive uncertainty.
+The CNF identifies candidates in low-density regions in-
+dependently of the MLP, while committee disagreement
+ranks them by predictive uncertainty, prioritizing critical
+configurations for labeling and model refinement.
+The joint probabilistic framework is built upon Bayes’
+theorem, iteratively updating the posterior distribution
+arXiv:2612.10220v1  [cs.LG]  7 Dec 2026
+
+
+2
+Start: 
+Active Learning
+Workflow
+Candidate Pool
+Generate configurations
+from pretrained MLIP
+model
+Randomly select 
+ N configurations for
+DFT labeling
+Fine-tune ensemble
+MLIP models
+Train Normalizing
+Flow
+Query-by-committee (QBC)
+uncertainty metric
+K-Iteration Active Learning Loop
+Quit: Final MLIP model
+checkpoint
+Likelihood metric
+Aggregate
+labeled configurations
+Select top N for DFT
+labeling
+↑
+QBC: rank by uncertainty
+↑
+Normalizing Flow: identify
+lowest-density fraction f
+f widens 5% → 100%
+as labels accumulate
+↑
+Remaining Candidate Pool
+round <= K
+Yes
+No
+FIG. 2.
+pCNF-QBC active learning workflow integrating predictive uncertainty and configurational coverage. A pretrained
+MLP generates a candidate pool through atomistic simulations, from which N configurations are randomly selected for initial
+DFT labeling. At each iteration, fine tuning the MLP committee on accumulated DFT data updates the prior knowledge, and
+committee disagreement provides an estimate of posterior predictive uncertainty. The CNF retains the lowest-density fraction
+(f) of the remaining pool, and committee disagreement ranks the retained candidates to select the top N for DFT labeling. As
+labels accumulate, f increases from 5% to 100%. The newly labeled configurations are added to the training set for the next
+iteration. The cycle stops after K iterations or when the labeled dataset reaches its prescribed size limit. In this work, N = 1,
+so one configuration is labeled at each step.
+over the MLP parameters, θ, towards the target system,
+p(θ | D) = p(y | X, θ) p(θ)
+p(y | X)
+,
+(1)
+where D = {(Xi, yi)} is the previously acquired data,
+with X = {Xi} and y = {yi} denoting the atomic con-
+figurations and their reference energies and forces, re-
+spectively. p(y | X, θ) is the likelihood of the reference
+data for given X and θ, and p(θ) is the parameter prior.
+For a candidate configuration Xj, p(yj | Xj, θ) is the pre-
+dictive distribution of its energy and forces yj at fixed θ.
+Therefore, averaging over θ with weights of p(θ | D) gets
+the posterior predictive distribution,
+p(yj | Xj, D) =
+Z
+p(yj | Xj, θ) p(θ | D) dθ.
+(2)
+This distribution corresponds to the predictive uncer-
+tainty of MLP, which could be estimated by the disagree-
+ment among independently trained models [11, 15].
+Thus, Bayes’ theorem provides the posterior predictive
+distribution, which we combine with the configurational
+marginal to form the joint distribution,
+p(Xj, yj | D) = p(yj | Xj, D) p(Xj | D),
+(3)
+where p(Xj | D) denotes the configurational density at
+candidate Xj given D, estimated by a density model
+qϕ(Xj) with parameters ϕ learned from the configura-
+tions in D. Replacing p(Xj | D) with qϕ(Xj) gives our
+joint model ep with log density,
+log ep(Xj, yj | D) = log p(yj | Xj, D) + log qϕ(Xj).
+(4)
+The density qϕ can be learned by a CNF model [16, 17].
+The candidate’s log density is given by the continuous
+change-of-variables formula,
+log qϕ(x) = log p0(x0) −
+Z 1
+0
+div vϕ(xt, t) dt,
+(5)
+where x denotes the atomic coordinates of a candidate
+configuration Xj, xt is the state at flow time t in the tra-
+jectory that is generated by the learned velocity field vϕ
+and reaches x at t = 1, and a simple base density p0 is
+evaluated at its starting point x0, obtained by integrating
+backward from x. The velocity field vϕ, parameterized by
+an equivariant PaiNN network [18], is learned by condi-
+tional flow matching [19, 20]. The higher the negative log
+likelihood (NLL, −log qϕ(x)), the more sparsely the re-
+gion around x is represented in D. The CNF training and
+evaluation details are given in the Supplemental Material
+(SM) [21].
+Building on this joint probabilistic framework, we de-
+velop an iterative active learning workflow termed pro-
+gressive continuous normalizing flow-query by commit-
+tee (pCNF-QBC) (Fig. 2). The pretrained MLP encodes
+prior knowledge of the PES, which is updated by fine-
+tuning the committee on accumulated DFT data. Com-
+mittee disagreement then provides an empirical esti-
+
+
+3
+mate of posterior predictive uncertainty. Jointly exploit-
+ing both terms in Eq. (4) targets configurations that im-
+prove both configurational coverage and predictive accu-
+racy. Their relative importance may evolve during learn-
+ing. With few labeled configurations, committee disagree-
+ment may be limited by the pretrained prior and poorly
+reflect prediction errors on the target system. In con-
+trast, CNF density estimates, independent of MLP pre-
+dictions, guide exploration toward regions underrepre-
+sented in D. As configurational coverage improves, com-
+mittee disagreement becomes increasingly informative.
+Accordingly, at each iteration, a density gate retains the
+lowest-density fraction of the remaining pool, only within
+which QBC [11] ranks candidates for DFT labeling. As
+labels accumulate, the gate progressively expands to en-
+compass the entire pool, shifting the selection empha-
+sis from configurational exploration to predictive uncer-
+tainty reduction. Newly labeled configurations update
+both the committee and CNF for subsequent iterations.
+Pt13 global optimization— We first applied pCNF-
+QBC to Pt13 global optimization (GO) using minima
+hopping (MH) [22], starting from icosahedral (Ih), cuboc-
+tahedral (Co), and decahedral (Dh) structures. The pre-
+trained MACE-OMAT-small potential [4, 23] predicts an
+incorrect global minimum (MACE-GM) and fails to pre-
+serve the PBE global minimum (PBE-GM) upon relax-
+ation. Still, configurations sampled during these searches
+constituted the candidate pool. A CNF fitted to this pool
+assigns the highest density to the MACE-GM basin, as
+revealed by the SOAP projection [24] (Fig. 3b). Notably,
+the CNF NLL correlates strongly with the pretrained
+MLP energy, despite the CNF being trained solely on
+atomic coordinates (Fig. 3c). Density screening thus of-
+fers a route to counteract the sampling bias inherited
+from the pretrained MLP.
+We benchmarked pCNF-QBC against conventional
+QBC, which relies solely on committee disagreement, and
+farthest point sampling (FPS), which maximizes the min-
+imum distance to previously selected configurations in
+the MACE-OMAT-small feature space. Each method se-
+lected 256 configurations from the same pool for spin-
+polarized PBE labeling [25] and the same pretrained
+potential fine-tuning under identical training conditions
+(see SM [21]). Using each fine-tuned potential, we per-
+formed 500-step MH searches from the three initial mo-
+tifs and evaluated all resulting minima by DFT single
+point calculations (Fig. 3d). pCNF-QBC consistently re-
+covers the Cs-symmetric PBE-GM from all three motifs,
+whereas QBC and FPS converge to a C2v structure ly-
+ing 0.14 eV higher in energy. To elucidate this discrep-
+ancy, we relaxed the PBE-GM using each potential un-
+der identical conditions. pCNF-QBC preserves the target
+topology, whereas QBC and FPS distort it (Fig. S2 in
+the SM [21]). The failure of QBC and FPS stems from
+an inaccurate reconstruction of the PBE PES, rendering
+PBE-GM not to be a local minimum of either potential.
+TABLE I. Information measures for Pt13 subsets in bits per
+configuration. hmodel was estimated from 1024 model samples.
+Nsel = 32
+Nsel = 128
+Method
+hdata
+hmodel
+hdata
+hmodel
+CNF
+83.35
+91.76
+88.25
+85.91
+FPS-MACE
+68.27
+83.56
+71.33
+82.35
+FPS-SOAP
+63.10
+82.23
+69.57
+80.74
+DIRECT
+63.43
+83.76
+64.92
+80.05
+RND
+62.73
+77.01
+65.20
+79.01
+Random
+50.35
+75.79
+59.96
+73.97
+Importantly, the ability of configurational density and
+committee disagreement to identify PES prediction er-
+rors reverses during pCNF-QBC learning (Fig. 3a). With
+64 training configurations selected by pCNF-QBC, the
+largest errors occur in sparsely represented configura-
+tions. The highest-NLL quartile captures 84.1% of the
+test configurations with the largest force errors (top 10%,
+44 of 436 configurations), far exceeding the random base-
+line (25%), whereas the highest-disagreement quartile
+captures only 11.4%. This limited predictive power of
+committee disagreement, likely inherited from the pre-
+trained prior, is consistent with the failure of QBC to re-
+cover the PBE-GM. As configurational coverage improves
+and fine-tuning on accumulated DFT data refines the
+committee’s knowledge of the target system, the trend re-
+verses. As labeled configurations increase to 256, the cor-
+responding recalls are 12.0% and 68.0% for the highest-
+error subset (25 of 244 remaining test configurations), re-
+spectively. The committee disagreement captures most of
+the remaining errors. This reversal supports our progres-
+sive density-gate schedule, which retains 5% of the candi-
+date pool through 64 labeled configurations and expands
+to 100% by 256, thereby shifting selection from density-
+guided exploration to uncertainty-driven exploitation.
+These results underscore the importance of broad
+configurational coverage at the early stages of active
+learning. Interestingly, although FPS is designed to
+promote configurational diversity, many FPS-MACE-
+selected configurations remain concentrated in the high-
+density MACE-GM basin (Fig. 3b). To complement the
+GO benchmarks, we used CNFs to quantify configura-
+tional information across a broader range of selection
+strategies prioritizing data diversity. From the same Pt13
+candidate pool generated by MACE-OMAT-small, we se-
+lected Nsel = 32 or 128 configurations using CNF density
+selection, FPS-MACE, FPS-SOAP [24], DIRECT [13],
+RND [14, 26], and random sampling. A separate evalu-
+ation CNF is fitted to each subset for 50 epochs under
+identical settings. For the learned density q, the mean
+self-information of the selected configurations is
+hdata = −1
+Nsel
+Nsel
+X
+i=1
+log2 q(xi),
+(6)
+
+
+4
+0
+20
+40
+60
+80
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Ntrain = 64; Ntest = 436
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+Ntrain = 64; Ntest = 436
+20
+40
+60
+0.0
+0.1
+0.2
+0.3
+0.4
+Ntrain = 256; Ntest = 244
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+Ntrain = 256; Ntest = 244
+Force RMSE vs DFT (eV/Å)
+CNF NLL (nats)
+Spearman ρ = 0.780
+Recall = 84.1%  (37/44)
+Mean force disagreement (eV/Å)
+Spearman ρ = 0.170
+Recall = 11.4%  (5/44)
+Force RMSE vs DFT (eV/Å)
+CNF NLL (nats)
+Spearman ρ = −0.128
+Recall = 12.0%  (3/25)
+Mean force disagreement (eV/Å)
+Spearman ρ = 0.541
+Recall = 68.0%  (17/25)
+Force RMSE top 10%, selected
+Force RMSE top 10%, missed
+Force RMSE threshold (top 10%)
+Score top 25%
+SOAP PCA 1
+SOAP PCA 2
+MACE-GM
+FPS (256)
+Relaxed minima (80%)
+−40
+−20
+0
+20
+40
+−logp (nats)
+−50
+−25
+0
+25
+50
+−logp (nats)
+0
+2
+4
+6
+ΔEMACE (eV)
+Spearman ρ = 0.96
+Other frames
+Relaxed minima
+MACE-GM
+−58.0
+−57.5
+−57.0
+−56.5
+first hit: step 73
+Ih start
+−58.0
+−57.5
+−57.0
+−56.5
+first hit: step 232
+Co start
+0
+50
+100
+150
+200
+250
+300
+MH step
+−58.0
+−57.5
+−57.0
+−56.5
+first hit: step 138
+Dh start
+Ih
+ΔE = +3.49 eV
+Co
+ΔE = +3.30 eV
+Dh
+ΔE = +3.04 eV
+DFT PBE-GM (Cs)
+ΔE = 0 (reference)
+pCNF-QBC GM (Cs)
+ΔE = +0.004 eV
+QBC GM (C2v)
+ΔE = +0.140 eV
+FPS GM (C2v)
+ΔE = +0.143 eV
+EDFT (eV)
+Starting motifs
+ΔE: DFT single point relative to DFT PBE-GM
+GM found by 500-step GO
+Accepted minimum
+Lowest so far
+PBE-GM reached
+DFT PBE-GM energy
+a
+b
+c
+d
+FIG. 3. Sampling diagnostics and recovery of the Pt13 PBE-GM. (a) Mean force RMSE against DFT for the four committee
+members versus CNF NLL (left) and mean force disagreement (right) with 64 (top) and 256 (bottom) training configurations.
+Shading indicates the top-scoring 25% of test configurations, while dark and light blue points denote the configurations with
+the highest-force-error 10% captured and missed, respectively. ρ denotes the Spearman correlation with force RMSE, and recall
+quantifies the fraction of high-force-error configurations captured. (b) SOAP-PCA projection of the candidate pool colored by
+CNF NLL (−log p), with the 80% contour of relaxed minima (dashed), MACE-GM (star), and 256 FPS-selected configurations
+(red dots). (c) Pretrained MACE energies relative to MACE-GM versus CNF NLL. (d) Left: first 300 of 500 MH steps using the
+pCNF-QBC potential, showing PBE single point energies of accepted minima (dots), lowest energy found so far (solid lines),
+first recovery of the PBE-GM motif (stars), and PBE-GM energy (dashed lines). Right: initial motifs, PBE-GM, and GMs
+identified by the three fine-tuned potentials in 500-step searches, with PBE single point energies ∆E relative to PBE-GM.
+and the configurational entropy of the distribution is
+hmodel = −Ex∼q[log2 q(x)].
+(7)
+Both quantities, expressed in bits per configuration, char-
+acterize the average negative log density of the selected
+configurations and the dispersion of the learned distri-
+bution, respectively. At both subset sizes, CNF density
+selection yields the highest hdata and hmodel (Table I),
+consistent with broader configurational coverage.
+Liquid water at the hybrid GGA level— We next in-
+vestigated whether pCNF-QBC enables direct transfer
+of a pretrained GGA-level MLP to hybrid functional ac-
+
+
+5
+TABLE II. Equilibrium densities of liquid water at 300 K
+and 1 bar (in g·cm−3). MACE-OMAT-small was fine-tuned
+on 8, 16, or 32 configurations selected by each method and
+labeled at the revPBE0-D3 level. Values are means ± sample
+standard deviations of the time-averaged densities from four
+independent NPT trajectories.
+Number of training configurations
+Method
+8
+16
+32
+FPS
+0.943 ± 0.009
+0.985 ± 0.003
+0.988 ± 0.003
+QBC
+0.900 ± 0.006
+0.956 ± 0.005
+0.987 ± 0.003
+pCNF-QBC
+0.968 ± 0.009
+1.002 ± 0.005
+1.004 ± 0.008
+Reference
+ρ (g·cm−3)
+DFT (revPBE0-D3)
+1.026
+NIST/IAPWS-95
+0.997 [31, 32]
+curacy with minimal reference data, without introducing
+an auxiliary ∆-MLP. We adopted revPBE0-D3, which ac-
+curately describes liquid water [27] but incurs a compu-
+tational cost at least an order of magnitude higher than
+PBE [28]. This cost motivates fine-tuning the pretrained
+PBE-level MLP with as few hybrid functional reference
+configurations as possible.
+We compared FPS, QBC, and pCNF-QBC using 8,
+16, or 32 training configurations selected from a common
+pool generated by MD simulations of 128 water molecules
+at 300 K with pretrained MACE-OMAT-small. The se-
+lected configurations were labeled at the revPBE0-D3
+level with zero damping [29] and used to fine-tune the
+pretrained potential (see SM [21]). NPT simulations at
+1 bar probe the equilibrium density and oxygen–oxygen
+radial distribution function (RDF), gO−O(r), while NVT
+simulations at 1 g·cm−3 assess the liquid structure at
+fixed density. Each model was evaluated using four inde-
+pendent 30 ps production trajectories per ensemble.
+In NPT simulations, pCNF-QBC with only eight train-
+ing configurations most closely reproduces the revPBE0-
+D3 reference RDF across the first two coordination shells,
+whereas QBC overestimates the first peak and, like FPS,
+underestimates the first minimum (Fig. 4a). With 16
+configurations, pCNF-QBC accurately captures the first
+minimum, which remains underestimated by both QBC
+and FPS (Fig. 4b). At fixed density, pCNF-QBC also
+yields RDFs in close agreement with both DFT and ex-
+periment [30] (Fig. S3 in the SM [21]).
+The NPT equilibrium densities provide a more discrim-
+inating benchmark of the selection methods (Table II).
+Across all training set sizes, the pCNF-QBC potential
+yields the closest agreement with the revPBE0-D3 refer-
+ence density. Remarkably, even with 32 training config-
+urations, FPS and QBC exhibit larger deviations than
+pCNF-QBC trained on only 16. These results demon-
+strate that pCNF-QBC enables data-efficient transfer
+of pretrained GGA-level potentials to reproduce hybrid
+functional structural and thermodynamic properties.
+Discussion— Our results reveal a stage-dependent
+3
+4
+5
+6
+0
+1
+2
+3
+gO-O(r)
+a
+300 K, NPT
+Ntrain = 8
+2.7
+2.8
+2.9
+2.4
+2.6
+2.8
+3
+4
+5
+6
+b
+300 K, NPT
+Ntrain = 16
+3.2
+3.5
+3.8
+0.8
+0.9
+1.0
+r (Å)
+DFT
+FPS
+QBC
+pCNF-QBC
+FIG. 4. O-O RDFs of liquid water from NPT simulations at
+300 K and 1 bar. MACE-OMAT-small was fine-tuned on (a)
+8 or (b) 16 configurations selected by FPS, QBC, or pCNF-
+QBC. MLP curves are means of four independent MD runs of
+each fine-tuned model. Shading gives pointwise 95% Student-
+t confidence intervals. Purple curves show revPBE0-D3 DFT
+results. The insets enlarge the dotted boxes around the first
+peak in (a) and the first minimum in (b).
+complementarity between configurational novelty and
+predictive uncertainty in active learning of pretrained
+MLPs. Early in fine-tuning, committee disagreement may
+poorly reflect target-specific errors owing to the shared
+pretrained prior, whereas CNF density estimates iden-
+tify underrepresented configurations without relying on
+MLP predictions. As configurational coverage improves
+and the committee adapts to the target system, dis-
+agreement becomes more informative than density. By
+exploiting this reversal, we propose a joint probabilis-
+tic framework of pCNF-QBC that progressively shifts se-
+lection from configurational exploration to uncertainty-
+driven model refinement. Our framework offers a route
+to reducing first-principles labeling costs when adapting
+pretrained MLPs to new systems or even higher levels of
+electronic structure theory.
+Acknowledgments— This work is supported by Na-
+tional Key R&D Project of China (2023YFA1507601)
+and National Natural Science Foundation of China
+(22673068). We acknowledge Open Source Supercomput-
+ing Center of S-A-I for the computing resources.
+Data availability— The code implementation and all
+data associated with this work will be made publicly
+available upon publication.
+∗xmcao@sjtu.edu.cn
+[1] J. Behler and M. Parrinello, Generalized neural-network
+representation of high-dimensional potential-energy sur-
+faces, Phys. Rev. Lett. 98, 146401 (2007).
+[2] A. P. Bart´ok, M. C. Payne, R. Kondor, and G. Cs´anyi,
+Gaussian approximation potentials: The accuracy of
+
+
+6
+quantum mechanics, without the electrons, Phys. Rev.
+Lett. 104, 136403 (2010).
+[3] A. V. Shapeev, Moment tensor potentials: A class of sys-
+tematically improvable interatomic potentials, Multiscale
+Model. Simul. 14, 1153 (2016).
+[4] I. Batatia, D. P. Kov´acs, G. N. C. Simm, C. Ortner,
+and G. Cs´anyi, MACE: Higher order equivariant mes-
+sage passing neural networks for fast and accurate force
+fields, Adv. Neural Inf. Process. Syst. 35, 11423 (2022).
+[5] J. S. Smith, B. Nebgen, N. Lubbers, O. Isayev, and A.
+E. Roitberg, Less is more: Sampling chemical space with
+active learning, J. Chem. Phys. 148, 241733 (2018).
+[6] C. Schran, F. L. Thiemann, P. Rowe, E. A. M¨uller, O.
+Marsalek, and A. Michaelides, Machine learning poten-
+tials for complex aqueous systems made simple, Proc.
+Natl. Acad. Sci. U.S.A. 118, e2110077118 (2021).
+[7] M. Kulichenko, B. Nebgen, N. Lubbers, J. S. Smith,
+K. Barros, A. E. A. Allen, A. Habib, E. Shinkle, N. Fedik,
+Y. W. Li, R. A. Messerly, and S. Tretiak, Data generation
+for machine learning interatomic potentials and beyond,
+Chem. Rev. 124, 13681 (2024).
+[8] E. V. Podryabinkin and A. V. Shapeev, Active learning
+of linearly parametrized interatomic potentials, Comput.
+Mater. Sci. 140, 171 (2017).
+[9] Y. Zhang, H. Wang, W. Chen, J. Zeng, L. Zhang,
+H. Wang, and W. E, DP-GEN: A concurrent learning
+platform for the generation of reliable deep learning based
+potential energy models, Comput. Phys. Commun. 253,
+107206 (2020).
+[10] J. Vandermause, S. B. Torrisi, S. Batzner, Y. Xie, L. Sun,
+A. M. Kolpak, and B. Kozinsky, On-the-fly active learn-
+ing of interpretable Bayesian force fields for atomistic rare
+events, npj Comput. Mater. 6, 20 (2020).
+[11] C. Schran, K. Brezina, and O. Marsalek, Committee
+neural network potentials control generalization errors
+and enable active learning, J. Chem. Phys. 153, 104105
+(2020).
+[12] H. Xu, T. Cui, C. Tang, J. Ma, D. Zhou, Y. Li, X. Gao,
+X. Gong, W. Ouyang, S. Zhang, and M. Su, Evidential
+deep learning for interatomic potentials, Nat. Commun.
+17, 937 (2026).
+[13] J. Qi, T. W. Ko, B. C. Wood, T. A. Pham, and S. P.
+Ong, Robust training of machine learning interatomic
+potentials with dimensionality reduction and stratified
+sampling, npj Comput. Mater. 10, 43 (2024).
+[14] J. Finkbeiner, S. Tovey, and C. Holm, Generating min-
+imal training sets for machine learned potentials, Phys.
+Rev. Lett. 132, 167301 (2024).
+[15] B. Lakshminarayanan, A. Pritzel, and C. Blundell, Sim-
+ple and scalable predictive uncertainty estimation us-
+ing deep ensembles, Adv. Neural Inf. Process. Syst. 30
+(2017).
+[16] R. T. Q. Chen, Y. Rubanova, J. Bettencourt, and D.
+Duvenaud, Neural ordinary differential equations, Adv.
+Neural Inf. Process. Syst. 31 (2018).
+[17] W. Grathwohl, R. T. Q. Chen, J. Bettencourt, I.
+Sutskever, and D. Duvenaud, FFJORD: Free-form con-
+tinuous dynamics for scalable reversible generative mod-
+els, in International Conference on Learning Representa-
+tions (2019).
+[18] K. T. Sch¨utt, O. T. Unke, and M. Gastegger, Equivariant
+message passing for the prediction of tensorial properties
+and molecular spectra, in Proceedings of the 38th Inter-
+national Conference on Machine Learning, PMLR 139,
+9377 (2021).
+[19] Y. Lipman, R. T. Q. Chen, H. Ben-Hamu, M. Nickel, and
+M. Le, Flow matching for generative modeling, in Inter-
+national Conference on Learning Representations (2023).
+[20] A. Tong, K. Fatras, N. Malkin, G. Huguet, Y. Zhang, J.
+Rector-Brooks, G. Wolf, and Y. Bengio, Improving and
+generalizing flow-based generative models with minibatch
+optimal transport, Trans. Mach. Learn. Res. (2024).
+[21] See Supplemental Material at [URL will be inserted by
+publisher] for details of CNF training and density estima-
+tion, selection and evaluation protocols, extended train-
+ing results, computational details, application protocols,
+and statistical analyses, which includes Refs. [33–38].
+[22] S. Goedecker, Minima hopping: An efficient search
+method for the global minimum of the potential energy
+surface of complex molecular systems, J. Chem. Phys.
+120, 9911 (2004).
+[23] ACEsuit,
+MACE-OMAT-0
+foundation-model
+release,
+small checkpoint (mace-omat-0-small.model).
+[24] A. P. Bart´ok, R. Kondor, and G. Cs´anyi, On representing
+chemical environments, Phys. Rev. B 87, 184115 (2013).
+[25] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized
+gradient approximation made simple, Phys. Rev. Lett.
+77, 3865 (1996).
+[26] Y. Burda, H. Edwards, A. Storkey, and O. Klimov, Ex-
+ploration by random network distillation, in Interna-
+tional Conference on Learning Representations (2019),
+arXiv:1810.12894.
+[27] B. Cheng, E. A. Engel, J. Behler, C. Dellago, and M.
+Ceriotti, Ab initio thermodynamics of liquid and solid
+water, Proc. Natl. Acad. Sci. USA 116, 1110 (2019).
+[28] S. Mandal and N. N. Nair, Efficient computation of
+free energy surfaces of chemical reactions using ab initio
+molecular dynamics with hybrid functionals and plane
+waves, J. Comput. Chem. 41, 1790 (2020).
+[29] S. Grimme, J. Antony, S. Ehrlich, and H. Krieg, A con-
+sistent and accurate ab initio parametrization of density
+functional dispersion correction (DFT-D) for the 94 ele-
+ments H-Pu, J. Chem. Phys. 132, 154104 (2010).
+[30] L. B. Skinner, C. Huang, D. Schlesinger, L. G. M. Petters-
+son, A. Nilsson, and C. J. Benmore, Benchmark oxygen-
+oxygen pair-distribution function of ambient water from
+x-ray diffraction measurements with a wide Q-range, J.
+Chem. Phys. 138, 074506 (2013).
+[31] National Institute of Standards and Technology, Ther-
+mophysical Properties of Fluid Systems, NIST Chemistry
+WebBook, SRD 69, water at 1 bar.
+[32] W. Wagner and A. Pruß, The IAPWS formulation 1995
+for the thermodynamic properties of ordinary water sub-
+stance for general and scientific use, J. Phys. Chem. Ref.
+Data 31, 387 (2002).
+[33] H. W. Kuhn, The Hungarian method for the assignment
+problem, Nav. Res. Logist. Q. 2, 83 (1955).
+[34] W. Kabsch, A solution for the best rotation to relate two
+sets of vectors, Acta Crystallogr. A 32, 922 (1976).
+[35] L. Klein, A. Kr¨amer, and F. No´e, Equivariant flow match-
+ing, Adv. Neural Inf. Process. Syst. 36 (2023).
+[36] M. F. Hutchinson, A stochastic estimator of the trace
+of the influence matrix for Laplacian smoothing splines,
+Commun. Stat. Simul. Comput. 18, 1059 (1989).
+[37] G. Kresse and J. Furthm¨uller, Efficiency of ab-initio total
+energy calculations for metals and semiconductors using
+a plane-wave basis set, Comput. Mater. Sci. 6, 15 (1996).
+[38] G. Kresse and D. Joubert, From ultrasoft pseudopoten-
+
+
+7
+tials to the projector augmented-wave method, Phys.
+Rev. B 59, 1758 (1999).

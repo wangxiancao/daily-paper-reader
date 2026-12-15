@@ -1,0 +1,1610 @@
+Bias Conditioning and Long-Range Electrostatics for Consistent Machine-Learning
+Potentials of Electrified Interfaces
+Lucas B. T. de Kam,1, 2, ∗Patrick Rinke,2, 3, 4, † Christopher J. Stein,1, 2, ‡ and Philip Loche2, 3, 4, §
+1Department of Chemistry, School of Natural Sciences,
+Technical University of Munich, Garching, Germany
+2Atomistic Modeling Center, Munich Data Science Institute,
+Technical University of Munich, Garching, Germany
+3Department of Physics, School of Natural Sciences,
+Technical University of Munich, Garching, Germany
+4Munich Center for Machine Learning (MCML)
+(Dated: November 17, 2026)
+Machine-learning interatomic potentials (MLIPs) of electrified interfaces need the bias as input,
+but it is unclear whether a scalar electrode charge suffices and whether short-range models capture
+the non-local response. We add charge and field conditioning to short- and long-range MLIPs.
+State-of-the-art field-conditioned short-range models overpolarize thick water films nearly twofold
+and miss work-function shifts at stepped Pt. Our long-range model captures both, needs only the
+electrode charge at metals as input, and reproduces ab initio simulations of the Pt(111)–water
+interface.
+A key requirement for modeling electrochemical inter-
+faces is the ability to apply an electrical bias. The applied
+bias controls the structure and dynamics of the interfacial
+electrolyte [1], the charge distribution at the electrode [2],
+and the rate of electron transfer [3]. Ab initio simulations
+impose this bias either through an excess electrode charge
+balanced by a countercharge (jellium, a charged plate, or
+a layer of inert atoms) [4–7] or through an applied field
+with a dipole correction [8]. Both routes fix the same
+boundary condition, a displacement field D normal to
+the surface [9, 10], and thus sample the constant-charge
+ensemble. To simulate at constant potential instead of
+constant charge, a potentiostat adjusts the charge over
+time so that the electrode potential fluctuates around
+a target value [11–14]. In either ensemble, however, ab
+initio molecular dynamics (AIMD) is too expensive to
+converge even the potential of zero charge [15]. Machine-
+learning interatomic potentials (MLIPs) remove this cost
+barrier and are now being extended to biased interfaces.
+To serve both ensembles, a biased MLIP must take the
+electrode charge, i.e., D, as input and return the electrode
+potential, the charge derivative of its energy, as output.
+Existing MLIP designs differ in how the bias enters the
+model [16]. A common approach is to embed the electrode
+charge or electron number as a scalar [17–20], following
+the total-charge inputs established for molecules [21–24].
+Field-aware models instead couple an applied vector field
+to equivariant features [25–29]. Whether a scalar input
+suffices or the field direction is required has not been
+established. Independent of the input, the response to a
+bias is non-local. The electrode potential or work func-
+tion depends on the orientation of every solvent molecule
+in the cell, not only of those close to the surface. The
+solvent orientation, in turn, is limited by its own depo-
+larizing field. Short-range MLIPs, including most of the
+models above, miss such long-range contributions: they
+overpolarize water [25, 30, 31], but the resulting errors
+remain hidden in energy and force metrics and appear
+only in sampled observables [32–34]. The few long-range
+MLIPs for biased interfaces [35, 36] learn only the elec-
+trolyte charges and treat the metal with classical Gaussian
+charges [37], which miss the electron spillover into the in-
+terfacial water found in ab initio simulations [2]; learning
+the electronic response of the metal instead predicts the
+polarization more accurately [38]. Two questions there-
+fore remain open: in which form should the bias enter
+an MLIP, and which interaction range does a consistent
+response require?
+In this Letter, we address both questions by implement-
+ing charge and field conditioning in the short-range graph
+atomic cluster expansion (GRACE) [39] backbone and in
+our architecture for learning long-range representations
+with equivariant messages (LOREM) [40]. LOREM learns
+latent charges and feeds their Ewald-summed Coulomb
+potentials back into the descriptor features as long-range
+messages, so that the predicted properties depend on the
+electrostatic potential of the entire cell. To show that
+long-range interactions are required for a correct bias
+response, we first consider water between two inert elec-
+trodes, a system that we can validate against theoretical
+predictions. We then turn to metal–water interfaces and
+compare scalar and vector conditioning in short- and long-
+range models for a single water molecule above flat and
+stepped Pt surfaces. Finally, constant-charge molecular
+dynamics (MD) of the Pt(111)–water interface yields the
+bias-dependent water structure and electrode potential.
+Together, these systems show that long-range electrostat-
+ics is required to describe the bias response beyond the
+cutoff radius, and that a long-range model needs only a
+scalar input at metal–water interfaces.
+Long-range interactions under bias.— A capacitor con-
+sisting of water between two inert electrodes is a simple
+arXiv:2611.21026v1  [cond-mat.mtrl-sci]  16 Nov 2026
+
+
+2
+22 Å
+31 Å
+D
+x
+z
+2
+1
+0
+1
+2
+Mz (eÅ)
+0
+0.5
+1
+density
+2
+1
+0
+1
+2
+Mz (eÅ)
+0
+0.5
+1
+density
+0.2
+0.1
+0
+0.1
+0.2
+D/ 0 (V/Å)
+5
+0
+5
+Mz (eÅ)
+0.2
+0.1
+0
+0.1
+0.2
+D/ 0 (V/Å)
+5
+0
+5
+Mz (eÅ)
+0
+10
+20
+30
+z (Å)
+0
+0.1
+0.2
+cos
+sr
+lr
+0.1
+0
+0.1
+D/ 0 (V/Å)
+2
+0
+2
+Mz (eÅ)
+sr
+lr
+round 0
+round 1
+round 2
+AIMD
+theory
+FIG. 1. MD of water between Ne electrodes at fixed displacement field. (a) Cells with the labeled 22 ˚A and the unseen 31 ˚A water
+film. (b,c) Distribution of Mz at D = ε0E0 = 0 for the short-range (sr) and long-range (lr) models over three active-learning
+rounds, against AIMD (gray) and a Gaussian predicted by continuum electrostatics (black, dashed). (d,e) ⟨Mz⟩from molecular
+dynamics at E0 = D/ε0 = 0, ±0.1, ±0.2 V/˚A; dashed line: expected response based on the AIMD fluctuations, Eq. (2). (f,g)
+The round-2 models for the 31 ˚A film, which is not in the training set: (f) water orientation ⟨cos θ⟩(z) with θ the angle between
+the water bisector and the z-axis, at a field of D/ε0 = 0.1 V/˚A; the shading marks the water at least 10 ˚A from both Ne layers;
+(g) ⟨Mz⟩against D/ε0; dashed line: the continuum value ε0ALw(1 −1/ε). Error bars and bands are block estimates.
+model system to probe the effect of long-range electrostat-
+ics under bias. The bias can be introduced by charging
+the electrodes with opposite charges ±q, which fixes the
+displacement field at D = (q/A)ˆz, where A is the lateral
+area and ˆz the surface normal. Here, we realize the same
+boundary condition by applying an electric field E0ˆz to-
+gether with a dipole correction, so that D = ε0E0ˆz. Note
+that E0 is the field in the empty cell; the macroscopic
+field inside the water, E = (D −P)/ε0, is screened by
+the water polarization P. As shown in Sec. S1A of the
+Supplemental Material, the energy of this system can be
+written as
+U(D) = U0 −1
+ε0
+M · D = U0 −MzE0,
+(1)
+where U0 is the energy at zero displacement field and M
+the cell dipole moment. The bias response of the energy
+is thus given by the cell dipole in z, Mz = −∂U/∂E0.
+The capacitor is symmetric under z →−z, so its ge-
+ometry does not reveal the field direction. An MLIP
+must therefore receive this direction explicitly to learn
+the bias-dependent energy. We couple the applied field
+E0ˆz to the equivariant features of the model, similar to
+Ref. 28 (see Sec. S1B of the Supplemental Material for
+the implementation). With Mz obtained by automatic
+differentiation of U = P
+i Ui, the model represents the
+cell dipole as a sum of atomic dipoles, Mz = P
+i µi,z.
+To isolate the effect of long-range electrostatics, we
+implement field conditioning in LOREM and compare
+its long-range and short-range variants. The long-range
+model uses an Ewald sum with latent charges; the short-
+range model has a 5 ˚A cutoff with one message-passing
+step, leaving it with an effective cutoff of at most 10 ˚A.
+We train these models on the energy U, forces Fi, and cell
+dipole Mz as learning targets. The training set consists of
+Ne–water–Ne structures with a 22 ˚A water film (Fig. 1a).
+We sample frames from a zero-field AIMD trajectory
+from Ref. 33, label them using single-point calculations
+at |E0| ≤0.2 V/˚A, and add two rounds of active learning.
+Each round adds a few hundred structures sampled from
+MD trajectories driven by the models of the previous
+round (see Sec. S1C of the Supplemental Material for
+dataset and training details).
+In zero-field MD, the short-range models show sub-
+stantially larger fluctuations in Mz than the long-range
+models (Fig. 1b,c), as reported previously [25, 30, 31]. Ac-
+tive learning improves the agreement of the short-range
+models with AIMD, but they never reach full agreement
+for the training set sizes tested here. In contrast, the
+long-range models reproduce the AIMD result with little
+additional data.
+The field response of Mz is related to the variance of its
+fluctuations (see Sec. S1D of the Supplemental Material
+for the derivation),
+∂⟨Mz⟩
+∂E0
+
+E0=0
+=
+∂Mz
+∂E0
+
+R
+
++ βVar(Mz),
+(2)
+
+
+3
+where ∂Mz/∂E0|R is the electronic response at fixed nu-
+clear positions. Evaluating this first term by finite differ-
+ences on a few snapshots labeled at E0 = ±0.1 V/˚A and
+obtaining the variance from the zero-field AIMD trajec-
+tory yields a reference for ∂⟨Mz⟩/∂E0|E0=0. Figure 1d,e
+compares this slope (dashed black line) with finite-field
+MD. The short-range models deviate from the reference
+even after two active-learning rounds, consistent with
+their larger variance in Fig. 1b,c. The long-range model,
+in contrast, matches the reference after a single round.
+The necessity of long-range interactions becomes even
+more apparent when extrapolating to a thicker, unseen
+31 ˚A water film (Fig. 1a, right). Figure 1f shows the water
+orientation at 0.1 V/˚A in the trajectories obtained with
+the short-range and long-range round-2 models. While
+the short-range model behaves similarly to the long-range
+model near the electrodes, it strongly overpolarizes the
+water in the center of the film, where the interfaces are
+outside the model’s effective cutoff. The long-range model
+extrapolates well: in Fig. 1g, its response lies close to
+the reference (black dashed line), whereas the short-range
+model overestimates the response nearly twofold. In the
+absence of an AIMD trajectory at this film thickness, we
+estimate the reference from the 22 ˚A cell, adding the re-
+sponse ε0A ∆L(1−1/ε) of the additional bulk water with
+thickness ∆L ≈9 ˚A (see Sec. S1E of the Supplemental
+Material for details). Field-conditioned long-range models
+thus correctly describe the polarization of water under
+bias, whereas field-conditioned short-range models fail to
+do so.
+Conditioning for metal–water interfaces.— The metal–
+water–countercharge setups used in computational elec-
+trocatalysis are essentially the same constant-D problem
+as the capacitor model considered above, with one in-
+ert electrode replaced by a metal slab. However, two
+things change. First, the bias charge sets the number
+of electrons, so the bias response is the work function
+Φ = ∂U/∂q, where q is in units of the elementary charge
+e.
+Second, the electronic charge is free to move and
+can, for example, spill over into the electrolyte [2]. The
+position of the interfacial charge therefore depends on
+the interfacial structure. As shown in Sec. S1F of the
+Supplemental Material, at any charge,
+Φ = Φref −∆Mz
+ε0A + qd
+ε0A,
+(3)
+where Φref is the work function of a reference system such
+as the bare metal slab and ∆Mz = P
+i ∆µi,z is the change
+in dipole moment relative to this reference. d = ¯zcc −¯zq is
+the distance between the centroid ¯zcc of the countercharge
+and the centroid ¯zq of the excess charge q on the metal
+and water atoms. Note that ∆Mz contains the electronic
+rearrangement of the metal surface as well as that of the
+water. The potential energy surface is then given exactly
+4
+5
+6
+ (V)
+0
+90
+180
+270
+360
+ (°)
+4
+5
+6
+ (V)
+40
+20
+0
+20
+40
+ (mV)
+0
+4
+8
+12
+x (Å)
+40
+20
+0
+20
+40
+ (mV)
++670 mV
+h
+rc
+h
+rc
+x
+DFT
+LOREM-q
+GRACE-RAZOR
+GRACE-q
+FIG. 2. Work function of one water molecule above flat and
+stepped Pt. (a) Water at height h above Pt(111), its dipole
+rotated by θ; (b) water moved by x across a step of Pt(332).
+Circles mark the cutoff rc. (c,e) Φ against θ on Pt(111) at
+h = 5 and 7 ˚A. (d,f) ∆Φ, relative to the ab initio mean, against
+x on Pt(332); at h = 7 ˚A GRACE-q lies off scale (0.67 V).
+by
+U(q) = U0 +
+Z q
+0
+Φ(q′) dq′,
+(4)
+with U0 = U(q = 0).
+Assuming that ∆Mz depends
+only linearly on q and that d is constant, we recover the
+quadratic expansion [29]
+U(q) = U0 + qΦ0 + q2
+2C0
+,
+(5)
+with the zero-charge work function and capacitance
+Φ0 = Φref −∆Mz,0
+ε0A ,
+1
+C0
+=
+1
+ε0A
+
+d −∂∆Mz
+∂q
+
+,
+(6)
+with ∆Mz,0 = ∆Mz(q = 0). Compared to the capaci-
+tor model from Eq. (1), the metal–water–countercharge
+system introduces a linear term qΦref and a quadratic
+term q2/(2C0), both of which are properties of the data
+and must be learned by the MLIP. The assumptions of
+constant d and linear ∆Mz(q) imply that the capacitance
+C0 is constant. This holds only in a narrow bias win-
+dow around the value of q at which the water film has
+been equilibrated [41]. Outside that window, the electron
+excess or deficit is deposited in states belonging to the
+water, so that ¯zq changes and d is no longer constant.
+
+
+4
+0
+2
+4
+O (g cm
+3)
+2
+4
+6
+2
+0
+2
+O cos
+ (g cm
+3)
+2
+4
+6
+z
+zPt (Å)
+2
+4
+6
+20
+10
+0
+10
+20
+ (µC cm
+2)
+4
+5
+6
+ (V)
+1
+0.5
+0
+0.5
+1
+q (e)
+0
+2
+4
+nchem
+AIMD
+GRACE single-q
+LOREM-q
+GRACE-RAZOR
+FIG. 3. Constant-charge MD of Pt(111)–water. (a) Simulation snapshot of a 3 × 4 × 3 Pt(111) slab with 24 water molecules and
+a solvated jellium countercharge [5]. (b–d) Oxygen density ρO and (e–g) orientation profile ρO⟨cos θ⟩against the height above
+the top Pt layer, at q = −1, 0, and +0.5 e. (h) Mean work function or electrode potential against q (top axis: charge density σ);
+its slope is the inverse capacitance. The work function of GRACE single-q is evaluated with LOREM-q on its trajectories. (i)
+Mean number of chemisorbed water molecules ⟨nchem⟩, counted as O atoms less than 2.6 ˚A above the top Pt layer.
+Many existing strategies [17–19] condition an O(3)-
+symmetric model on a scalar q to learn U(q). These mod-
+els cannot resolve the field direction for water molecules
+with the surface outside their effective cutoff, and there-
+fore cannot give an orientation-dependent contribution to
+the bias response. While field conditioning can address the
+lack of directionality [29], the limitations of this approach
+near rough surfaces with an inhomogeneous field have
+not been tested. We now investigate the limitations of
+short-range models using our own implementation in the
+GRACE backbone, and show that the charge-conditioned
+long-range LOREM backbone overcomes them. Previous
+charge-conditioning models concatenate q to the descrip-
+tor features [17, 18]; we instead apply a feature-wise linear
+modulation (FiLM) [42] layer, a more general way to con-
+dition a neural network on a global variable. The work
+function Φ = ∂U/∂q and the surface-normal components
+of the Born effective charges, Z∗
+i,z = ε0A ∂Fi/∂q, then
+follow by automatic differentiation. We denote the result-
+ing models GRACE-q and LOREM-q (see Sec. S2A of the
+Supplemental Material for implementation details). To
+complete the comparison, we use the field-conditioned re-
+sponse analysis in z-orientation (RAZOR) approach [29],
+which learns the zero-charge work function Φ0 of Eq. (5)
+from latent atomic dipoles and the capacitance C0 as a
+constant. While RAZOR originally used two backbones,
+our implementation, denoted GRACE-RAZOR, uses a sin-
+gle GRACE backbone (see Sec. S2B of the Supplemental
+Material for implementation details).
+We train the three models (GRACE-RAZOR, GRACE-
+q, and LOREM-q) on a single water molecule above a Pt
+surface. We consider two surfaces: flat Pt(111) (Fig. 2a)
+and stepped Pt(332) (Fig. 2b). To teach the models the
+charge response, the data are labeled at different charges
+in a small window around q = 0 (|σ| ≤0.5 µC/cm2), using
+a plate 13 ˚A above the surface as countercharge. We train
+with energy, forces, and work function as learning targets
+(see Sec. S2C of the Supplemental Material for dataset
+and training details).
+For Pt(111), all models predict the correct work func-
+tion when the water is inside the cutoff (Fig. 2c). With the
+water beyond the cutoff (Fig. 2e), the charge-conditioned
+GRACE-q model fails to reproduce the response. The
+field-conditioned GRACE-RAZOR model still gives the
+correct response for the flat surface, even with the water
+outside the cutoff. Its field input carries the direction that
+the water molecule cannot infer from the geometry. For
+the stepped surface (Fig. 2d,f), however, GRACE-RAZOR
+fails to reproduce the response when the water molecule is
+moved across the step in the x direction. A homogeneous
+applied field cannot describe the locally inhomogeneous
+field near the step. At h = 5 ˚A, where the step changes
+Φ by about 30 mV, the work-function error of GRACE-
+RAZOR along the curve is five times that of LOREM-q
+(16 vs. 3 mV). In contrast, our charge-conditioned long-
+range model LOREM-q follows the reference in all cases.
+Hence, charge-conditioned short-range models are limited
+by their effective cutoff, and field-conditioned ones by
+the homogeneous field near rough surfaces; long-range
+electrostatics lifts both limitations. For the long-range
+model, a scalar input suffices, because the model infers
+the surface normal from the atomic structure alone.
+
+
+5
+Charge-dependent properties.— To test the models over
+a wider charge range, we perform MD of the Pt(111)–
+water interface with GRACE-RAZOR and LOREM-q.
+Both models are trained on data from Ref. 41, with energy,
+forces, work function, and surface-normal Born effective
+charges as targets. A snapshot of the system is shown in
+Fig. 3a. We compare with two references: our own AIMD
+(sampling time 2 × 5 ps for each charge), and GRACE
+models trained at a single charge each (GRACE single-q).
+For the latter reference, we generated additional training
+data by an active-learning procedure (see Sec. S3E of the
+Supplemental Material for details). Both references were
+obtained with the same computational settings as the
+literature data. We leave out q = +1 e in training our
+MLIPs, as these data are prone to dielectric breakdown
+[41]. As the work-function label, we use the work function
+of the solvated jellium method [5], which differs from the
+charge derivative of the energy labels by about 0.3 V (see
+Sec. S3B of the Supplemental Material for a comparison
+of both labels).
+Both GRACE-RAZOR and LOREM-q closely fol-
+low the water density and orientation of the references
+(Fig. 3b–g). The agreement between the charge- and field-
+conditioned models is expected from the simple model
+system (Fig. 2). The surface is flat, and all water in the
+10 ˚A film has the electrode surface within the effective cut-
+off of both models (at most 12 ˚A for two-layer GRACE).
+Both models also reproduce the AIMD electrode poten-
+tial and the number of chemisorbed water molecules from
+q = −1 to +0.75 e (Fig. 3h,i).
+Conclusion.— We have shown that a consistent MLIP of
+an electrified interface requires two ingredients: the bias as
+an input and long-range electrostatics. Conditioning alone
+is not sufficient: across all test cases, from water between
+identical Ne electrodes to water above flat and stepped
+Pt, only the long-range model responds correctly and
+consistently. At metal electrodes, a scalar electrode charge
+is a sufficient input for this model. Field-conditioned short-
+range models, the current state of the art [28, 29], remain
+limited by their effective cutoff. The limitation also affects
+properties at the electrode surface: in constant-potential
+simulations, an incorrect electrode potential drives the
+potentiostat toward the wrong charge. Our long-range
+model instead obtains the electrode potential from the
+same energy surface as the forces and can therefore be
+used directly in constant-potential simulations. Finally,
+our long-range models learn the electrostatic response
+without imposing its known functional form, Eq. (4).
+Building such physical constraints into the architecture
+is a natural next step toward simulations of electrolytes
+with solvated ions and is expected to further improve the
+transferability to larger and more realistic systems.
+Acknowledgments.—P.L. and P.R. acknowledge funding
+from the German Research Foundation (DFG) under Ger-
+many’s Excellence Strategy – EXC 2089/2 – 390776260.
+L.d.K. and C.J.S. acknowledge funding from the European
+Union; this publication is part of the HeliECat project
+that has received funding from the European Research
+Council (ERC) under the European Union’s Horizon re-
+search and innovation program (Grant agreement No.
+101219789). Views and opinions expressed are however
+those of the author(s) only and do not necessarily reflect
+those of the European Union or the European Research
+Council Executive Agency. Neither the European Union
+nor the granting authority can be held responsible for
+them. The authors gratefully acknowledge the scientific
+support and HPC resources provided by the Leibniz Super-
+computing Centre (LRZ) and by the Erlangen National
+High Performance Computing Center (NHR@FAU) of
+the Friedrich-Alexander-Universit¨at Erlangen-N¨urnberg
+(FAU) under NHR projects b311bb and b314bb. The
+authors would like to thank Marcel F. Langer, Nicolas
+Bergmann, Henrik Stooß, Alexander Schlaich and Georg
+K. H. Madsen for insightful discussions.
+Data availability.— The LOREM models have been
+trained using a branch of the public repository avail-
+able at https://github.com/lucasdekam/lorem-j
+ax/tree/film-field-conditioning.
+The code for
+training bias-conditioned GRACE models is available at
+https://github.com/lucasdekam/grace-tensorpot
+ential/tree/charge-conditioning. The modified
+version of Large-scale Atomic/Molecular Massively Paral-
+lel Simulator (LAMMPS) with the GRACE interface to
+enable constant-charge simulations is available at https:
+//github.com/lucasdekam/lammps/tree/grace. Fur-
+ther datasets, models, and analysis code to reproduce
+these findings will be made available upon publication in
+an open online data repository.
+∗lucas.de.kam@tum.de
+† patrick.rinke@tum.de
+‡ christopher.stein@tum.de
+§ philip.loche@tum.de
+[1] A. Mathanker, J. Guo, B. R. Goldsmith, J. B. Varley,
+and N. Govindarajan, Estimating potential-dependent
+physicochemical properties at metal–electrolyte interfaces
+using machine learning interatomic potentials, ACS Elec-
+trochemistry 2, 1176 (2026).
+[2] L. Li, T. Eggert, K. Reuter, and N. G. H¨ormann, Elec-
+tron Spillover into Water Layers: A Quantum Leap in
+Understanding Capacitance Behavior, J. Am. Chem. Soc.
+147, 22778 (2025).
+[3] M. Zhang, Y. Chen, M. M. Melander, and J. Huang,
+Electrochemical electron transfer: Key concepts, theories,
+and parameterization via atomistic simulations, Chemical
+Reviews 126, 7407 (2026).
+[4] S. Surendralal, M. Todorova, M. W. Finnis, and J. Neuge-
+bauer, First-principles approach to model electrochemical
+reactions: understanding the fundamental mechanisms
+behind mg corrosion, Physical Review Letters 120, 246801
+(2018).
+[5] G. Kastlunger,
+P. Lindgren, and A. A. Peterson,
+
+
+6
+Controlled-Potential Simulation of Elementary Electro-
+chemical Reactions: Proton Discharge on Metal Surfaces,
+J. Phys. Chem. C 122, 12771 (2018).
+[6] W. Zhou, D. Zheng, Q. Liu, D. Lu, Y. Liu, P. Lin,
+Y. Huang, X. Peng, J. J. Bao, C. Cai, Z. Jin, J. Wu,
+H. Zhang, G. Jin, Y. Ji, Z. Shen, X. Liu, L. Sun, Y. Cao,
+M. Sun, J. Liu, T. Chen, R. Liu, Y. Li, H. Han, X. Liang,
+T. Bao, Z. Deng, T. Liu, N. Chen, H. Ren, X. Zhang,
+Z. Liu, Y. Fu, M. Liu, Z. Li, T. Wen, Z. Tang, Y. Xu,
+W. Duan, X. Wang, Q. Gu, F.-Z. Dai, Q. Zheng, Y. Zhong,
+H. Xiang, X. Gong, J. Zhao, Y. Zhang, Q. Ou, H. Jiang,
+S. Liu, B. Xu, S. Xu, X. Ren, L. He, L. Zhang, and
+M. Chen, ABACUS: An electronic structure analysis pack-
+age for the AI era, J. Chem. Phys. 163, 192501 (2025).
+[7] S. Mattoso, J. Yang, F. Deißenbeck, A. Abdelkawy,
+C. Freysoldt, S. Wippermann, M. Todorova, and J. Neuge-
+bauer, User-Defined Electrostatic Potentials in DFT Su-
+percell Calculations: Implementation and Application to
+Electrified Interfaces, J. Chem. Theory Comput. 22, 2597
+(2026).
+[8] M. Stengel, N. A. Spaldin, and D. Vanderbilt, Electric
+displacement as the fundamental variable in electronic-
+structure calculations, Nat. Phys. 5, 304 (2009).
+[9] C. Zhang and M. Sprik, Finite field methods for the super-
+cell modeling of charged insulator/electrolyte interfaces,
+Phys. Rev. B 94, 245309 (2016).
+[10] K. Brezina, L. Ahrens-Iwers, and M. Rossi, Electrochemi-
+cal Molecular Dynamics within the Finite-Field Frame-
+work (2026), arXiv:2610.23291 [physics.chem-ph].
+[11] N. Bonnet, T. Morishita, O. Sugino, and M. Otani, First-
+principles molecular dynamics at a constant electrode
+potential, Physical Review Letters 109, 266101 (2012).
+[12] F. Deißenbeck and S. Wippermann, Dielectric Properties
+of Nanoconfined Water from Ab Initio Thermopotentio-
+stat Molecular Dynamics, J. Chem. Theory Comput. 19,
+1035 (2023).
+[13] R. Sechi, G. Kastlunger, A. Bhowmik, and H. A. Hansen,
+First-principles molecular dynamics with potential and
+charge fluctuations applied to au (111) in alkaline solu-
+tions, Journal of Chemical Theory and Computation 21,
+5279 (2025).
+[14] M. Sun, L. Fu, and S. Xu, Electrochemical Potential
+Fluctuation Matters in Rate Constant Calculations for
+Proton-Coupled Electron Transfer, J. Chem. Theory Com-
+put. 22, 1539 (2026).
+[15] A. Hagopian, M. T. M. Koper, and K. Doblhoff-Dier,
+Assessing the potential of zero charge in ab initio molec-
+ular dynamics simulations, J. Chem. Phys. 164, 174711
+(2026).
+[16] A. R. N. Aouichaoui, D. Tisi, I. E. Castelli, and
+A. Bhowmik, Machine learning potentials for electrified in-
+terfaces, RSC Appl. Interfaces 10.1039/d6lf00149a (2026).
+[17] R. Wang, S. Fang, Q. Huang, and Y. Liu, Constant-
+Potential Machine Learning Force Field for the Electro-
+chemical Interface, J. Chem. Theory Comput. 21, 7628
+(2025).
+[18] M. Sun, B. Jin, X. Yang, and S. Xu, Probing nuclear
+quantum effects in electrocatalysis via a machine-learning
+enhanced grand canonical constant potential approach,
+Nat. Commun. 16, 3600 (2025).
+[19] L. Chen, Y. Tian, X. Hu, S. Chen, H. Wang, X. Zhang,
+and Z. Zhou, Constant-Potential MD with Neural Network
+Potentials Reveals Cation Effects on CO2 Reduction at
+Au-Water Interfaces, JACS Au 6, 868 (2026).
+[20] S. Sahel-Schackis, K.-i. Nomura, A. Nakano, M. F. Kling,
+and T. Linker, EquiFiLM: Charge-Conditioned Equiv-
+ariant Force Fields via Feature-wise Linear Modulation
+(2026), arXiv:2607.05559.
+[21] O. T. Unke, S. Chmiela, M. Gastegger, K. T. Sch¨utt, H. E.
+Sauceda, and K.-R. M¨uller, SpookyNet: Learning force
+fields with electronic degrees of freedom and nonlocal
+effects, Nat. Commun. 12, 7273 (2021).
+[22] X. Xie, K. A. Persson, and D. W. Small, Incorporating
+Electronic Information into Machine Learning Potential
+Energy Surfaces via Approaching the Ground-State Elec-
+tronic Energy as a Function of Atom-Based Electronic
+Populations, J. Chem. Theory Comput. 16, 4256 (2020).
+[23] T. W. Ko, J. A. Finkler, S. Goedecker, and J. Behler,
+A fourth-generation high-dimensional neural network po-
+tential with accurate electrostatics including non-local
+charge transfer, Nat. Commun. 12, 398 (2021).
+[24] I. Batatia, W. J. Baldwin, D. Kuryla, J. Hart, E. Ka-
+soar,
+A. M. Elena,
+H. Moore,
+M. J. Gawkowski,
+B. X. Shi, V. Kapil, P. Kourtis, I.-B. Magd˘au, and
+G. Cs´anyi, MACE-POLAR-1:
+A Polarisable Electro-
+static Foundation Model for Molecular Chemistry (2026),
+arXiv:2602.19411 [physics].
+[25] A. Gao and R. C. Remsing, Self-consistent determination
+of long-range electrostatics in neural network potentials,
+Nat. Commun. 13, 1572 (2022).
+[26] K. Joll, P. Schienbein, K. M. Rosso, and J. Blumberger,
+Machine learning the electric field response of condensed
+phase systems using perturbed neural network potentials,
+Nat. Commun. 15, 8192 (2024).
+[27] S. Falletta, A. Cepellotti, A. Johansson, C. W. Tan, M. L.
+Descoteaux, A. Musaelian, C. J. Owen, and B. Kozinsky,
+Unified differentiable learning of electric response, Nat.
+Commun. 16, 4031 (2025).
+[28] B. A. A. Martin, A. M. Ganose, V. Kapil, T. Li, and
+K. T. Butler, General Learning of the Electric Response
+of Inorganic Materials, PRX Intell. 1, 013006 (2026).
+[29] N. Bergmann, N. Bonnet, N. Marzari, K. Reuter, and
+N. G. H¨ormann, Machine Learning the Energetics of
+Electrified Solid-Liquid Interfaces, Phys. Rev. Lett. 135,
+146201 (2025).
+[30] I. J. Parker, M. J. Hoffmann, W. J. Baldwin, S. Han,
+S. Gupta, K. D. Fong, A. Michaelides, C. Schran,
+S. De, and G. Cs´anyi, False Metallization in Short-
+Ranged Machine Learned Interatomic Potentials (2026),
+arXiv:2603.04228 [physics.chem-ph].
+[31] L. B. T. de Kam, J.-X. Zhu, A. Mathanker, K. Doblhoff-
+Dier, and N. Govindarajan, Modeling the inner electric
+double layer using short-range machine learning potentials:
+A critical assessment, J. Chem. Phys. 165, 184709 (2026).
+[32] B. Sumi´c, R. Vasdev, S. K. Ethirajan, J. Yang, C. S.
+Cucinotta, R. G. Hennig, K. Reuter, S. Ringe, M. Todor-
+ova, C. Freysoldt, and J. Neugebauer, Electrostatic
+Phenomenology Benchmarks for Machine-Learned In-
+teratomic Potentials in Electrochemistry: Beyond the
+Energy-Force Metric (2026), arXiv:2608.14153 [cond-
+mat.mtrl-sci].
+[33] J. Yang, B. Li, S. Mattoso, A. Abdelkawy, M. Todorova,
+and J. Neugebauer, Macro-Dipole-Constrained Learning
+of Atomic Charges for Accurate Electrostatic Potentials at
+Electrochemical Interfaces, Phys. Rev. Lett. 136, 118001
+(2026).
+[34] F. Grasselli, K. Rossi, S. de Gironcoli, and A. Grisafi,
+Long-range electrostatics in atomistic machine learning:
+
+
+7
+A physical perspective (2026), arXiv:2602.11071 [cond-
+mat.mtrl-sci].
+[35] J.-X. Zhu and J. Cheng, Machine Learning Potential for
+Electrochemical Interfaces with Hybrid Representation of
+Dielectric Response, Phys. Rev. Lett. 135, 018003 (2025).
+[36] X. Wang, J. Chen, Z. Zeng, F. Stein, J. Lim, and B. Cheng,
+Ion-modulated structure, proton transfer, and capacitance
+in the Pt-water electric double layer, Npj Comput. Mater.
+10.1038/s41524-026-02230-7 (2026).
+[37] J. I. Siepmann and M. Sprik, Influence of surface topology
+and electrostatic potential on water/electrode systems, J.
+Chem. Phys. 102, 511 (1995).
+[38] A. Grisafi, A. Bussy, M. Salanne, and R. Vuilleumier,
+Predicting the charge density response in metal electrodes,
+Phys. Rev. Mater. 7, 125403 (2023).
+[39] A. Bochkarev, Y. Lysogorskiy, and R. Drautz, Graph
+Atomic Cluster Expansion for Semilocal Interactions be-
+yond Equivariant Message Passing, Phys. Rev. X 14,
+021036 (2024).
+[40] E. Rumiantsev, M. F. Langer, T.-E. Sodjargal, M. Ce-
+riotti, and P. Loche, Learning long-range representa-
+tions with equivariant messages, Trans. Mach. Learn. Res.
+(2026).
+[41] N. Bergmann, K. Reuter, and N. G. H¨ormann, Erasing
+dielectric breakdown artifacts to machine-learn charged
+Pt–water interfaces, J. Chem. Phys. 164, 174110 (2026).
+[42] E. Perez, F. Strub, H. De Vries, V. Dumoulin, and
+A. Courville, FiLM: Visual Reasoning with a General
+Conditioning Layer, Proc. AAAI Conf. Artif. Intell. 32,
+10.1609/aaai.v32i1.11671 (2018).
+[43] I.-C. Yeh and M. L. Berkowitz, Ewald summation for
+systems with slab geometry, J. Chem. Phys. 111, 3155
+(1999).
+[44] J. Liu, J. Su, X. Yao, Z. Jiang, G. Lai, Y. Du, Y. Qin,
+W. Xu, E. Lu, J. Yan, Y. Chen, H. Zheng, Y. Liu, S. Liu,
+B. Yin, W. He, H. Zhu, Y. Wang, J. Wang, M. Dong,
+Z. Zhang, Y. Kang, H. Zhang, X. Xu, Y. Zhang, Y. Wu,
+X. Zhou, and Z. Yang, Muon is Scalable for LLM Training
+(2025).
+[45] G. Kresse and J. Hafner, Ab initio molecular dynamics
+for liquid metals, Physical review B 47, 558 (1993).
+[46] G. Kresse and J. Hafner, Ab initio molecular-dynamics
+simulation of the liquid-metal–amorphous-semiconductor
+transition in germanium, Physical Review B 49, 14251
+(1994).
+[47] G. Kresse and J. Furthm¨uller, Efficiency of ab-initio total
+energy calculations for metals and semiconductors using
+a plane-wave basis set, Computational materials science
+6, 15 (1996).
+[48] G. Kresse and J. Furthm¨uller, Efficient iterative schemes
+for ab initio total-energy calculations using a plane-wave
+basis set, Physical review B 54, 11169 (1996).
+[49] G. Kresse and D. Joubert, From ultrasoft pseudopotentials
+to the projector augmented-wave method, Physical review
+b 59, 1758 (1999).
+[50] B. Hammer, L. B. Hansen, and J. K. Nørskov, Improved
+adsorption energetics within density-functional theory us-
+ing revised Perdew-Burke-Ernzerhof functionals, Physical
+review B 59, 7413 (1999).
+[51] S. Grimme, J. Antony, S. Ehrlich, and H. Krieg, A con-
+sistent and accurate ab initio parametrization of density
+functional dispersion correction (DFT-D) for the 94 ele-
+ments H-Pu, The Journal of chemical physics 132 (2010).
+[52] H. J. Monkhorst and J. D. Pack, Special points for
+Brillouin-zone integrations, Physical review B 13, 5188
+(1976).
+[53] A. Hjorth Larsen, J. Jørgen Mortensen, J. Blomqvist, I. E.
+Castelli, R. Christensen, M. Du lak, J. Friis, M. N. Groves,
+B. Hammer, C. Hargus, et al., The atomic simulation
+environment—a python library for working with atoms,
+Journal of Physics: Condensed Matter 29, 273002 (2017).
+[54] G. Bussi, D. Donadio, and M. Parrinello, Canonical sam-
+pling through velocity rescaling, The Journal of chemical
+physics 126 (2007).
+[55] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized
+gradient approximation made simple, Physical review
+letters 77, 3865 (1996).
+[56] M. Schlipf and F. Gygi, Optimization algorithm for the
+generation of oncv pseudopotentials, Computer Physics
+Communications 196, 36 (2015).
+[57] D. R. Hamann, Optimized norm-conserving vanderbilt
+pseudopotentials, Physical Review B—Condensed Matter
+and Materials Physics 88, 085117 (2013).
+[58] J. J. Mortensen, A. H. Larsen, M. Kuisma, A. V. Ivanov,
+A. Taghizadeh, A. Peterson, A. Haldar, A. O. Dohn,
+C. Sch¨afer, E. ¨O. J´onsson, et al., Gpaw: An open python
+package for electronic structure calculations, The Journal
+of Chemical Physics 160 (2024).
+[59] S. Grimme, S. Ehrlich, and L. Goerigk, Effect of the
+damping function in dispersion corrected density func-
+tional theory, J. Comput. Chem. 32, 1456 (2011).
+[60] B. Yu, V. Lordi, and D. Schwalbe-Koda, Maximizing
+efficiency of dataset compression for machine learning po-
+tentials with information theory, The Journal of Chemical
+Physics 164 (2026).
+[61] D. Schwalbe-Koda, S. Hamel, B. Sadigh, F. Zhou, and
+V. Lordi, Model-free estimation of completeness, uncer-
+tainties, and outliers in atomistic machine learning using
+information theory, Nature Communications 16, 4014
+(2025).
+[62] A. P. Bart´ok, R. Kondor, and G. Cs´anyi, On representing
+chemical environments, Physical Review B—Condensed
+Matter and Materials Physics 87, 184115 (2013).
+[63] F. Bigi, J. W. Abbott, P. Loche, A. Mazitov, D. Tisi, M. F.
+Langer, A. Goscinski, P. Pegolo, S. Chong, R. Goswami,
+P. Febrer, S. Chorna, M. Kellner, M. Ceriotti, and
+G. Fraux, Metatensor and metatomic: Foundational li-
+braries for interoperable atomistic machine learning, J.
+Chem. Phys. 164, 064113 (2026).
+
+
+S1
+Supplemental Material:
+Bias Conditioning and Long-Range Electrostatics for Consistent Machine-Learning
+Potentials of Electrified Interfaces
+Lucas B. T. de Kam,1,2 Patrick Rinke,2,3,4 Christopher J. Stein,1,2 and Philip Loche2,3,4,∗
+1Department of Chemistry, School of Natural Sciences, Technical University of Munich, Garching, Germany
+2Atomistic Modeling Center, Munich Data Science Institute, Technical University of Munich, Garching, Germany
+3Department of Physics, School of Natural Sciences, Technical University of Munich, Garching, Germany
+4Munich Center for Machine Learning (MCML)
+E-mail: lucas.de.kam@tum.de, patrick.rinke@tum.de, christopher.stein@tum.de, philip.loche@tum.de
+∗Corresponding author
+CONTENTS
+S1. Water between Ne electrodes
+S2
+A. Energy of the Ne–water–Ne capacitor under applied field
+S2
+B. Field-conditioned LOREM models
+S2
+C. Training and simulation
+S3
+D. Dipole response from fluctuations
+S4
+E. Reference for the thick film
+S4
+F. Work function of a metal–water–countercharge cell
+S5
+S2. Metal–water interfaces
+S6
+A. Charge conditioning
+S6
+B. GRACE-RAZOR
+S6
+C. One water above Pt(111) and Pt(332)
+S7
+S3. Pt(111)–water
+S7
+A. Training data
+S7
+B. Work-function labels
+S8
+C. Test errors
+S8
+D. Molecular dynamics
+S8
+E. GRACE single-q reference
+S9
+
+
+S2
+S1.
+WATER BETWEEN NE ELECTRODES
+A.
+Energy of the Ne–water–Ne capacitor under applied field
+We label the Ne–water–Ne cell under an external field E0ˆz with a slab dipole correction. The cell is periodic in x
+and y, has length L along z and a volume Ω= AL. The displacement field is D = ε0E0ˆz throughout the cell. At fixed
+D, the energy of a periodic, insulating cell is [8]
+U(D) = UPBC + Ω
+2ε0
+|D −P|2,
+(S1)
+where UPBC is the energy under ordinary periodic boundary conditions. The polarization P is related to the dipole
+moment M as M = ΩP. With D and P along z, expanding the square gives
+U = UPBC + M 2
+z
+2ε0Ω
+|
+{z
+}
+U0
+−MzDz
+ε0
++ ΩD2
+z
+2ε0
+.
+(S2)
+The first two terms form the energy at zero displacement field; M 2
+z /(2ε0Ω) is the dipole-correction energy [43]. The last
+term is the field energy of the empty cell; this term is left out of the energy labels. It does not depend on the atomic
+positions and therefore does not contribute to the forces. Leaving it out, as in the finite-field density-functional theory
+(DFT) energy below, makes −∂U/∂E0 equal to the dipole Mz of the atoms and electrons, without the empty-cell term
+ε0ΩE0.
+U0 and Mz also depend on the electronic state ψ. A finite-field DFT calculation returns
+U(R, E0) = min
+ψ
+
+U0(ψ; R) −Mz(ψ; R) E0
+
+,
+(S3)
+with ψ∗the minimizing state. Because ψ∗is stationary, its dependence on E0 does not enter the first derivative of U,
+so that
+∂U
+∂E0
+
+R
+= ∂U
+∂ψ
+
+ψ∗
+∂ψ∗
+∂E0
+−Mz(ψ∗; R) = −Mz(ψ∗; R)
+(S4)
+(Hellmann–Feynman theorem). The DFT labels therefore satisfy
+U(R, E0) = U0(R, E0) −Mz(R, E0) E0,
+Mz = −∂U
+∂E0
+
+R
+,
+(S5)
+where both U0 and Mz are evaluated at ψ∗(E0) and thus depend on the field through the electronic polarization.
+B.
+Field-conditioned LOREM models
+We implemented field conditioning in LOREM [40] following MACE-Field [28]. We contract the tensorial features
+h(l)
+i
+with the applied field in a weighted tensor product,
+h(l)
+i
+←h(l)
+i
+−h(l)
+i
+⊗w E(1)
+0 ,
+(S6)
+where E(1)
+0
+is the l = 1 spherical harmonic representation of the applied field E0ˆz. The energy is constructed from
+the last-layer scalar features as U = P
+i Ui(h(0)
+i ). Because the cell dipole Mz = −∂U/∂E0 is obtained from automatic
+differentiation, the model effectively represents it as a sum over atomic dipole contributions, Mz = P
+i µi,z.
+For a consistent comparison, the field-conditioned long-range and short-range models are the same LOREM model
+and differ only in the long-range term. Both use 64 scalar and 8 spherical features up to l = 2, 16 radial basis
+functions, a 5 ˚A cutoff and one message-passing step. The long-range model uses an Ewald sum over the latent charges
+(l = 0, scalar only) with a slab correction along z, which is the boundary condition of the reference calculations. The
+short-range model keeps only its 10 ˚A effective cutoff. We train on energy, forces and Mz with loss weights 1000 : 1 : 0.5,
+using the Muon optimizer [44] with a learning rate of 2 × 10−4, 20 warm-up epochs, cosine decay, gradient clipping at
+1.0, batches of 7 structures and 400 epochs. We keep the model from the training step with the highest summed R2 of
+energy, forces and dipole on the validation set (early stopping). We do not train on the Born effective charge here.
+
+
+S3
+C.
+Training and simulation
+Structures were obtained from an ab initio molecular dynamics (AIMD) trajectory from Ref. 33. The cell measures
+8.464 × 9.773 × 44.06 ˚A
+3 and holds 64 H2O between two Ne layers, 216 atoms in total, with about 22 ˚A of water. It is
+periodic in x and y and non-periodic along z. To label the data we run DFT calculations with VASP 6.4.3 [45–49] in a
+finite field E0ˆz with dipole correction. Other than that, the settings are the same as the reference AIMD [33]: RPBE
+[50] with D3 dispersion [51] (zero damping), a 500 eV plane-wave cutoff, a 2 × 2 × 1 Monkhorst–Pack [52] grid, 0.1 eV
+Fermi smearing and an electronic convergence of 10−6 eV. To avoid dielectric breakdown we discard labels with a
+Kohn–Sham gap below 1.5 eV or a smearing entropy above 1 meV.
+To generate the dataset, we first sample 1146 structures from the zero-field trajectory of Ref. 33. Of these, 712 enter
+the training set with their zero-field labels only. The remaining 434 are labeled under an applied field: 302 for training,
+44 for validation and 88 for testing. Training and validation frames are labeled with a pair of positive and negative
+fields, ±E0 with |E0| drawn uniformly from [0.05, 0.2] V/˚A. Test frames get ±0.1 and ±0.2 V/˚A. This gives 712 plus
+3 × 302 (two fields and the original zero-field label) training structures. Five test structures at ±0.2V/˚A did not pass
+the breakdown test and were left out. This constitutes round 0 (see Table S1).
+We then grow the dataset in two active-learning rounds. We run molecular dynamics (settings are given below) at
+E0 = 0, ±0.1, ±0.2 V/˚A for 110 ps (10 ps equilibration, 100 ps production), and sample 50 frames from each run (one
+every 2 ps) for both models, resulting in 500 additional geometries per round. These 500 frames were split evenly
+into 400 training, 50 validation and 50 test frames. Training and validation frames were labeled once at E0 + δ,
+with δ normally distributed with width 0.05 V/˚A truncated at |δ| ≤0.08 V/˚A; test frames were labeled at the pair
+E0 ± 0.05 V/˚A. In round 1, 104 of 110 labels from the short-range model trajectories at E0 ± 0.2 V/˚A had to be
+discarded because the overpolarization led to dielectric breakdown.
+TABLE S1. The Ne–water–Ne dataset per round. Training and validation sets are cumulative; each round has its own test set.
+Round 0’s training set includes the 712 zero-field-only geometries.
+Round
+Source
+Geometries
+Kept labels
+Training
+Validation
+Test
+0
+AIMD, every 45th step
+434
+1473
+906 + 712 = 1618
+132
+435
+1
+round-0 MD, both models
+500
+398
+1905
+168
+75
+2
+round-1 MD, both models
+500
+529
+2291
+215
+96
+The test set root-mean-squared errors (RMSEs) are shown in Table S2. In round 0, both models achieve similar
+errors, with the long-range model performing slightly better. In rounds 1 and 2, the short-range errors are about twice
+as large in energy and 1.5 times as large in forces, while its dipole errors stay close to those of the long-range model.
+The difference in the sampled dipoles (Fig. 1) is therefore much larger than any difference in these test errors.
+TABLE S2. Test RMSEs of the round-2 models on the test set of each round. Energies are per structure (216 atoms).
+Model
+Test set
+E (meV)
+F (meV/˚A)
+Mz (me˚A)
+long-range
+round 0
+34.8
+17.6
+24.7
+round 1
+49.2
+19.9
+26.9
+round 2
+42.9
+19.3
+25.9
+short-range
+round 0
+41.4
+21.1
+30.5
+round 1
+86.8
+30.5
+33.4
+round 2
+108.4
+29.6
+35.4
+We run molecular dynamics using the Atomic Simulation Environment [53] at constant E0 with a CSVR thermostat
+[54] (100 fs relaxation time) at 300 K and a 0.5 fs time step, keeping the Ne atoms fixed. In the 22 ˚A cell, we run the
+short-range and long-range models of every round at E0 = 0, ±0.1 and ±0.2 V/˚A for 10 ps of equilibration and 100 ps
+of production. The 31 ˚A cell holds 83 H2O in a 34 ˚A gap between the Ne layers (Lw = 31.34 ˚A). We run the round-2
+models in this cell at E0 = 0 and ±0.1 V/˚A for 50 ps of equilibration and 150 ps of production. No models are trained
+on this cell. We compute ⟨Mz⟩and ⟨cos θ⟩(z) from the production runs, with ⟨cos θ⟩(z) on 1 ˚A bins and leaving out
+bins that hold less than half a molecule per frame on average. Error bars are block estimates over ten blocks.
+
+
+S4
+D.
+Dipole response from fluctuations
+In terms of the energy in Eq. (S5), the mean cell dipole is
+⟨Mz⟩= 1
+Z
+Z
+Mz(R, E0) e−βU(R,E0) dR,
+Z =
+Z
+e−βU(R,E0) dR,
+(S7)
+with β = 1/kBT. Differentiating with respect to E0 and using Eq. (S5), we obtain
+∂⟨Mz⟩
+∂E0
+=
+∂Mz
+∂E0
+
+R
+
+−β
+
+Mz
+∂U
+∂E0
+
++ β⟨Mz⟩
+ ∂U
+∂E0
+
+= ⟨αzz⟩+ β
+ ⟨M 2
+z ⟩−⟨Mz⟩2
+.
+(S8)
+With αzz = ∂Mz/∂E0|R, this is Eq. (2) of the main text. The first term is the electronic response at frozen nuclei and
+the second (the variance) the orientational response of the nuclei, which follows from the equilibrium fluctuations of
+the dipole. Macroscopic electrostatics gives a closed-form estimate for the bias response. At fixed D = ε0E + P, linear
+response gives D = εE, so that P = (1 −1/ε)D. The dipole moment is M = ALwP, with A the area and Lw the
+thickness of the water slab. With D = ε0E0ˆz,
+∂⟨Mz⟩
+∂E0
+= ε0ALw
+
+1 −1
+ε
+
+.
+(S9)
+Taking the derivative at constant R (frozen nuclei) leaves only the electronic response, so that ε is replaced by the
+high-frequency permittivity ε∞. Inserting these estimates in Eq. (2) gives an estimate for the variance,
+Var(Mz) = ε0ALw kBT
+ 1
+ε∞
+−1
+ε
+
+,
+(S10)
+which is used to plot the dashed Gaussian curve in Fig. 1b,c. Because 1/ε is comparatively small for water, the choice
+of water permittivity has little effect; we use ε = 78.5. With ε∞= 1.89, Lw = 22.0 ˚A and the AIMD temperature of
+298 K, this gives a standard deviation of 0.365 e ˚A, close to the 0.373 e ˚A of the AIMD trajectory itself.
+For a more accurate estimate of the bias response, the electronic response at frozen nuclei is evaluated from the test
+set by central finite differences,
+αzz ≈Mz(+∆E) −Mz(−∆E)
+2∆E
+(S11)
+with ∆E = 0.1 V/˚A (two single-point calculations per snapshot), averaged over snapshots of the zero-field AIMD. The
+variance is also obtained from the AIMD trajectory. For the 22 ˚A film, we obtain 5.26 for the frozen-nuclei term and
+5.42 e ˚A per V/˚A for the variance term β Var(Mz), so ∂⟨Mz⟩/∂E0|E0=0 is 10.7 e ˚A per V/˚A, the slope of the dashed
+line in Fig. 1d,e.
+E.
+Reference for the thick film
+Eq. (S9) also gives an estimate for the response of the thick film. With Lw = 31.34 ˚A we obtain an estimate of
+14.15 e˚A per V/˚A. However, with Lw = 22.0 ˚A, Eq. (S9) gives 9.93 e˚A per V/˚A for the 22 ˚A cell, 7 % below the value
+10.7 obtained from DFT and AIMD through Eq. (2). The response of interfacial water likely differs from that of
+a macroscopic continuum. Instead, we therefore take the response from the 22 ˚A cell and add the response of the
+additional (bulk-like) water:
+∂⟨Mz⟩
+∂E0
+
+31 ˚
+A
+= ∂⟨Mz⟩
+∂E0
+
+22 ˚
+A
++ ε0A ∆Lw
+
+1 −1
+ε
+
+,
+(S12)
+with ∆Lw = 9.34 ˚A the difference between the water thicknesses of the two cells, which gives 14.90 e˚A per V/˚A, the
+slope of the dashed line in Fig. 1g. This value lies 5 % above the continuum estimate. The round-2 long-range model
+gives 14.29 e˚A per V/˚A, between the two estimates, whereas the short-range model gives 25.74 e ˚A per V/˚A.
+
+
+S5
+F.
+Work function of a metal–water–countercharge cell
+In this section we keep the elementary charge e explicit, so that the work function Φ (or absolute electrode potential)
+is an energy; the main text uses units with e = 1. We consider a metal slab covered by a water film, with an excess
+charge q on the electrode and a counter charge −q above the water (Fig. S1); z is the surface normal and A the lateral
+area. The Fermi level is the electrochemical potential of the electrons, ϵF = µm −eϕm, where µm is their chemical
+potential in the metal and ϕm the electrostatic potential inside it. The work function is the energy to move an electron
+from the Fermi level to the vacuum just outside the counter charge, where the electrostatic potential is the outer
+potential ψ:
+Φ = −eψ −ϵF = −µm + eχ,
+χ = ϕm −ψ,
+(S13)
+with χ the potential drop from the metal to the vacuum. Because q = −e∆Ne and ϵF = ∂U/∂Ne, taking ψ = 0 gives
+∂U/∂q = −ϵF/e = Φ/e, which is Φ = ∂U/∂q of the main text with e = 1.
+To obtain χ, let ρ(z) = A−1 R
+ρ(r) dx dy be the charge density averaged over the lateral cell, including the electrode
+charge and the counter charge. We take zm inside the metal and zvac in the vacuum above the counter charge. The
+field vanishes at both points, so by Gauss’s law the enclosed charge is zero:
+R zvac
+zm
+ρ(z′)dz′ = 0. To obtain χ = ϕm −ψ,
+we integrate Poisson’s equation twice between zm and zvac
+−χ = ψ −ϕm = −1
+ε0
+Z zvac
+zm
+dz
+Z z
+zm
+ρ(z′)dz′ = 1
+ε0
+Z zvac
+zm
+zρ(z)dz,
+(S14)
+where we switched the order of integration over the triangular integration domain. The integral is the z-component of
+the dipole moment of the cell per unit area: χ = −Mz/(ε0A).
+We compare with a reference system, such as the bare slab at q = 0, with work function Φref. For a slab thick
+enough that its interior is unperturbed, µm is the same in both, so Φ −Φref = e∆χ, which depends on the charge
+density difference ∆ρ with respect to the reference system. Since ∆ρ vanishes below zm, the integral can be extended
+over the whole cell:
+Φ = Φref −
+e
+ε0A
+Z
+(z −zm)∆ρ(r)d3r.
+(S15)
+We partition ∆ρ into contributions ∆ρi of the atoms and the counter charge ρcc, ∆ρ = P
+i ∆ρi + ρcc. For atom i at
+height zi, we define its charge and dipole,
+∆qi =
+Z
+∆ρid3r,
+∆µi,z =
+Z
+(z −zi)∆ρid3r,
+(S16)
+with P
+i ∆qi = q = −
+R
+ρccd3r. Splitting z −zm = (z −zi) + (zi −zm) for each atom, and introducing the centroids of
+the interfacial charge and of the counter charge,
+¯zq = 1
+q
+X
+i
+zi ∆qi,
+¯zcc = −1
+q
+Z
+zρccd3r,
+(S17)
+the integral in Eq. (S15) becomes
+Z
+(z −zm)∆ρd3r =
+X
+i
+
+∆µi,z + (zi −zm)∆qi
+
+−q(¯zcc −zm) = ∆Mz −qd,
+(S18)
+with ∆Mz = P
+i ∆µi,z and d = ¯zcc −¯zq; the terms in zm cancel because the electrode charge and the counter charge
+are equal and opposite. Hence
+Φ = Φref −e∆Mz
+ε0A
++ eqd
+ε0A,
+(S19)
+which is Eq. (3) of the main text with e = 1. The atomic dipoles ∆µi,z contain the electronic rearrangement of both
+the metal surface and the water. The partition into atomic contributions is not unique; an MLIP that predicts Φ from
+a sum over atoms learns one such partition.
+
+
+S6
+S2.
+METAL–WATER INTERFACES
+A.
+Charge conditioning
+We implement charge conditioning in LOREM and GRACE using feature-wise linear modulation (FiLM) [42], which
+transforms the descriptor features using two small neural networks γ and β that take the conditioning parameter q or
+σ = q/A as input,
+hi ←(1 + γ(q)) ⊙hi + β(q),
+(S20)
+where ⊙indicates element-wise multiplication. The work function Φ = ∂U/∂q is obtained by automatic differentiation
+in the same backward pass as the forces. The z column of the Born effective charge tensors, Z∗
+i,z = ε0A ∂Fi/∂q,
+requires an additional backward pass. For the 108 atom Pt(111)/water cell and a 0.5 fs time step, with the work
+function written every 100 steps, our LOREM-q production runs with ASE reach 3.0 ns/day (70 steps per second) on
+one NVIDIA A100.
+B.
+GRACE-RAZOR
+The response analysis in z-orientation (RAZOR) approach [29, 41] uses two backbones, one for U0 and one for Φ.
+We implement the same logic in a single GRACE backbone, which improves computational efficiency and simplifies the
+integration in the Large-scale Atomic/Molecular Massively Parallel Simulator (LAMMPS) code for molecular dynamics.
+By forming latent atomic dipoles µi from the l = 1 last-layer features and contracting them with D = (q/A)ˆz, the
+atomic contribution to the energy becomes
+Ui = U0,i + q
+Φref
+N
+−µi,z
+ε0A
+
++ 1
+2q2
+1
+C0N ,
+(S21)
+where N is the number of atoms in the cell. Summed over atoms, this recovers Eq. (5) of the main text. Forces, work
+function and Born effective charges follow from automatic differentiation. Φref is degenerate with a constant in P
+i µi,z;
+we fix it at the clean Pt(111) value of 5.75 V, and learn only C−1
+0 , initialized at the mean ∂2U/∂q2 of the training set.
+The area A is a fixed parameter of the model rather than read from the cell, because the LAMMPS interface does not
+pass the cell to the model.
+0
+10
+20
+30
+z (Å)
+30
+20
+10
+0
+e (z) (eV)
+Pt(111)
+water
+jellium
+FIG. S1. Planar-averaged potential energy of an electron, −eϕ(z), in a Pt(111)/water cell from Ref. 41 with a solvated jellium
+counter charge (GPAW-SJM), at q = −0.25 (gray) and +0.25e (black), with the vacuum level above the jellium (ψ) taken as
+zero. Part of the structure is shown on top and its scale matches the z-axis. Dashed lines mark the Fermi level ϵF = µm −eϕm
+for the two different charges. The implicit solvent is indicated by the blue shaded region; the position of the jellium is marked
+by the purple bar. The step at the cell boundary is the dipole correction.
+
+
+S7
+For the 108 atom Pt(111)/water cell and a 0.5 fs time step, with the work function written every step, the production
+runs of this work reach 5.5 ns/day (127 steps per second) on one NVIDIA A100.
+C.
+One water above Pt(111) and Pt(332)
+The structures consist of one water molecule above a four-layer Pt slab, flat Pt(111) (9.749 × 8.443 ˚A
+2) or stepped
+Pt(332) (13.200 × 8.443 ˚A
+2, one step per cell), in a cell of 34.81 ˚A along z. The water geometries are 20 gas-phase
+molecules of different dipole magnitude. For training, we create 1200 frames per surface. For each frame, we draw a
+random water geometry, give it a uniformly random orientation, and place it at a height h ∈[5, 10] ˚A above the surface,
+with the lateral position sampled from a uniform distribution. We keep the 964 frames with h ≤9 ˚A: for higher waters,
+the highest occupied orbital approaches the Fermi level at positive charge, so that electrons start to leave the water,
+an effect not expected in a typical simulation setup. We split them at random into 868 training and 96 validation
+frames per surface. For the test curves, we choose a water geometry with median dipole; on Pt(111), its dipole is
+rotated by the polar angle θ at fixed position; on Pt(332), the water is moved by x across the step at fixed dipole.
+We label the dataset with ABACUS 3.10.1 [6] in its LCAO mode, choosing settings that provide internal consistency
+but not necessarily absolute accuracy. All models are trained and tested on the same labels, so the comparison between
+the architectures does not depend on the accuracy of these settings; only the absolute work functions are not converged.
+We use PBE [55], no dispersion, SG15 ONCV [56, 57] pseudopotentials, DZP orbitals (Pt and O 7 bohr, H 6 bohr),
+a 100 Ry grid, Gaussian smearing of 0.02 Ry, and Monkhorst–Pack [52] grids of 4 × 4 × 1 (Pt(111)) and 3 × 4 × 1
+(Pt(332)). Each frame carries a charge q drawn uniformly from [−0.030, +0.025] e on Pt(111). For Pt(332), we use
+the same surface-charge density range. The counter charge −q sits on a plate 2.5 ˚A above the highest atom of all
+structures of a surface, behind which a barrier of 1.5 Ry keeps the electrons out of the vacuum; the plate and barrier
+are fixed in space. The work function is read from the planar-averaged potential in the vacuum beyond the plate. On
+a charge stencil, ∂U/∂q from the energies matches this work function to 0.5 mV, so the label Φ is the charge derivative
+of the energy label. The small basis keeps each calculation at 2–3 minutes on one node; it shifts the work function by
+a constant and changes the step effect by about 5 %, so the labels are consistent rather than converged.
+GRACE models use two layers with a 6 ˚A cutoff; LOREM uses a 5 ˚A cutoff with one message-passing step plus the
+long-range Ewald term. All are trained on energy, forces and work function. Table S3 lists the validation errors and
+the errors on the curves of Fig. 2. GRACE-RAZOR and LOREM-q fit the validation energies and forces equally well,
+but on Pt(332) the work-function error of GRACE-RAZOR is four times larger, and only LOREM-q follows the step
+at both heights.
+TABLE S3. Errors of the models in Fig. 2: RMSE on the 96 validation frames per surface, and RMSE of Φ on the curves drawn
+in Fig. 2, at h = 5 and 7 ˚A (inside and beyond the GRACE cutoff).
+validation
+curves, Φ (mV)
+surface
+model
+E (meV/atom)
+F (meV/˚A)
+Φ (mV)
+h = 5
+h = 7
+Pt(111)
+LOREM-q
+0.17
+3.5
+1.9
+3.7
+1.2
+GRACE-RAZOR
+0.14
+3.1
+2.9
+2.5
+3.2
+GRACE-q
+0.52
+46.6
+470
+76
+666
+Pt(332)
+LOREM-q
+0.10
+2.4
+1.8
+3.1
+0.9
+GRACE-RAZOR
+0.10
+2.5
+7.7
+16.4
+9.9
+GRACE-q
+0.40
+40.3
+386
+432
+667
+S3.
+PT(111)–WATER
+A.
+Training data
+The Pt(111)–water models are trained on the published data of Ref. 41: a three-layer 3 × 4 Pt(111) slab (36 Pt) with
+24 water molecules, lateral area 82.31 ˚A
+2, at bias charges |q| ≤1 e, computed with GPAW and the solvated jellium
+method (SJM) [5, 58] using PBE-D3(BJ) [51, 55, 59], Γ-point only.
+For this system, the charge response is only linear within a window of about 0.5e around the charge it was
+equilibrated at (Fig. S2a). Outside that window, electrons are deposited at or removed from states of the water
+
+
+S8
+1.5
+1
+0.5
+0
+0.5
+1
+1.5
+q (e)
+2
+4
+6
+8
+10
+SJM (V)
+qMD (e)
+1
+0.5
+0
+0.5
++1
+1
+0.5
+0
+0.5
+1
+q (e)
+4
+5
+6
+SJM (V)
+AIMD
+GRACE single-q
+GRACE-RAZOR
+LOREM-q
+1
+0.5
+0
+0.5
+1
+q (e)
+4
+5
+6
+fd (V)
+FIG. S2. Work function of the Pt(111)–water models. (a) ΦSJM of single structures from Ref. 41, each equilibrated by MD at a
+charge qMD (dots) and recomputed with GPAW-SJM at charges from −1.5 to +1.5e. The dotted line marks the highest training
+charge, +0.75 e. (b) ⟨ΦSJM⟩(q) from MD with the models trained on ΦSJM and from AIMD—the same as Fig. 3h. The work
+function of the GRACE single-q series is computed with LOREM-q. (c) ⟨Φfd⟩(q) from MD (here, two replicas only) with the
+same architectures trained on Φfd (same symbols as in b), with the AIMD converted to Φfd by subtracting the average offset
+δ(q) = ΦSJM −Φfd (Sec. S3B). At +1 e, both GRACE-RAZOR replicas and one LOREM-q replica dissociate the water and are
+excluded. Error bars: standard errors over replicas; for the AIMD, as described in Sec. S3D.
+(dielectric breakdown) [41]. For structures equilibrated at qMD = +1e, the window is centered near +0.75e, and at
++1e they already sit on the upper end of the linear region. For the models and results described in the main text, we
+therefore train and run MD only up to q ≤+0.75e.
+B.
+Work-function labels
+The data contain two work function labels for each structure. ΦSJM is the work function returned by GPAW-SJM.
+Φfd is ∂U/∂q obtained by finite differences of the energy on a charge stencil of ±0.25e, which Ref. 41 uses for its
+labels. For an energy surface U(R, q), both should be equal, but they differ by δ = ΦSJM −Φfd ≈0.3 V. A model with
+Φ = ∂U/∂q trained on ΦSJM and on the SJM energies therefore receives labels that are not exactly consistent.
+The difference is not an artifact of the finite-difference derivative. On 28 AIMD-sampled structures at q = −1
+to +1 e, we recomputed ∂U/∂q with a stencil of ±0.05 e and obtained δ = 0.28 ± 0.09V (standard deviation over
+structures), against 0.27 ± 0.08V from the ±0.25e labels of the same structures. We have not identified the origin of δ;
+it implies that a term in the GPAW-SJM energy is absent from the Kohn–Sham potential that determines the Fermi
+level. The per-charge means of δ change by only 0.03 ± 0.02V per e.
+We train the models of the main text on ΦSJM, the quantity reported by the AIMD reference. Figure S2b,c compares
+them with the same architectures trained on Φfd. For the comparison in panel c, the AIMD is converted to Φfd by
+subtracting the measured δ(q). Trained on ΦSJM, both models follow the AIMD within 0.1 V, as shown in the main
+text (Fig. 3). Trained on Φfd, both lie 0.15–0.3 V above the converted AIMD; since the two models agree closely with
+each other, this reflects an inconsistency in the data labels rather than in the architecture.
+C.
+Test errors
+Table S4 compares the models on the 395 test structures with q ≤+0.75e of Ref. 41. The LOREM-q model most
+accurately predicts the work function and Born effective charges.
+D.
+Molecular dynamics
+The MD runs use the cell of the training data, with the two bottom Pt layers fixed, periodic boundary conditions
+in x and y, and the harmonic wall on O of Ref. 41 acting from 21 ˚A. They run at 350 K with a CSVR thermostat
+
+
+S9
+TABLE S4. RMSE on the 395 structures with q ≤+0.75 e of the test set of Ref. 41. Φ errors shown against both labels, with
+the label each model was trained on in bold. Z∗: the Born effective charges along the surface normal, Z∗
+iα = Aε0 ∂Fiα/∂q, per
+component over all atoms.
+model, Φ label
+E (meV/atom)
+F (meV/˚A)
+Φfd (V)
+ΦSJM (V)
+Z∗(e)
+LOREM-q, ΦSJM
+0.55
+25.5
+0.315
+0.071
+0.014
+GRACE-RAZOR, ΦSJM
+0.47
+19.2
+0.321
+0.086
+0.019
+LOREM-q, Φfd
+0.54
+25.5
+0.086
+0.317
+0.015
+GRACE-RAZOR, Φfd
+0.44
+18.9
+0.095
+0.313
+0.019
+[54] (100 fs relaxation time) and a 0.5 fs time step: four replicas of 250 ps per charge, each started from a frame of the
+published RAZOR-qQ trajectory at that charge. GRACE runs in LAMMPS and LOREM-q in ASE. We discard the
+first 30 ps of each run and keep a frame every 100 fs.
+The AIMD reference uses GPAW-SJM with the settings of the training data and D3(BJ) forces, a time step of 1 fs
+and the same thermostat settings as described above. At each charge, we ran two 7 ps trajectories, started from frames
+of two independent MLIP trajectories, and discard the first 2 ps of each.
+Error bars of the MLIP series are standard errors over the replicas; for the AIMD, with two chains per charge, we
+use a block standard error scaled by the factor that makes block errors match the scatter between independent MLIP
+runs (1.71), or half the drift between the two halves of a chain, whichever is larger.
+E.
+GRACE single-q reference
+The single-q reference consists of nine standard two-layer GRACE models (cutoff 6 ˚A, effective cutoff at most 12 ˚A),
+one per charge from −1 to +1 e in steps of 0.25 e, trained on energy and forces only. Each is trained on 1000 to 1375
+structures at its own charge, about half of them from Ref. 41 and the rest new GPAW-SJM labels with the same
+settings as the original dadta.
+The new structures come from our MD at 400 K with previous charge-conditioned models at that charge, sampled
+every 0.5 ps to 1 ps to create a pool of candidates. From these we select frames with the maximum set coverage (MSC)
+algorithm [60] of the QUESTS package [61], applied to SOAP descriptors [62] of the interfacial O atoms computed
+with Featomic [63], and starting from the existing labels at that charge, to choose O environments least represented in
+the dataset. The descriptor vectors are normalized to have norm 1, and the kernel bandwidth parameter in QUESTS is
+set to 0.085 so that the overlap between physisorbed and chemisorbed O’s is about 0.1. Frames with a work function
+outside 2.5 < Φ < 7 V are excluded from training, as they likely exhibit dielectric breakdown. MD with the first
+single-q models showed adsorbed OH or O at negative charges, which is unphysical. We therefore ran one additional
+round of active learning, sampling the single-q trajectories in the same way.
+The production single-q MD was run with the same settings as the charge-conditioned GRACE-q models (Sec. S3D),
+with four 250 ps replicas per charge. As these models have no work-function output, the potential of the single-q series
+is computed with LOREM-q on its frames.

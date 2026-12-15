@@ -1,0 +1,1951 @@
+On Data Sets for Machine-Learned Energy
+Functions
+Valerii Andreichev, Sena Aydin, Kham Lek Chaton, Mitradip Das, Anisha Gupta,
+Raidel Martin-Barrios, Cangtao Yin and Markus Meuwly∗
+Department of Chemistry, University of Basel, Klingelbergstrasse 80, CH-4056 Basel,
+Switzerland
+E-mail: m.meuwly@unibas.ch
+Abstract
+Quantum chemical data sets are an essential ingredient for conceiving machine-
+learned energy functions. Their quality, composition, and configurational coverage are
+crucial to the reliability and transferability of the resulting models.
+This work ex-
+amines how data-set design influences the accuracy, transferability, and stability of
+machine-learned energy functions through representative examples involving conforma-
+tional sampling, reactive potential energy surfaces, condensed-phase simulations, and
+extensions across chemical space. The examples illustrate how missing configurational
+regions, inappropriate allocation of training structures, inconsistent reference energies,
+and insufficient treatment of long-range or many-body interactions can lead to models
+that perform well on conventional test sets yet fail in molecular simulations. Conversely,
+chemically informed sampling, targeted refinement, and judicious selection of electronic-
+structure methods can improve predictive reliability without requiring exhaustive data
+generation. These considerations highlight the importance of designing and validating
+quantum-chemical data sets according to the intended application, rather than exclu-
+sively relying on data-set size or conventional error metrics alone.
+1
+arXiv:2612.09861v1  [physics.chem-ph]  6 Dec 2026
+
+
+1
+Introduction
+Machine-learned potential energy surfaces (PESs) have emerged as a powerful approach for
+bridging the gap between the accuracy of electronic structure calculations and the com-
+putational efficiency required for extensive molecular dynamics simulations.1–5 By learning
+the relationship between molecular geometry and potential energy from quantum-chemical
+reference calculations, these models enable the exploration of molecular processes over time
+and length scales that would otherwise be impossible. However, the accuracy, robustness,
+and transferability of machine-learned PESs depend critically on the quality, diversity, and
+coverage of the underlying reference data. In particular, the choice of electronic structure
+method and the sampling of molecular configurations determine how reliably a model can
+describe equilibrium structures, large-amplitude motions, and regions of configuration space
+relevant to chemical reactions.5 Consequently, the generation and systematic assessment
+of quantum-chemical data sets constitute central challenges in the development of reliable
+machine-learned PESs.
+Different representation techniques and computational targets (observables) require particu-
+lar considerations when constructing such data sets. Data sets are the “bread and butter” of
+every machine-learned model. The quality, completeness, and coverage of a particular data
+set ultimately decides on the quality and utility of the trained model. For machine-learned
+energy functions (aka ML-PES, MLIP) the challenges are particularly pertinent.
+A central question addressed in this work is how the size and composition of the training set
+influence the stability of ML-driven molecular dynamics simulations. Although all datasets
+originate from the same parent ensemble, variations in the number and type of sampled con-
+figurations can lead to significant differences in model behavior. In particular, models trained
+on reduced datasets or datasets lacking specific classes of conformations may encounter re-
+gions of configuration space that are insufficiently represented during training, potentially
+2
+
+
+resulting in unphysical forces, poor extrapolation behavior, and simulation instabilities.
+Constructing reliable training datasets remains a central challenge in developing machine-
+learned potential energy surfaces (ML-PESs). Although modern machine-learning models
+can achieve excellent agreement with quantum-chemical reference data, low prediction er-
+rors on conventional test sets do not necessarily translate into accurate and stable molecular
+dynamics simulations.6,7 The predictive reliability of these models depends critically on the
+diversity and representativeness of the training configurations, particularly their coverage of
+regions of configuration space relevant to the intended simulations.8 Inadequate sampling of
+less frequently visited conformations, highly distorted geometries, or rare but dynamically
+important configurations can therefore lead to substantial errors when trajectories explore
+regions poorly represented in the training data, potentially resulting in unphysical dynamics
+or numerical instabilities.6–8
+Molecular Dynamics (MD) simulation is a powerful tool for sampling the accessible phase
+space of a molecular system and obtaining structural, thermodynamic, and dynamical ob-
+servables.9 Under the assumption of ergodicity, thermodynamic averages are estimated from
+time averages along a sufficiently long MD trajectory.10 However, an atomistic potential in-
+tended for general molecular simulation must simultaneously balance Efficiency, Accuracy,
+Scalability or Transferability “EAST”.1,11–15 Traditional force fields such as CHARMM, AM-
+BER and OPLS relies on approximate mechanistic functions often fitted on combinations of
+either ab initio or experimental data. Depending on the force-field family, parametrization
+targets have included gas-phase geometries, vibrational spectra, torsional and intermolecular
+interaction energies, electrostatic potentials, molecular volumes, densities, heats of vaporiza-
+tion, solvation properties and other condensed-phase observables.16–18 Their relatively sim-
+ple functional forms are responsible for the exceptional efficiency and scalability of classical
+MD; spatial-decomposition algorithms, for example, have enabled short-range classical MD
+3
+
+
+to scale to extremely large systems.19 A simplistic functional form of the force field makes
+the dynamics efficient and scalable, but fails miserably in accuracy and transferability. In
+conventional additive fixed-charge force fields, non-bonded electrostatics and van der Waals
+interactions are predominantly represented by pairwise-additive terms, while electronic po-
+larization is incorporated only implicitly through parametrization.20,21 Atom-centered point
+charges cannot also faithfully reproduce strongly anisotropic electron-density distributions
+such as lone pairs and σ-holes.22 The development of explicit Drude oscillators for polariza-
+tion23 and off-centered charges or multipoles for electrostatic anisotropy therefore represents
+direct attempts to overcome these limitations.24–27 Consequently, although conventional force
+fields have been remarkably successful, their standard functional forms can struggle to repre-
+sent environment-dependent polarization, electrostatic anisotropy, nonadditive many-body
+effects, and strongly configuration-dependent short-range intermolecular interactions with
+uniform accuracy across chemical environments.20,21,28 A potential solution is the introduc-
+tion of explicitly polarizable many-body contributions; another is QM/MM, which is very
+localized and often computationally demanding.29,30
+An alternative avenue is offered by Machine-learned potential energy surfaces. Beginning
+with high-dimensional neural-network potentials31 and Gaussian Approximation Potentials,32
+and followed by architectures such as SchNet,33 Deep Potential,34 NequIP,35 and MACE,36
+increasingly expressive representations have been developed to approach first-principles ac-
+curacy while retaining substantially greater computational efficiency than direct electronic-
+structure MD. A complementary strategy is a hybrid ML/MM formulation, where chemically
+demanding short- and intermediate-range interactions are described by ML while physi-
+cally appropriate long-range terms are retained analytically, with the two regimes connected
+through a smooth and differentiable partitioning or switching procedure.20
+4
+
+
+2
+Methods
+This chapter briefly summarizes common technical aspects used in the Results Section. More
+details on the kernel- and NN-based approaches can be found in previous publications.37,38
+2.1
+Reproducing Kernel Hilbert Spaces for PESs
+One powerful method to construct accurate kernel-based PESs uses reproducing kernel
+Hilbert spaces (RKHSs)37,39 The theory of reproducing kernel Hilbert spaces states that
+for N discrete training values fi = f(xi) of a function f(x) at locations xi, f(x) at arbitrary
+position x can always be approximated as a linear combination of kernel products40
+ef(x) =
+N
+X
+i=1
+ciK(x, xi)
+(1)
+Here, the ci are coefficients and K(x, x′) is the reproducing kernel of the RKHS. The coeffi-
+cients ci satisfy the linear relation
+fj =
+N
+X
+i=1
+ciKij
+(2)
+where i and j are both elements of the training set and the symmetric, positive-definite
+kernel matrix Kij = K(xi, xj). Consequently, the coefficients ci can be obtained from the
+known training values fi by solving Eq. 2 for the unknowns ci using, e.g. Cholesky decom-
+position.41 With the coefficients ci determined, the function value for an arbitrary input x
+can be calculated using Eq. 1. Derivatives of ef(x) can also be calculated analytically by
+replacing the kernel function K(x, x′) in Eq. 1 with its corresponding derivative.
+D-dimensional kernels can be written as tensor products of one-dimensional kernels k(x, x′)
+K(x, x′) =
+D
+Y
+d=1
+k(d)(x(d), x′(d))
+(3)
+5
+
+
+Also, explicit physical knowledge can be encoded in the kernel functions k(x, x′), for example
+the correct dominant asymptotic decay for long range interactions.42 Explicit radial kernels
+include the reciprocal power decay kernel43
+kn,m(x, x′) = n2x−(m+1)
+>
+B(m + 1, n)2F1
+
+−n + 1, m + 1; n + m + 1; x<
+x>
+
+(4)
+where x> and x< are the larger and smaller of x and x′, the integer n determines the
+smoothness and m controls the long-range decay (e.g. m = 5 for dispersion), B(a, b) is the
+beta function and 2F1(a, b; c; d) is the Gauss hypergeometric function.
+Related kernel-based approaches include kernel ridge regression and Gaussian process regres-
+sion,44–46 as well as symmetric gradient-domain machine learning (sGDML),4,47 which incor-
+porates molecular symmetries and force information to construct accurate, energy-conserving
+molecular force fields. More recently, hybrid architectures in which kernel functions are used
+to construct molecular descriptors for neural networks have also been developed.48,49
+2.2
+PhysNet for Training Neural Network-Based ML-PESs
+The NN-based ML-PESs in the present work were trained using the PhysNet architecture.38
+The loss function to be optimized
+L = wE
+E −Eref + wF
+3N
+N
+X
+i=1
+3
+X
+α=1
+−∂E
+∂ri,α
+−F ref
+i,α
+
++ wQ
+
+N
+X
+i=1
+qi −Qref
+ + wp
+3
+3
+X
+α=1
+
+N
+X
+i=1
+qiri,α −pref
+α
+ + Lnh.
+(5)
+included energies (Eref), forces (F ref
+i,α), the total charge (Qref), and dipole moments (pref
+α ) for
+N training structures and was minimized using the Adam optimizer,50,51 and α refers to the
+three Cartesian components of the vectorial quantities, respectively. The hyperparameters
+6
+
+
+wi i ∈{E, F, Q, p} differentially weigh the contributions to the total loss and were wE = 1,
+wF ∼52.92, wQ ∼14.39 and wp ∼27.21, respectively. Regularization of the loss function
+is controlled by the term Lnh.38 PhysNet predicts energies and fluctuating, atom-centered
+point charges whereas forces required for MD simulations are determined through backprop-
+agation.52
+PhysNet is a graph-based, message-passing NN (MPNN).53 The architecture comprises an
+input layer, several hidden layers ("modules") and one output layer. Each module in Phys-
+Net consists of an interaction block and several residual blocks to facilitate training as the
+depth of the NN increases. In the present work, 5 hidden layers were used as in previous
+work.54,55 Input to train the NN-PES are nuclear charges Z and positions R of all atoms
+of a molecule together with energies, forces and dipole moments from electronic structure
+calculations.2,38,56,57 The feature vectors which describe each atom within the local chemi-
+cal environment are iteratively refined. The components of the feature vectors, which have
+length 128 throughout this work, were randomly initialized between ±
+√
+3. As the messages
+propagate through the NN, the atomic feature vectors are refined to minimize the total loss
+function (Eq. 5).38
+3
+Results
+The following examples illustrate different challenges encountered in constructing data sets
+for machine-learned energy functions. These include sampling relevant conformational and
+reactive regions, describing different chemical environments, extending the accessible chem-
+ical space, and selecting appropriate electronic-structure methods. Rather than treating the
+number of configurations as the sole measure of data-set quality, the examples examine how
+the composition and construction of a data set affect the resulting model and its ability to
+7
+
+
+describe physically relevant properties.
+3.1
+Data Sets for Conformational Sampling
+Tripeptides are an interesting class of systems for the present purpose. On the one hand,
+they are sufficiently complex to feature effects such as formation of secondary “protein-”like
+structures, including α−and β−like motifs, i.e. helices and sheets. On the other hand, they
+are sufficiently small to still allow state-of-the art high-level quantum chemical calculations,
+e.g. at the RI-MP2 or DLPNO-CCSD(T) levels of theory. Most importantly, experimen-
+tal data for comparison is available for a number of them. To investigate these challenges
+systematically, a series of datasets was generated for cationic trialanine (cAAA), AFA, and
+AMA, which are discussed in the following.
+For the problem at hand (characterizing conformational space and infrared spectroscopy of
+tripeptides) it is important that i) the reference dataset contains sufficiently diverse struc-
+tures representative of the full [ϕ, ψ] Ramachandran map and ii) that during the MD sim-
+ulations no chemical bonds break or form. To satisfy these two criteria, the [ϕ, ψ] maps
+are determined from MD simulations using the CHARMM36 force field58 and the bonds
+involving hydrogen atoms (X-H) are softened to sample sufficiently wide ranges. The impact
+of including or excluding such configurations from the training set was therefore examined
+explicitly.
+The data sets for the three tripeptides considered - cAAA, AFA, and AMA - contain a total
+of 12’500, 25’000, and 30’000 structures, respectively. The PhysNet model was trained on
+varying numbers of reference structures which included the full data set (S-full), 75 % of the
+data (S-75), and 50 % of the data (S-50). The data sets were generated in comparable but
+not absolutely identical fashions. For all of them, MD simulations in the gas phase and in
+8
+
+
+water (TIP3P)59 were carried out using the CHARMM36m parametrization.58 Additional
+samples were generated from softened XH-bonds involving hydrogen atoms, i.e. CH, NH,
+and OH-bonds. All three models for cAAA were trained using the Asparagus software on
+CPUs.60
+Table 1: RMSE and MAE (in brackets) for energy (kcal/mol), force (kcal/mol×Å), and
+dipole moment (Debye) values for each tripeptide (cAAA, AFA, and AMA) on its own 10
+% test split. See Table S1 for test errors on the fully independent test sets.
+Tripeptide
+Model
+Energy
+Force
+Dipole Moment
+cAAA
+S-full
+0.65(0.43)
+0.98(0.64)
+0.08(0.06)
+S-75
+0.62(0.43)
+1.03(0.67)
+0.09(0.07)
+S-50
+1.01(0.71)
+1.54(1.04)
+0.12(0.09)
+AFA
+S-full
+0.56(0.42)
+0.89(0.64)
+0.08(0.07)
+S-75
+0.63(0.48)
+0.98(0.71)
+0.10(0.07)
+S-50
+0.51(0.39)
+0.84(0.60)
+0.08(0.06)
+AMA
+S-full
+–
+–
+–
+S-75
+–
+–
+–
+S-50
+–
+–
+–
+Additionally for AMA, Normal Mode Sampling (NMS) at 1000K was employed to sample
+and cover longer heavy atom–hydrogen separations. This was found necessary to avoid dis-
+sociation of the hydrogen atoms for simulations in solution. For AFA and AMA replica
+exchange simulations generated additional samples in local minima of the Ramachandran
+map. Reference energies in all cases were determined at the RI-MP2 level of theory using
+the def2-SVP basis set. All models were trained using the Asparagus software on graphical
+processing units (GPUs).60
+Cationic Ala-Ala-Ala: Trialanine (AAA) is one of the most thoroughly researched tripep-
+tides.61–73 Experimentally, the conformational ensembles were studies using multi-dimensional
+infrared (IR) spectroscopy63,69,71,72 which found conformational heterogeneity of the pep-
+tide.62 More recent MD simulations using multipolar electrostatics73 or machine-learned
+energy functions74 established that in solution a PPII conformation is preferred. This is also
+9
+
+
+consistent with a combined experimental/simulation work using Bayesian refinement.72
+Table 2: RMSE and MAE (in brackets) for energy (kcal/mol), force (kcal/mol/Å), and
+dipole moment (Debye) for the three tripeptides (cAAA, AFA, and AMA) using different
+PhysNet models. (i) Training on one region (blue) and evaluating on the other region (red),
+see Figure 1C, 2C, and 3C; (ii) including both regions in the training set.
+Tripeptide
+Training setup
+Energy
+Force
+Dipole Moment
+cAAA
+Blue region
+8.28 (6.63)
+7.88 (4.35)
+0.25 (0.19)
+Both regions
+0.52 (0.33)
+0.91 (0.55)
+0.08 (0.06)
+AFA
+Blue region
+11.45 (10.85)
+4.10 (2.42)
+0.30 (0.23)
+Both regions
+0.42 (0.30)
+0.72 (0.50)
+0.06 (0.05)
+AMA
+Blue region
+22.62 (21.73)
+5.38 (3.24)
+0.39 (0.30)
+Both regions
+0.51 (0.37)
+0.80 (0.52)
+0.08 (0.06)
+Figure 1A together with Table 1 reports the performance of the trained model on S-full.
+Over a range of ∼200 kcal/mol the MAE(E) and RMSE(E) on the test set (1250 struc-
+tures) are 0.43 and 0.65 kcal/mol, respectively, with R2 = 0.9997. Depending on the energy
+range considered, deviations for individual structures can reach 5 kcal/mol. For further re-
+finement, the most pronounced outliers can be included in another round of training. Figure
+1B together with the results from Table 2 demonstrate the need for sufficient coverage of
+conformational space. The Ramachandran map for the middle residue features a number of
+basins, including the PPII (blue) and αR (red) regions in Figure 1C. Training the ML-PES
+on the PPII structures yields RMSE(E) = 0.74 kcal/mol. Evaluating the performance on
+αR structures, not included in the training, leads to RMSE(E) = 8.28 kcal/mol, compared
+with 0.52 kcal/mol when training a model on both, PPII and αR structures.
+Ala-Phe-Ala: Ala–Phe–Ala (AFA) is a particularly interesting member of the Ala–X–Ala
+tripeptide family because the aromatic phenylalanine side chain produces a distinctly struc-
+tured conformational ensemble rather than a nearly featureless extended-chain distribution.
+Spectroscopic and NMR studies indicate that AFA in water substantially populates an in-
+verse γγ−turn, centered on Phe, while also retaining a significant extended ββ−strand
+10
+
+
+50
+25
+0
+25
+50
+75
+100
+125
+150
+Epred (kcal/mol)
+MAE = 0.43 kcal/mol
+RMSE = 0.65 kcal/mol
+R2 = 0.9997
+N = 1250
+A
+50
+0
+50
+100
+150
+Eref (kcal/mol)
+5
+0
+5
+Epred
+Eref
+(kcal/mol)
+B
+180
+90
+0
+90
+180
+ (deg)
+180
+90
+0
+90
+180
+ (deg)
+C
+10
+5
+10
+4
+10
+3
+10
+2
+fraction per 5° bin
+training set
+test set
+Figure 1: Model quality of ML-PES for cAAA. Panel A: Predicted versus reference energy
+for the 1250 test structures. The line marks perfect agreement. Panel B: Prediction error,
+Epred −Eref, versus the reference energy for the same structures. Energies (in kcal/mol)
+are relative to a reference structure (MAE = 0.43 kcal/mol, RMSE = 0.65 kcal/mol, R2 =
+0.9997). The test structures are a random 10 % of the whole dataset. Panel C: Ramachandran
+plot for the central Ala-residue (ϕ, ψ). The grey background is the whole dataset (12500
+structures), shown as the fraction of structures per 5◦× 5◦bin on a log scale. Blue points
+are the training set, the PPII and β regions (7778); red points are the test set, the αR region
+(1272).
+population; estimates of roughly 60% γγ−turn have been reported.75 Within the broader
+AXA series, AFA therefore serves as a useful model for examining how a single central
+side chain can bias backbone conformational preferences, helping to probe residue-specific
+effects in unfolded peptides, folding nucleation, and sequence-dependent structure formation.
+For the AFA tripeptide model performance as shown in Figures 2A/B is on par with that for
+cAAA. On the other hand, the Ramachandran map differs profoundly. There is considerable
+population of regions typically "forbidden" in the classical Ramachandran map compared
+11
+
+
+100
+50
+0
+50
+100
+Epred (kcal/mol)
+MAE = 0.42 kcal/mol
+RMSE = 0.56 kcal/mol
+R2 = 0.9998
+N = 2500
+A
+100
+50
+0
+50
+100
+Eref (kcal/mol)
+2.5
+0.0
+2.5
+Epred
+Eref
+(kcal/mol)
+B
+180
+90
+0
+90
+180
+ (deg)
+180
+90
+0
+90
+180
+ (deg)
+C
+10
+5
+10
+4
+10
+3
+10
+2
+fraction per 5° bin
+training set
+test set
+Figure 2: Energy prediction of the model for Ala-Phe-Ala (AFA). (A) Predicted versus
+reference energy for the 2 500 test structures. The line marks perfect agreement. (B) Pre-
+diction error, Epred −Eref, versus the reference energy for the same structures; A and B
+share the x axis. Energies are relative to a common reference and given in kcal/mol (MAE
+= 0.42 kcal/mol, RMSE = 0.56 kcal/mol, R2 = 0.9998). The test structures are a random
+10 % of the whole dataset. (C) Ramachandran plot of the central residue (ϕ, ψ). The grey
+background is the whole sampling (50 000 structures from conventional and Soft-H sampling
+in gas phase and solution), shown as the fraction of structures per 5◦× 5◦bin on a log scale.
+Blue points are the training set, the αL region (14448); red points are the test set, the αR
+region (1500).
+with cAAA. For example, the regions with ϕ ∼90◦are heavily populated which is not the
+case for AFA, see Figure 2C. Repeating the assessment for training on the blue regions but
+evaluating the model for α−helical structures (red) yields RMSE(E) = 11.45 kcal/mol, com-
+pared with 0.42 kcal/mol when both the regions are included in the training. The model
+trained on αL structures yields an RMSE(E) of 0.44 kcal/mol using 10 % of these structures
+as the test set.
+12
+
+
+Ala-Met-Ala: Ala–Met–Ala (AMA) is a useful member of the broader Ala–X–Ala tripeptide
+series because the alanine residues provide a relatively simple, common backbone environ-
+ment while the central residue Met isolates the intrinsic conformational influence of a specific
+side chain. In the context of systematic spectroscopic work of AXA peptides, methionine was
+found to populate PPII-conformations with comparable probability similar to Ala, Gly, and
+Leu, whereas other central residues showed stronger preferences for one basin or the other.76
+This makes AMA particularly valuable as an intermediate case for testing how side-chain
+chemistry biases the unfolded-state backbone ensemble.
+As a last example, AMA is considered, see Figure 3.
+As expected, the model perfor-
+mance mirrors that of the two previous examples with MAE(E) and RMSE(E) of 0.27
+and 0.39 kcal/mol, respectively. Maximum errors on test structures are usually smaller than
+2 kcal/mol, see Figure 3B. The Ramachandran map populates PPII, αL, and αR regions
+together with sampling [ϕ ∼90◦, ψ ∼45◦] (blue). Training on this region and evaluating
+αR−structures leads to RMSE(E) = 22.62 kcal/mol, compared with 0.51 kcal/mol when
+training a model on both wells on the Ramachandran map.
+For the three tripeptides considered here, datasets were generated following an established
+route allows stable MD simulations. Considering usual metrics such as RMSE or MAE for
+energies and/or forces is not sufficient for this purpose. An important aspect in the present
+case is to include not only structural coverage for the specific potential well (e.g. via NMS
+and soft hydrogen MD simulations) but also to generate a conformationally diverse ensem-
+ble, including all minima on the Ramachandran map and the TSs connecting them. One
+route to this is to using sampling techniques such as REMD which allow to more easily cross
+barriers.77
+13
+
+
+50
+0
+50
+100
+150
+Epred (kcal/mol)
+MAE = 0.27 kcal/mol
+RMSE = 0.39 kcal/mol
+R2 = 0.9999
+N = 3000
+A
+50
+0
+50
+100
+150
+Eref (kcal/mol)
+2
+0
+2
+Epred
+Eref
+(kcal/mol)
+B
+180
+90
+0
+90
+180
+ (deg)
+180
+90
+0
+90
+180
+ (deg)
+C
+10
+5
+10
+4
+10
+3
+10
+2
+fraction per 5° bin
+training set
+test set
+Figure 3: Energy prediction of the model for Ala-Met-Ala (AMA). (A) Predicted versus
+reference energy for the 3 000 test structures. The line marks perfect agreement. (B) Predic-
+tion error, Epred −Eref, versus the reference energy for the same structures; A and B share
+the x axis. Energies are relative to a common reference and given in kcal/mol (MAE(E) =
+0.27 kcal/mol, RMSE(E) = 0.39 kcal/mol, R2 = 0.9999). The test structures are a random
+10 % of the whole dataset. (C) Ramachandran plot of the central residue (ϕ, ψ). The grey
+background is the whole dataset (30000 structures, gas phase and solution), shown as the
+fraction of structures per 5◦× 5◦bin on a log scale. Wells were found by a watershed par-
+tition of the smoothed, periodic (ϕ, ψ) density. Blue points are the training set, the most
+populated well, αL (11674); red points are the test set, the αR well (2206).
+3.2
+Data Sets for Chemical Reactions
+Computer-based modeling of chemical reactions is at the heart of Chemistry. Describing
+bond breaking and bond formation requires particular care in designing suitable data sets
+and using appropriate quantum chemical methods. Capturing particular fragmentation prod-
+ucts, for example in unimolecular decomposition, necessitates the use of large grids which
+can incur considerable computational cost. Also, converging the quantum chemistry in the
+asymptotic region can be challenging and particular care has to be taken that the reference
+14
+
+
+data is “clean”. In the following, two different examples are considered: one employing a
+NN-based PES and another one using a RKHS-representation.
+Data Sets for NN-Representations: The Menshutkin reaction78,79 is an important methyl
+transfer reaction that plays an essential role in chemistry ranging from biochemical processes
+(histone methylation,80 methyltransferases81,82) to chemical synthesis.83 Methyl-transfer re-
+actions in biological systems are catalyzed by methyltransferases for which the most promi-
+nent enzymatic cofactor is S-adenosyl-L-methionine (SAM).81 SAM is derived from ATP by
+the enzyme methionine synthase84 and serves as a regulator of a variety of processes including
+DNA, tRNA, and rRNA methylation as well as immune response.85 Recently, molecular-level
+details were also investigated using dynamics simulations.86–92
+This reaction is characterized by significant charge reorganization along the reaction path:
+particularly the transition from neutral reactants to charged ionic products. In such pro-
+cesses, the reaction mechanisms in solution often differ fundamentally from those in the gas
+phase.93–95 For example, reaction rates can increase by orders of magnitude in polar media
+relative to apolar environments. Capturing these environmental effects and the long-range
+dissociation tails requires models that correctly represent the asymptotic energetics without
+suffering from truncation artifacts as the products separate.
+The primary challenge in the present case lies in properly capturing its extended dissociation
+tail, which reaches a carbon-chlorine separations up to rC−Cl = 13.0 Å. In as much as the
+data set needs to be tailored to the process of interest, internal parameters for describing the
+ML-PES need to be adapted. PhysNet models trained with default parameters and spatial
+cutoffs (e.g., 8.0 Å) suffer from severe artifacts. At these standard cutoffs, the separating
+chloride ion drops outside the radial basis and Coulomb terms. This leads to an unphysical
+flattening of the potential energy, a decrease in the magnitude of the atomic charge (from
+15
+
+
+−0.91e at 4 Å to −0.79e at 7.9 Å), and a drift in the total charge during solvated molecu-
+lar dynamics simulations, ultimately resulting in numerical instability and simulation failure.
+1
+0
+1
+2
+3
+4
+5
+ = r(C Cl)  r(C N)  [Å]
+0
+5
+10
+15
+20
+25
+30
+PMF  [kcal mol
+1]
+A
+Base model
+B3LYP/def2-SVPD
+1
+0
+1
+2
+3
+4
+5
+ = r(C Cl)  r(C N)  [Å]
+0
+5
+10
+15
+20
+25
+30 B
+Transfer-learned
+RI-MP2/aug-cc-pVTZ
+rc = 6
+rc = 8
+rc = 8*
+rc = 10
+rc = 14
+Figure 4: Free energy profiles in acetonitrile along ξ, for the base models (A) and after
+correction to RI-MP2/aug-cc-pVTZ (B). Here 8∗denotes the 8 Å radial cutoff carrying the
+16–20 Å electrostatic taper; the remaining models taper over (rc, rc + 2) Å. The barrier is
+insensitive to range at both levels, whereas the accessible extent of ξ is not: only rc = 14 Å
+reaches the solvent-separated ion pair (SSIP) for ξ > 5 Å whereas for models with shorter
+cutoffs G(ξ) terminates earlier than reaching the SSIP. The two levels differ in the depth of
+the product region rather than in the position of the barrier.
+Transfer learning (TL)54,96–98 was used to illustrate a way to generate and use data sets
+at sufficiently high levels of theory for physically meaningful modeling of the process. The
+base model was constructed at the B3LYP/def2-SVPD level of theory which was then TL
+to the RI-MP2/[aug-cc-pvTZ+aug-cc-pvTZ/C] level.
+PhysNet models were trained with
+an extended radial cutoff (14.0 Å) and modified hyperparameters compared with standard
+training. Transfer learning was restarted from the corrected Base model weights using a
+reduced batch size of 8 (compared to 32 for the Base model) over 5000 epochs, with loss
+weights distributed among energy (1.0), forces (52.91), and dipoles (27.21).
+Reference structures were generated from NMS at 300, 500, 700, and 1000 K for the monomer,
+16
+
+
+Table 3: Cutoff ladder for the base model at the B3LYP/def2-SVPD level of theory. All
+models share the training set, seed, architecture, optimiser and loss weights; only the radial
+cutoff rc and the electrostatic taper window are varied. The last two columns report the
+plateau value of the validation objective and the corresponding validation energy error.
+Model 8* uses a longer taper than model 8.
+Model
+rc (Å)
+Taper (Å)
+Epochs
+Objective
+∆E (kcal/mol)
+6
+6.0
+6–8
+2331
+0.3243
+1.65
+8
+8.0
+8–10
+3540
+0.1394
+0.68
+8∗
+8.0
+16–20
+4106
+0.1741
+0.61
+10
+10.0
+10–12
+3612
+0.1068
+0.19
+14
+14.0
+14–16
+5000
+0.0971
+0.04
+dimer and reaction path. A total of 14800 structures comprised the total data set which was
+split into training, validation and test structures. Five independent models were trained with
+different treatment of the radial cutoffs, see Table 3. For the shortest cutoff, rc = 6 Å, the
+training to reach a plateau in terms of the loss function value required 2331 epochs and the
+final value of the loss was 0.32, corresponding to a RMSE(E) = 1.65 kcal/mol. Increasing
+the radial cutoff to 8.0, 10.0, and 14.0 Å yields progressively improved models, see Table 3
+and Figure S1.
+Umbrella sampling simulations were run for the reaction in acetonitrile using all trained mod-
+els from Table 3. With increasing rc the profiles gradually converge, see Figure 4A. Notably,
+with rc = 6 Å is physically meaningless. The minimum energy at ξ = 2 Å corresponds to
+the contact ion pair (CIP) which, however, does not dissociate anymore. Next, the improved
+TL-model trained at the RI-MP2/AVTZ level of theory was used. In this case, see Figure
+4B, the barrier height for the first step lowers from ∼29 kcal/mol to ∼27 kcal/mol upon
+increasing rc but the shape of G(ξ) remains physically meaningful in all cases. More impor-
+tantly, for larger values of ξ both, the CIP and the SSIP appear along G(ξ). An important
+determinant for this improved performance is summarized in Figure 5. At the B3LYP level,
+see Figure 5A, the charge on the chloride atom decreases to qCl ∼−0.9 for ξ = 3 Å but
+increases again beyond that, which is physically meaningless. A chemically more meaningful
+17
+
+
+1
+0
+1
+2
+3
+4
+5
+ = r(C Cl)  r(C N)  [Å]
+1.0
+0.8
+0.6
+0.4
+0.2
+q(Cl)  [e]
+A
+Base model
+B3LYP/def2-SVPD
+1
+0
+1
+2
+3
+4
+5
+ = r(C Cl)  r(C N)  [Å]
+B
+Transfer-learned
+RI-MP2/aug-cc-pVTZ
+line: sampled by the model
+triangles: evaluation only
+dotted: ideal Cl
+rc = 6
+rc = 8
+rc = 8*
+rc = 10
+rc = 14
+Figure 5: Chloride charge along ξ for all ten models, evaluated on one shared set of configu-
+rations, for the base models (A) and after correction (B). Solid lines mark the region a model
+sampled itself; open triangles mark configurations it could evaluate but not generate. The
+charge is insensitive to the cutoff within either level. The corrected models descend mono-
+tonically towards the dotted ideal of −1 e, whereas the base models reverse near ξ = +2.8 Å
+and return to −0.78 e, a deficit of 0.2 e that under-binds the separating ion pair.
+behaviour is found when improving the quantum chemistry to the RI-MP2 level. In this
+case, see Figure 5B, qCl monotonically approaches the value of −1e which is the expected
+and indicates formation of the solvent separated ion pair as the charge becomes almost as
+isolated anion.
+Data Sets for Reproducing Kernel Representations: A+BC-type reactions at high transla-
+tional energy require global PESs in which all bonds can form and break. Such situations
+arise, for example, in combustion99,100 and in hypersonics.101–103 For such small molecular
+systems exquisite accuracy is often required in representing the quantum chemical reference
+data. One of the particular challenges is to describe the overall energetics correctly in the
+asymptotic region. This is, for example, the case for the O+O2 reaction system which in-
+volves ozone (O3) as an intermediate.
+18
+
+
+The sensitivity of kernel-based PES representations to the amount and distribution of ref-
+erence data has been investigated in several studies of reactive molecular systems.37,44,104,105
+Gaussian-process representations of the reactive SH2 surface, for example, showed that a
+comparatively small number of electronic-structure points can reproduce the overall PES,
+whereas considerably denser sampling is required to converge reaction probabilities.44,105
+Global RKHS representations have likewise been successfully constructed for reactive sys-
+tems such as N2O, where more than 20’000 high-level electronic-structure energies were used
+to describe multiple reaction and dissociation channels and subsequently perform quasiclassi-
+cal trajectory simulations.106 These examples illustrate that the construction of an accurate
+reactive PES depends not only on the size of the reference data set, but also on how the
+available points are distributed over the energetically and dynamically relevant regions of
+configuration space.
+The influence of reference-data quality on the resulting kernel-based representation is illus-
+trated for the O+O2 system in Figure 6. The RKHS constructed from the original ab initio
+data set, shown in Figure 6A, exhibits pronounced oscillations and unphysical energy vari-
+ations at large intermolecular separations, preventing a smooth approach to the expected
+asymptotic limit. These features highlight the sensitivity of kernel-based representations to
+the quality and energetic consistency of the reference data, particularly in the long-range
+region. By restricting the data set to a selected energy range, as shown in Figure 6B, these
+artifacts are substantially reduced, yielding a smoother representation that preserves the
+potential well and approaches the correct dissociation limit. The improvement is further
+supported by the off-grid validation shown in Figures 6C and D, where the RMSD decreases
+from 0.1660 to 0.0589 eV and r2 increases from 0.9916 to 0.9989. This comparison demon-
+strates that the inclusion of additional reference points does not necessarily improve the
+quality of a global PES, particularly when they introduce inconsistencies in the long-range
+behavior. Instead, an appropriate selection of physically consistent reference data is essential
+19
+
+
+Figure 6: Comparison of RKHS potential energy representations with ab initio data for
+the O + O2 system, computed at the MRCI+Q/aug-cc-pVQZ level of theory.107 (A, B)
+One-dimensional cuts along R using all available ab initio points and a selected subset,
+respectively. Red open squares denote ab initio energies, and solid curves show the RKHS
+interpolations. Horizontal dashed lines indicate zero energy. (C, D) Comparison of RKHS
+predictions with energies from the off-grid ab initio dataset for the fits constructed using all
+points and the selected subset, respectively. Red dashed lines indicate perfect agreement,
+ERKHS = Eab.
+for obtaining an accurate and reliable kernel-based representation.
+Additional difficulties can arise in the asymptotic regions of a PES, where subsets of ab
+initio points may approach different dissociation limits because of electronic-structure con-
+20
+
+
+vergence problems or numerical artifacts. If the correct asymptotic behavior is evident from
+reliable data, the affected region can be reconstructed by fitting the well-behaved points to
+an appropriate analytical form, such as a Morse function, and replacing or extrapolating in-
+consistent values. Isolated anomalous points are less amenable to systematic correction and
+should preferably be recomputed or replaced from evaluating an empirical fit. Regions with
+rapidly varying potentials, such as steep repulsive walls, narrow wells, or barriers, require
+particularly dense sampling. If neighboring reference configurations are too widely spaced,
+local features may be smoothed, shifted, or reproduced with incorrect depths or heights.
+Additional intermediate geometries should therefore be introduced where needed to ensure
+that the fitted representation captures both the global energetics and the local topology
+relevant to the dynamics.
+3.3
+Data Sets for Condensed Phase Simulations
+A central challenge in constructing ML-based PESs for condensed phase simulations is the
+cost and coverage of the underlying reference data. The cost of first-principles calculations
+limits the accuracy of the reference method, the size of the systems and the extent of config-
+urational sampling achievable within a given computational budget.108 Consequently, many
+widely used ML-datasets emphasize chemical diversity rather than explicit condensed-phase
+sampling. For example, ANI-1109 contains approximately 17.2 million molecular conforma-
+tions from ∼58′000 molecules evaluated at the ωB97X/6-31G(d) level, while ANI-2x/110
+extends the chemical coverage to H, C, N, O, S, F, and Cl. Similarly, MACE-OFF111 is
+trained predominantly on molecular configurations, dimers, larger QMugs molecules, sol-
+vated molecular structures, and finite water clusters.
+For ML-PESs intended for condensed phase simulation, the reference data should be con-
+structed from configurations representative of the condensed-phase ensemble itself. A po-
+tential pitfall in such sampling arises from lack of conformational and configurational cover-
+21
+
+
+Figure 7: Panel A: Correlation between explicit DLPNO-MP2 and a “Hartree-Fock plus
+correlation” treatment112 for acetoneN clusters with N = 3 to N = 20. For each cluster size,
+100 cluster structures were selected and the total cluster interaction energy was determined
+together with [∆E(n)
+HF + ∆E(1+2)
+corr ] and ∆E(1+2)
+corr
+includes monomer correlation energies and
+two-body correlation increments. All calculations were carried out using ORCA113,114 at the
+DLPNO-MP2/aug-cc-pVTZ level of theory. See also Table S2 for numerical values. Panel
+B: Full-cluster interaction energies compared with the summed dimer interaction energies
+for 100 acetone 20-mers. Blue, red, and green symbols represent ab initio, [12] ML-PES, and
+[123] ML-PES results (see text for explanations). statistical performances are RMSE/MAE
+values of 4.21/4.05, 3.23/3.02, and 3.67/3.50 kcal/mol, respectively. Solid lines show least-
+squares fits; the dashed line indicates 1:1 agreement.
+age, whereby relevant intermolecular separations, relative orientations, or high-energy close-
+contact configurations may be poorly represented in the training data. Such shortcomings
+can, a priori, be identified and mitigated through systematic analysis of the sampled config-
+urational space, for example by monitoring distributions of intermolecular distances or using
+active-learning and enhanced-sampling strategies to enrich sparsely represented regions.20
+A practical alternative is a hybrid ML/MM approach, in which intermolecular interactions
+are decomposed into a short-range contribution described by a machine-learned potential
+energy surface (ML-PES) and a long-range contribution treated explicitly using electrostatic
+interactions, as in conventional molecular mechanics force fields.20 This decomposition re-
+duces the need for extensive high-level ab initio calculations on large molecular clusters while
+22
+
+
+retaining a quantum-mechanically informed description of short-range intermolecular inter-
+actions that are particularly challenging to capture with empirical models. Furthermore,
+representing the short-range interactions in terms of molecular pairs allows the relevant
+two-body configurational space to be systematically characterized through intermolecular
+separations and relative molecular orientations.
+Generating quantum-chemical reference data for molecular clusters representative of condensed-
+phase environments can become prohibitively expensive, particularly when high levels of
+electronic structure theory are required. For example, routine calculation of cluster energies
+(without forces) for the water tetramer (H2O)4 at the CCSD(T) level of theory using large
+basis sets is already a major undertaking,115 and increasing the cluster size further makes
+this level of theory unfeasible for generating reference data for ML-PESs. Recently,112 an
+alternative route has been proposed which separates the total energy of a cluster according
+to
+EMP2
+bind = EHF
+bind + ∆Ecorr
+bind
+(6)
+with MP2 as the correlated method and
+∆Ecorr
+bind ≈
+X
+i
+∆E(1)
+i
++
+X
+i<j
+∆E(2)
+ij .
+(7)
+Since the total cluster energy is only required from an HF calculation and 1- and 2-body ener-
+gies from MP2 or other correlated methods can be computed for typical small molecules, this
+provides a feasible route to generate high-quality reference data sets for considerably larger
+clusters. Here, this approach was applied to acetonen with n ∈{3, 4, . . . , 20} at the DLPNO-
+MP2-aug-pVDZ level of theory. Figure 7A and Table S2 show that such a decomposition
+yields total cluster interaction energies to within 1 kcal/mol for all cluster sizes considered.
+Hence, this approximation enables bottom-up approaches, including hybrid ML/MM poten-
+tials trained on dimers or trimers at high-level of theory, to be benchmarked against reference
+23
+
+
+interaction energies for larger n-mer clusters.
+The explicit two-body ML-PES[12], trained on 2000 monomer and 19000 dimer data calcu-
+lated at the DLPNO-MP2 level of theory, was evaluated by comparing the summed dimer
+interaction energies S =
+190
+P
+i=1
+∆E(dimer)
+i
+with the 100 full-cluster interaction energies ∆E(20)
+i
+.
+The summed ab initio dimer energies yield an RMSE/MAE of 4.21/4.05 kcal/mol, while
+ML-PES [12] yields 3.23/3.02 kcal/mol. Adding the 100 trimer interaction energies to the
+training set of the ML-PES[12] model was further explored. This yields the ML-PES[123]
+model which includes contributions from 3-body interactions implicitly. The performance
+of this ML-PES[123] model on the same cluster structures (green squares in Figure 7B) in-
+dicates that it is on par but not better than ML-PES[12]. This is expected because only
+explicitly including 3-body interactions will further improve the model.
+3.4
+Generalizations and Extension of Chemical Space
+So far ML-PESs for individual chemical systems were discussed in the present work. While
+such models can be highly accurate, they are not applicable to even the slightest changes in
+their chemistry, e.g., replacing H↔F. Such generalizations are possible within the framework
+of "foundational models",116 including M3GNet,117 CHGNet,118 PFP,119 and eqV2.120,121
+They aim at covering wide ranges of chemical systems and are often designed for spe-
+cific chemical properties.
+For example, while eqV2 was developed for structure relax-
+ation, M3GNet targets MD simulations of small molecules, metal clusters and metal ox-
+ides adsorbed on metal surfaces.122 Such models are typically based on large dataset sizes
+(∼106 −108 structures) and feature errors in the range of ∼1 kcal mol−1 atom−1.
+One possibility to extending the applicability of an ML-PES to chemically related com-
+pounds is to retrain an existing, specialized model using additional reference data from these
+24
+
+
+compounds. This was previously explored for the β-dicarbonyl compounds malonaldehyde,
+acetoacetaldehyde, and acetylacetone.123 Here, this is done for a series of chemically related
+anti-Criegee-intermediates with formula CFnH3−nCHOO ∀n ∈{0, 1, 2, 3}.
+The ultimate
+goal is to follow unimolecular decomposition of these reactive intermediates relevant to at-
+mospheric chemistry. The full reaction pathway for the unimolecular decomposition, and
+therefore the anti-CI to dioxirane transition, has been well studied for CF3CHOO124 and
+CH3CHOO.125 In the following, the dependence of model performance using different num-
+bers of additional data for CF2HCHOO and CFH2CHOO for augmenting a base dataset,
+containing CF3CHOO and CH3CHOO, to reach an intended chemical accuracy is assessed.
+For CF2HCHOO and CFH2CHOO, the overall dataset can be generated using MD simula-
+tions, NMS, random sampling, or a combination of the same, with subsampling carried out
+using farthest point sampling (FPS).126–128 An evaluation of the models on test set metrics
+(e.g. energy), molecular properties (e.g. vibrational spectroscopy), and ensemble properties
+(e.g. thermodynamics and kinetics) allows benchmarking the minimal dataset required for
+a given chemical accuracy.
+Figure 8 presents such an example. In this case, the region around the anti-CI intermediate
+is trained with PhysNet, in which Npure and Nmix structures are considered for each “pure”
+(CH3CHOO and CF3CHOO) and “mixed” (CFH2CHOO and CF2HCHOO) system, respec-
+tively. Therefore, a dataset contains 2Npure + 2Nmix reference structures in total, where for
+each species, Npure or Nmix structures are selected from a pool of 4000 structures sampled
+with XTB MD simulations using the atomic simulation environment (ASE).129–131 The sys-
+tem was evaluated on the MAE(E) of energy for the test set and the MAE(ω) of harmonic
+frequencies. In panels A and C (Npure = Nmix = 1000), it can be observed that the per-
+formance for both metrics is comparable for both pure and mixed systems. However, with
+Nmix = 100 while keeping Npure = 1000, model accuracy is somewhat reduced accuracy for
+both energy and frequencies; see panels B and D. Therefore, there exists an optimal ratio
+25
+
+
+0.00
+0.05
+0.10
+0.15
+0.20
+CF3CHOO
+CF2HCHOO
+CFH2CHOO
+CH3CHOO
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+15.0
+CF3CHOO
+CF2HCHOO
+CFH2CHOO
+CH3CHOO
+Molecular species
+Npure = Nmix = 1000
+Npure = 1000, Nmix = 100
+| E| (kcal mol
+1)
+|
+| (cm
+1)
+A
+B
+E
+CF3CHOO
+CH3CHOO
+CF2HCHOO
+CFH2CHOO
+C
+D
+Figure 8: Performance of PhysNet on energy (panels A and B) and frequencies (panels C
+and D) for mixed dataset. In panels A and C, 1000 structures for each of the systems were
+considered in the dataset, while in panels B and D, 1000 structures for each pure system
+(CH3CHOO and CF3CHOO) and 100 structures for each mixed system (CFH2CHOO and
+CF2HCHOO) were considered. Both models were trained for 106 steps. Panel E shows the
+four chemical systems studied here.
+Nmix ≤Npure such that a given chemical accuracy in energy and frequency can be achieved.
+3.5
+Hybrid Data Sets and Mixed Electronic Structure
+The construction of a global machine-learned potential energy surface (ML-PES) for a re-
+active system presents two challenges. First, constructing a full-dimensional reactive PES
+26
+
+
+already for an 8-atom molecular system can require on the order of 105 molecular configura-
+tions. Computing reference data at sufficiently high levels of quantum chemical theory - e.g.
+CASPT2 or CCSD(T) - becomes very prohibitive or even impossible.55 Secondly, the elec-
+tronic character of the relevant species along a reaction path can change substantially, such
+that different regions in configuration space benefit from using specific quantum chemical
+methods to best describe the local electronic structure. These two challenges motivate the
+construction of a mixed electronic-structure data set in which the level of theory is adapted
+to the chemical character of individual configurations.
+The unimolecular decomposition of syn-CH3CHOO provides a representative example of
+this situation. The reaction proceeds through an initial intramolecular hydrogen-transfer
+step, in which a hydrogen atom is transferred from the carbon atom to the terminal oxygen
+atom to form CH2CHOOH, followed by O–O bond cleavage and dissociation into CH2CHO
++ OH.132,133 Analysis of typical indicators for single- versus multi-reference (SR vs. MR)
+character such as the T1−amplitude indicates that the first step is predominantly SR in
+character. On the other hand, the O–O bond dissociation develops increasing MR-character
+as the O–O bond is stretched. Thus, the different regions of the reaction require differ-
+ent electronic-structure treatments, with CCSD(T) being appropriate for the predominantly
+single-reference hydrogen-transfer region and a multi-reference method such as CASPT2 be-
+ing required as the O–O bond dissociation proceeds.
+Figure 9 compares the reaction pathway predicted by a mixed PhysNet model with the avail-
+able ab initio energies. The CCSD(T) and CASPT2 calculations provide reference energies
+for different regions of the pathway, reflecting the different electronic-structure requirements
+of the hydrogen-transfer and O–O dissociation processes, respectively. The comparison there-
+fore provides a direct assessment of whether the mixed-level training strategy yields a con-
+sistent description of the reaction pathway across these regions. In particular, the agreement
+27
+
+
+ 
+ 
+Figure 9: 1D cut Potential energy profile along the reaction coordinate for Criegee decom-
+position. The left-hand side comes from the IRC calculation, whereas the right-hand side
+comes from the scan calculation. The mixed PhysNet model is shown as a red line, while the
+ab initio energies obtained at the MP2, CCSD(T), and CASPT2 levels are represented by
+purple squares, orange triangles, and blue diamonds, respectively. Red open circles indicate
+the energies of optimized reactant, transition-state, and product structures, as well as the
+CH2CHO + OH asymptotic channel.
+between the model and the corresponding reference energies, together with the profile con-
+necting the reactant, transition state, and dissociation region, is important for evaluating
+the reliability of the resulting ML-PES.
+In the present work, an MP2-based data set is augmented through transfer learning, with
+approximately 20% of the configurations selected for higher-level calculations.54 The O–O
+distance is used as a practical criterion for selecting the electronic-structure method: config-
+urations with rOO ≤2 Å are evaluated at the CCSD(T) level, whereas configurations with
+rOO > 2 Å are evaluated using CASPT2. This partitioning is motivated by the predomi-
+28
+
+
+nantly single-reference character of the shorter-bond region and the increasing multireference
+character associated with O–O bond dissociation, consistent with previous studies of the re-
+lated HCO–OH system.134,135 The resulting data set combines MP2, CCSD(T), and CASPT2
+energies, limiting the number of computationally expensive higher-level calculations while
+accounting for the changing electronic character along the reaction pathway.
+4
+Discussion and Outlook
+With computational resources becoming increasingly affordable and machine-learned poten-
+tial energy surfaces (ML-PESs) and interatomic potentials (MLIPs) approaching DFT-level
+accuracy at a fraction of the computational cost, it is tempting to assume that virtually any
+problem in computational chemistry can, in principle, be addressed through brute-force scal-
+ing. Following this line of reasoning, one would simply generate more reference data, train
+increasingly large models, and repeat the process until the desired accuracy is achieved.
+However, increasing the volume of training data does not necessarily lead to better models,
+where “better” may refer to higher accuracy, improved transferability, greater expressivity,
+or computational efficiency. Moreover, the ability to generate massive DFT-based reference
+datasets and train models of virtually unrestricted size remains largely confined to a small
+number of research groups with access to dedicated high-performance computing infrastruc-
+ture, increasingly provided by major technology companies.
+It thus remains an open quest, how "better models" can be built routinely. Following the
+logic of the present work, there are at least three different aspects, which may also be
+combined:
+• Numerical accuracy: low energy and force errors on a held-out test set.
+• Generalizability: reliable predictions for configurations, compositions or chemistries
+29
+
+
+that were not part of the training set.
+• Stability: physically sensible, long-time, stable and energy conserving MD trajectories
+without artifacts.
+As was demonstrated here (see the tripeptide models), low energy/force errors on a test
+set do not guarantee stable MD simulations. Earlier benchmark studies have also shown
+that models with low errors in predicted energies and forces do not necessarily translate into
+accurate or stable MD simulations. This highlights the need to evaluate machine-learned
+force fields using physically meaningful dynamical and thermodynamic observables rather
+than conventional test-set metrics alone.7 A random test split drawn from the same distri-
+bution as the training data therefore says little about how a model behaves in regions that
+matter chemically: transition states, defects, interfaces, or structures corresponding to "rare
+events", to name a few.
+To illustrate the interplay between "data set size" and "model quality", it is instructive to
+consider the ANI family of ML-PESs. The original ANI-1 data set contained ∼20 million
+conformations.109,136 Its successor, ANI-1x, was built by active learning (“less is more” 3) and
+used only a fraction of that amount of data (about 5 million DFT calculations137), yet it
+was more accurate and transferable. Similarly, modern equivariant architectures such as
+NequIP35 and MACE36 reach chemical accuracy on small-molecule benchmarks with hun-
+dreds, sometimes only tens, of training structures.35,138 What counts is which configurations
+are included, not how many.
+At the other end of the scale are foundation models116 trained on huge data sets: roughly 1.5
+million structures in MPtrj,118,139 over 100 million DFT calculations in Meta’s OMat24120,121
+and OMol25,140 the latter costing on the order of billions of CPU core-hours. The resulting
+pre-trained models are, however, freely available and serve as valuable starting points to be
+fine-tuned to a specific system or to a higher level of theory with only a small number of
+30
+
+
+additional reference calculations,54,96,141 or used to generate training data for smaller, faster
+system-specific models. On the other hand, only few research groups could generate such
+data. They also inherit the limitations of their reference method (functional, basis set, spin
+treatment). Their average errors are indeed impressive: about 20 meV/atom for formation
+energies with models trained on OMat24,120,121 and total-energy errors of about 1–2 kcal/mol
+for molecules with compositions not seen in training for models trained on OMol25.140 Such
+averages, however, can hide systematic failures: universal potentials trained on MPtrj consis-
+tently underestimate energies and forces for surfaces, defects, migration barriers and phonons,
+because their training data are biased towards near-equilibrium structures141 Unless a trained
+chemist checks the model’s predictions for the system and property of interest, for example
+against reference calculations or experiment or check if the structures and produced MD
+simulations are meaningful such limitations remain hidden behind low average errors.
+In the context of the present work, every successful model needed assessments based on chem-
+ical understanding: choosing a reference level of theory adequate for the problem; knowing
+which configurations (reactive events, high-temperature distortions, solvent shells, charged
+or open-shell states) must be sampled; recognising when a “stable” trajectory is chemically
+wrong; and deciding which observables (diffusion coefficients, radial distribution functions,
+reaction barriers, spectra) actually validate a model.
+The approach which was discussed here follows such a philosophy. For the tripeptides, the
+final models were trained on smaller subsets of chosen structures. The configurations were se-
+lected using chemically informed sampling strategies, rather than relying solely on extensive,
+untargeted data generation. Such an approach ultimately allows to run stable and energy-
+conserving MD trajectories on the nanosecond time scale. In the present case and with the
+hardware available to us, training times were on the order of 5 to 10 GPU-hours, which
+is within reach of typical computational and/or experimental research groups. For "wet
+31
+
+
+lab chemists", the message is simple: a modest, well-designed data set built from chemical
+insight can provide accurate and useful models do address practical problems. Chemical un-
+derstanding and the ability to apply chemical concepts to specific problems therefore remain
+an essential human asset for the successful use of data-driven and data-centric approaches
+in chemistry and biochemistry.
+The status of machine learning-based applications to develop energy functions for molecular
+simulations is reminiscent of the increasing adoption of density functional theory in molec-
+ular chemistry during the 1990s and early 2000s.142 Improvements in exchange-correlation
+functionals, efficient implementations, and increasingly accessible quantum chemistry soft-
+ware helped transform DFT from a specialised computational method into a routine tool
+used to support experimental research. With hybrid functionals143 and user-friendly pro-
+gram packages becoming more abundant and available without having to pay for the license,
+DFT moved from a specialist method to a routine tool that experimental chemists now use
+with confidence to support their work.144 This confidence did not come from the method
+being foolproof and being "flawless", but from accumulated, community-based knowledge of
+their suitability and applicability. In other words, the scientist practicing and using DFT
+calculations learned to understand under what circumstances the methodology yielded trust-
+worthy results.145 This included, for example, particular combinations of the functional and
+basis set to choose for a given problem. Consequently, knowledge also accumulated about
+cases for which DFT was likely to fail. Equally importantly, knowledge accumulated about
+cases in which DFT was likely to fail or yield insufficiently accurate results.
+ML-PESs that are developed at present are at a comparable stage. They could become an
+everyday tool for every (organic) chemist, but only if the same kind of chemical judgment is
+built up around them. In one respect, this judgment is particularly important for ML-PESs:
+DFT-functionals are generally believed to be applicable to a wide range of molecular systems
+32
+
+
+without system-specific retraining, whereas the reliability of an ML-PES depends critically
+on the chemical environments and configurations present in its training data. Consequently,
+depending on the application in mind its domain of validity must be carefully assessed, and
+additional training data or model refinement may be required for addressing new problems.11
+Guidance through chemical insight and understanding is useful and probably indispensable
+for this step.
+Data Availability
+The codes and data for the present study are available from https://github.com/MMunibas/
+datasets upon publication.
+Acknowledgment
+The authors gratefully acknowledge financial support from the Swiss National Science Foun-
+dation through grants 200020_219779 (MM), 200021_215088 (MM), and the University of
+Basel (MM).
+S1
+
+
+Table S1: RMSE and MAE (in brackets) for energy (kcal/mol), force (kcal/mol×Å), and
+dipole moment (Debye) values for the three tripeptides (cAAA, AFA, and AMA) using
+different PhysNet models. Evaluation is performed on the corresponding common test set
+generated for each tripeptide.
+Tripeptide
+Model
+Energy
+Force
+Dipole Moment
+cAAA
+S-full
+0.68 (0.44)
+0.98 (0.64)
+0.08 (0.06)
+S-75
+0.59 (0.40)
+0.99 (0.65)
+0.09 (0.07)
+S-50
+1.27 (0.81)
+1.58 (1.07)
+0.13 (0.10)
+AFA
+S-full
+0.50 (0.37)
+0.88 (0.63)
+0.08 (0.07)
+S-75
+0.59 (0.46)
+1.02 (0.74)
+0.09 (0.07)
+S-50
+0.46 (0.35)
+0.87 (0.61)
+0.08 (0.07)
+AMA
+S-full
+0.23 (0.17)
+0.38 (0.27)
+0.05 (0.04)
+S-75
+0.26 (0.19)
+0.42 (0.29)
+0.04 (0.03)
+S-50
+0.39 (0.29)
+0.58 (0.41)
+0.70 (0.05)
+Supporting Material: On Data Sets for Machine-Learned
+Energy Functions
+S1
+Additional Figures
+References
+(1) Unke, O. T.; Chmiela, S.; Sauceda, H. E.; Gastegger, M.; Poltavsky, I.; Schütt, K. T.;
+Tkatchenko, A.; Müller, K.-R. Machine learning force fields. Chem. Rev. 2021, 121,
+10142–10186.
+(2) Käser, S.; Vazquez-Salazar, L. I.; Meuwly, M.; Töpfer, K. Neural network potentials
+for chemistry: concepts, applications and prospects. Digital Discovery 2023, 2, 28–58.
+(3) Smith, J. S.; Nebgen, B.; Lubbers, N.; Isayev, O.; Roitberg, A. E. Less Is More:
+Sampling Chemical Space with Active Learning. J. Chem. Phys. 2018, 148, 241733.
+(4) Chmiela, S.; Sauceda, H. E.; Müller, K.-R.; Tkatchenko, A. Towards exact molecular
+dynamics simulations with machine-learned force fields. Nat. Commun. 2018, 9, 3887.
+S2
+
+
+Table S2: Statistical measure energy difference between [∆E(n)
+HF + ∆E(1+2)
+corr ] and E(n)
+DLPNO−MP2
+for different cluster sizes. MAE and RMSE are in kcal/mol.
+Cluster size
+R2
+MAE
+RMSE
+3
+1.000
+0.005
+0.009
+4
+1.000
+0.017
+0.029
+5
+1.000
+0.027
+0.035
+6
+1.000
+0.041
+0.054
+7
+1.000
+0.053
+0.072
+8
+1.000
+0.075
+0.098
+9
+1.000
+0.113
+0.136
+10
+1.000
+0.133
+0.169
+11
+1.000
+0.204
+0.228
+12
+1.000
+0.218
+0.250
+13
+0.999
+0.301
+0.332
+14
+0.999
+0.374
+0.398
+15
+1.000
+0.470
+0.491
+16
+0.999
+0.603
+0.623
+17
+1.000
+0.709
+0.720
+18
+0.999
+0.817
+0.825
+20
+0.998
+0.846
+0.895
+S3
+
+
+0
+20
+40
+60
+80
+0
+20
+40
+60
+80
+predicted energy
+[kcal mol−1 atom−1]
+MAE
+1.65
+rc = 6
+0
+20
+40
+60
+80
+MAE
+0.67
+rc = 8
+0
+20
+40
+60
+80
+reference [kcal mol−1 atom−1]
+MAE
+0.61
+rc = 8*
+0
+20
+40
+60
+80
+MAE
+0.19
+rc = 10
+0
+20
+40
+60
+80
+MAE
+0.04
+rc = 14
+−500
+0
+500
+1000
+−400
+−200
+0
+200
+400
+600
+800
+1000
+predicted force
+[kcal mol−1 Å−1]
+MAE
+0.20
+−500
+0
+500
+1000
+MAE
+0.21
+−500
+0
+500
+1000
+reference [kcal mol−1 Å−1]
+MAE
+0.13
+−500
+0
+500
+1000
+MAE
+0.21
+−500
+0
+500
+1000
+MAE
+0.07
+Figure S1: Predicted against reference energies (top, per atom) and force components (bot-
+tom) on the 1850-structure validation set, for the five models of Table 3; mean absolute errors
+are inset and each row shares a common scale. Energies are referenced to each model’s own
+validation mean, absolute energies carrying a per-element bias that differs between indepen-
+dently trained models. The energy error falls by a factor of forty across the ladder while the
+force error does not.
+(5) Meuwly, M. Machine learning for chemical reactions. Chem. Rev. 2021, 121, 10218–
+10239.
+(6) Fonseca, G.; Poltavsky, I.; Vassilev-Galindo, V.; Tkatchenko, A. Improving molecular
+force fields across configurational space by combining supervised and unsupervised
+machine learning. J. Chem. Phys. 2021, 154, 124102.
+(7) Fu, X.; Wu, Z.; Wang, W.; Xie, T.; Keten, S.; Gomez-Bombarelli, R.; Jaakkola, T.
+Forces are not enough: Benchmark and critical evaluation for machine learning force
+fields with molecular simulations. Trans. Mach. Learn. Res. 2023,
+(8) Liu, Y.; He, X.; Mo, Y. Discrepancies and error evaluation metrics for machine learning
+interatomic potentials. npj Comput. Mater. 2023, 9, 174.
+(9) Thompson, A. P.; Aktulga, H. M.; Berger, R.; Bolintineanu, D. S.; Brown, W. M.;
+Crozier, P. S.; in ’t Veld, P. J.; Kohlmeyer, A.; Moore, S. G.; Nguyen, T. D.; Shan, R.;
+S4
+
+
+Stevens, M. J.; Tranchida, J.; Trott, C.; Plimpton, S. J. LAMMPS –a flexible simu-
+lation tool for particle-based materials modeling at the atomic, meso, and continuum
+scales. Comput. Phys. Commun. 2022, 271, 108171.
+(10) Allen, M. P.; Tildesley, D. J. Computer Simulation of Liquids, 2nd ed.; Oxford Uni-
+versity Press: Oxford, 2017.
+(11) Huang, B.; von Rudorff, G. F.; von Lilienfeld, O. A. The central role of density func-
+tional theory in the AI age. Science 2023, 381, 170–175.
+(12) Dauber-Osguthorpe, P.; Hagler, A. T. Biomolecular force fields: where have we been,
+where are we now, where do we need to go and how do we get there? J. Comput.-Aided
+Mol. Des. 2019, 33, 133–203.
+(13) Hagler, A. T. Force field development phase II: Relaxation of physics-based criteria. . .
+or inclusion of more rigorous physics into the representation of molecular energetics.
+J. Comput.-Aided Mol. Des. 2019, 33, 205–264.
+(14) MacKerell, A. D., Jr. Empirical force fields for biological macromolecules: overview
+and issues. J. Comput. Chem. 2004, 25, 1584–1604.
+(15) Poltavsky, I.; Tkatchenko, A. Machine learning force fields: Recent advances and
+remaining challenges. J. Phys. Chem. Lett. 2021, 12, 6551–6564.
+(16) Cornell, W. D.; Cieplak, P.; Bayly, C. I.; Gould, I. R.; Merz, K. M., Jr.; Fergu-
+son, D. M.; Spellmeyer, D. C.; Fox, T.; Caldwell, J. W.; Kollman, P. A. A second gen-
+eration force field for the simulation of proteins, nucleic acids, and organic molecules.
+J. Am. Chem. Soc. 1995, 117, 5179–5197.
+(17) Jorgensen, W. L.; Maxwell, D. S.; Tirado-Rives, J. Development and testing of the
+OPLS all-atom force field on conformational energetics and properties of organic liq-
+uids. J. Am. Chem. Soc. 1996, 118, 11225–11236.
+S5
+
+
+(18) MacKerell Jr, A. D.; Bashford, D.; Bellott, M.; Dunbrack Jr, R. L.; Evanseck, J. D.;
+Field, M. J.; Fischer, S.; Gao, J.; Guo, H.; Ha, S.; others All-atom empirical potential
+for molecular modeling and dynamics studies of proteins. J. Phys. Chem. B 1998,
+102, 3586–3616.
+(19) Plimpton, S. Fast parallel algorithms for short-range molecular dynamics. J. Comput.
+Phys. 1995, 117, 1–19.
+(20) Chaton, K. L.; Boittier, E. D.; Devereux, M.; Meuwly, M. Explicit, Machine-Learned
+Two-Body Potentials for Molecular Simulations. J. Chem. Theory Comput. 2026, 22,
+8409–8422.
+(21) Devereux, M.; Boittier, E. D.; Meuwly, M. Systematic improvement of empirical energy
+functions in the era of machine learning. J. Comput. Chem. 2024, 45, 1899–1913.
+(22) El Hage, K.; Bereau, T.; Jakobsen, S.; Meuwly, M. Impact of quadrupolar electrostatics
+on atoms adjacent to the sigma-hole in condensed-phase simulations. J. Chem. Theory
+Comput. 2016, 12, 3008–3019.
+(23) Lamoureux, G.; MacKerell, A. D., Jr.; Roux, B. A simple polarizable model of water
+based on classical Drude oscillators. J. Chem. Phys. 2003, 119, 5185–5197.
+(24) Unke, O. T.; Devereux, M.; Meuwly, M. Minimal distributed charges: Multipolar
+quality at the cost of point charge electrostatics. J. Chem. Phys. 2017, 147, 161712.
+(25) Boittier, E.; Töpfer, K.; Devereux, M.; Meuwly, M. Kernel-Based Minimal Dis-
+tributed Charges: A Conformationally Dependent ESP-Model for Molecular Simu-
+lations. J. Chem. Theory Comput. 2024, 20, 8088–8099.
+(26) Boittier, E. D.; Devereux, M.; Meuwly, M. Molecular dynamics with conformationally
+dependent, distributed charges. J. Chem. Theory Comput. 2022, 18, 7544–7554.
+S6
+
+
+(27) Boittier, E. D.; Meuwly, M. Efficient and Equivariant Prediction of Distributed
+Charges for Accurate Molecular Electrostatics. J. Chem. Theory Comput. 2026, 22,
+4532–4546.
+(28) Reddy, S. K.; Straight, S. C.; Bajaj, P.; Huy Pham, C.; Riera, M.; Moberg, D. R.;
+Morales, M. A.; Knight, C.; Götz, A. W.; Paesani, F. On the accuracy of the MB-
+pol many-body potential for water: Interaction energies, vibrational frequencies, and
+classical thermodynamic and dynamical properties from clusters to liquid water and
+ice. J. Chem. Phys. 2016, 145, 194504.
+(29) Warshel, A.; Levitt, M. Theoretical studies of enzymic reactions: dielectric, electro-
+static and steric stabilization of the carbonium ion in the reaction of lysozyme. J. Mol.
+Biol. 1976, 103, 227–249.
+(30) Maseras, F.; Morokuma, K. IMOMM: A new integrated ab initio + molecular me-
+chanics geometry optimization scheme of equilibrium structures and transition states.
+J. Comput. Chem. 1995, 16, 1170–1179.
+(31) Behler, J.;
+Parrinello, M. Generalized neural-network representation of high-
+dimensional potential-energy surfaces. Phys. Rev. Lett. 2007, 98, 146401.
+(32) Bartók, A. P.; Kondor, R.; Csányi, G. On representing chemical environments. Phys.
+Rev. B 2013, 87, 184115.
+(33) Schütt, K. T.; Kindermans, P.-J.; Sauceda, H. E.; Chmiela, S.; Tkatchenko, A.;
+Müller, K.-R. SchNet: A continuous-filter convolutional neural network for model-
+ing quantum interactions. Advances in Neural Information Processing Systems. 2017;
+pp 992–1002.
+(34) Zhang, L.; Han, J.; Wang, H.; Car, R.; E, W. Deep Potential Molecular Dynamics:
+A Scalable Model with the Accuracy of Quantum Mechanics. Phys. Rev. Lett. 2018,
+120, 143001.
+S7
+
+
+(35) Batzner, S.; Musaelian, A.; Sun, L.; Geiger, M.; Mailoa, J. P.; Kornbluth, M.; Moli-
+nari, N.; Smidt, T. E.; Kozinsky, B. E(3)-equivariant graph neural networks for data-
+efficient and accurate interatomic potentials. Nat. Commun. 2022, 13, 2453.
+(36) Batatia, I.; Kovács, D. P.; Simm, G. N. C.; Ortner, C.; Csányi, G. MACE: Higher
+Order Equivariant Message Passing Neural Networks for Fast and Accurate Force
+Fields. Advances in Neural Information Processing Systems. 2022; pp 11423–11436.
+(37) Unke, O. T.; Meuwly, M. Toolkit for the construction of reproducing kernel-based
+representations of data: Application to multidimensional potential energy surfaces. J.
+Chem. Inf. Model. 2017, 57, 1923–1931.
+(38) Unke, O. T.; Meuwly, M. PhysNet: A Neural Network for Predicting Energies, Forces,
+Dipole Moments, and Partial Charges. J. Chem. Theory Comput. 2019, 15, 3678–
+3693.
+(39) Hollebeek, T.; Ho, T.-S.; Rabitz, H. Constructing multidimensional molecular poten-
+tial energy surfaces from ab initio data. Annu. Rev. Phys. Chem. 1999, 50, 537–570.
+(40) Schölkopf, B.; Herbrich, R.; Smola, A. J. A Generalized Representer Theorem. Com-
+putational Learning Theory. Berlin, Heidelberg, 2001; pp 416–426.
+(41) Golub, G. H.; Van Loan, C. F. Matrix Computations, 4th ed.; Johns Hopkins Univer-
+sity Press: Baltimore, 2013.
+(42) Soldán, P.; Hutson, J. M. On the long-range and short-range behavior of potentials
+from reproducing kernel Hilbert space interpolation. J. Chem. Phys. 2000, 112, 4415–
+4416.
+(43) Ho, T.-S.; Rabitz, H. A general method for constructing multidimensional molecular
+potential energy surfaces from ab initio calculations. J. Chem. Phys. 1996, 104, 2584–
+2597.
+S8
+
+
+(44) Kolb, B.; Marshall, P.; Zhao, B.; Jiang, B.; Guo, H. Representing global reactive
+potential energy surfaces using Gaussian processes. J. Phys. Chem. A 2017, 121,
+2552–2557.
+(45) Wang, W.; Jing, B.-Y. Gaussian process regression: Optimality, robustness, and rela-
+tionship with kernel ridge regression. J. Mach. Learn. Res. 2022, 23, 1–67.
+(46) Belfiore, E.; Chalil, A.; Pellet-Rostaing, A.; Pérot, N.; Lyoussi, A.; Groetz, J.-E. A
+Comparative Study of Kernel Ridge Regression and Gaussian Process Regression for
+Neutron Spectrum Reconstruction with CVD Diamond Sensor. Nucl. Sci. Eng. 2027,
+201, 518–531.
+(47) Chmiela, S.; Sauceda, H. E.; Poltavsky, I.; Müller, K.-R.; Tkatchenko, A. sGDML:
+Constructing accurate and data efficient molecular force fields using machine learning.
+Comput. Phys. Commun. 2019, 240, 38–45.
+(48) Käser, S.; Koner, D.; Meuwly, M. Compact Kernel/Neural Network Representation
+for Accurate, Fast, and Global Reactive Molecular Potential Energy Surfaces. Precis.
+Chem. 2026, 4, 571–583.
+(49) Upadhyay, M.; Käser, S.; Sahoo, J.; Scribano, Y.; Meuwly, M. Reaction Dynamics of
+the H + HeH+ →He + H+
+2 System. Precis. Chem. 2025, 3, 677–688.
+(50) Kingma, D. P.; Ba, J. Adam: A Method for Stochastic Optimization. International
+Conference on Learning Representations (ICLR). San Diego, California, USA, 2015.
+(51) Reddi, S. J.; Kale, S.; Kumar, S. On the Convergence of Adam and Beyond. Interna-
+tional Conference on Learning Representations (ICLR). Vancouver, Canada, 2018.
+(52) Rumelhart, D. E.; Hinton, G. E.; Williams, R. J. Learning representations by back-
+propagating errors. Nature 1986, 323, 533–536.
+S9
+
+
+(53) Scarselli, F.; Gori, M.; Tsoi, A. C.; Hagenbuchner, M.; Monfardini, G. The Graph
+Neural Network Model. IEEE Trans. Neural Netw. 2009, 20, 61–80.
+(54) Käser, S.; Boittier, E. D.; Upadhyay, M.; Meuwly, M. Transfer Learning to CCSD(T):
+Accurate Anharmonic Frequencies from Machine Learning Models. J. Chem. Theory
+Comput. 2021, 17, 3687–3699.
+(55) Upadhyay, M.; Meuwly, M. Thermal and Vibrationally Activated Decomposition of the
+syn-CH3CHOO Criegee Intermediate. ACS Earth Space Chem. 2021, 5, 3396–3406.
+(56) Song, K.; Käser, S.; Töpfer, K.; Vazquez-Salazar, L. I.; Meuwly, M. PhysNet meets
+CHARMM: A framework for routine machine learning/molecular mechanics simula-
+tions. J. Chem. Phys. 2023, 159, 024125.
+(57) Hwang, W.; Austin, S. L.; Blondel, A.; Boittier, E. D.; Boresch, S.; Buck, M.; Buck-
+ner, J.; Caflisch, A.; Chang, H.-T.; Cheng, X.; others CHARMM at 45: Enhancements
+in Accessibility, Functionality, and Speed. J. Phys. Chem. B 2024, 128, 9976–10042.
+(58) Huang, J.; Rauscher, S.; Nawrocki, G.; Ran, T.; Feig, M.; de Groot, B. L.; Grub-
+müller, H.; MacKerell, A. D., Jr. CHARMM36m: an improved force field for folded
+and intrinsically disordered proteins. Nat. Methods 2017, 14, 71–73.
+(59) Jorgensen, W. L.; Chandrasekhar, J.; Madura, J. D.; Impey, R. W.; Klein, M. L.
+Comparison of simple potential functions for simulating liquid water. J. Chem. Phys.
+1983, 79, 926–935.
+(60) Töpfer, K.; Vazquez-Salazar, L. I.; Meuwly, M. Asparagus: A toolkit for autonomous,
+user-guided construction of machine-learned potential energy surfaces. Comput. Phys.
+Commun. 2025, 308, 109446.
+(61) Woutersen, S.; Hamm, P. Structure Determination of Trialanine in Water Using Polar-
+S10
+
+
+ization Sensitive Two-Dimensional Vibrational Spectroscopy. J. Phys. Chem. B 2000,
+104, 11316–11320.
+(62) Woutersen, S.; Pfister, R.; Hamm, P.; Mu, Y.; Kosov, D. S.; Stock, G. Peptide
+Conformational Heterogeneity Revealed from Nonlinear Vibrational Spectroscopy and
+Molecular-Dynamics Simulations. J. Chem. Phys. 2002, 117, 6833–6840.
+(63) Woutersen, S.; Mu, Y.; Stock, G.; Hamm, P. Subpicosecond conformational dynamics
+of small peptides probed by two-dimensional vibrational spectroscopy. Proc. Natl.
+Acad. Sci. U. S. A. 2001, 98, 11254–11258.
+(64) Schweitzer-Stenner, R.; Eker, F.; Huang, Q.; Griebenow, K. Dihedral Angles of Tri-
+alanine in D2O Determined by Combining FTIR and Polarized Visible Raman Spec-
+troscopy. J. Am. Chem. Soc. 2001, 123, 9628–9633.
+(65) Woutersen, S.; Hamm, P. Isotope-edited two-dimensional vibrational spectroscopy of
+trialanine in aqueous solution. J. Chem. Phys. 2001, 114, 2727–2737.
+(66) Mu, Y.; Stock, G. Conformational Dynamics of Trialanine in Water: A Molecular
+Dynamics Study. J. Phys. Chem. B 2002, 106, 5294–5301.
+(67) Graf, J.; Nguyen, P. H.; Stock, G.; Schwalbe, H. Structure and dynamics of the ho-
+mologous series of alanine peptides: a joint molecular dynamics/NMR study. J. Am.
+Chem. Soc. 2007, 129, 1179–1189.
+(68) Gorbunov, R. D.; Nguyen, P. H.; Kobus, M.; Stock, G. Quantum-classical description
+of the amide I vibrational spectrum of trialanine. J. Chem. Phys. 2007, 126, 054509.
+(69) Oh, K.-I.; Lee, K.-K.; Park, E.-K.; Yoo, D.-G.; Hwang, G.-S.; Cho, M. Circular dichro-
+ism eigenspectra of polyproline II and β-strand conformers of trialanine in water:
+Singular value decomposition analysis. Chirality 2010, 22, E186–E201.
+S11
+
+
+(70) Toal, S.; Meral, D.; Verbaro, D.; Urbanc, B.; Schweitzer-Stenner, R. pH-Independence
+of Trialanine and the Effects of Termini Blocking in Short Peptides: A Combined
+Vibrational, NMR, UVCD, and Molecular Dynamics Study. J. Phys. Chem. B 2013,
+117, 3689–3706.
+(71) Xiao, X.; Kallenbach, N.; Zhang, Y. Peptide Conformation Analysis Using an Inte-
+grated Bayesian Approach. J. Chem. Theory Comput. 2014, 10, 4152–4159.
+(72) Feng, C.-J.; Dhayalan, B.; Tokmakoff, A. Refinement of Peptide Conformational En-
+sembles by 2D IR Spectroscopy: Application to Ala–Ala–Ala. Biophys. J. 2018, 114,
+2820–2832.
+(73) Mondal, P.; Cazade, P.-A.; Das, A. K.; Bereau, T.; Meuwly, M. Multipolar Force
+Fields for Amide-I Spectroscopy from Conformational Dynamics of the Alanine Trimer.
+J. Phys. Chem. B 2021, 125, 10928–10938.
+(74) Aydin, S.; Andreichev, V.; Maragkoudakis, P.; Meuwly, M. Tripeptide dynamics from
+empirical and machine-learned energy functions. Biophys. J. 2026, 125, 4450–4461.
+(75) Motta, A.; Reches, M.; Pappalardo, L.; Andreotti, G.; Gazit, E. The preferred confor-
+mation of the tripeptide Ala-Phe-Ala in water is an inverse γ-turn: Implications for
+protein folding and drug design. Biochemistry 2005, 44, 14170–14178.
+(76) Eker, F.; Griebenow, K.; Cao, X.; Nafie, L. A.; Schweitzer-Stenner, R. Preferred pep-
+tide backbone conformations in the unfolded state revealed by the structure analysis
+of alanine-based (AXA) tripeptides in aqueous solution. Proc. Natl. Acad. Sci. U. S.
+A. 2004, 101, 10054–10059.
+(77) Sugita, Y.; Okamoto, Y. Replica-exchange molecular dynamics method for protein
+folding. Chem. Phys. Lett. 1999, 314, 141–151.
+S12
+
+
+(78) Menschutkin, N. Beiträge zur Kenntnis der Affinitätskoeffizienten der Alkylhaloide
+und der organischen Amine. Z. Phys. Chem. 1890, 5, 589–600.
+(79) Menschutkin, N. Über die Affinitätskoeffizienten der Alkylhaloide und der Amine. Z.
+Phys. Chem. 1890, 6, 41–57.
+(80) Allfrey, V. G.; Faulkner, R.; Mirsky, A. E. Acetylation and Methylation of Histones
+and Their Possible Role in the Regulation of RNA Synthesis. Proc. Natl. Acad. Sci.
+U. S. A. 1964, 51, 786–794.
+(81) Schubert, H. L.; Blumenthal, R. M.; Cheng, X. Many Paths to Methyltransfer: A
+Chronicle of Convergence. Trends Biochem. Sci. 2003, 28, 329–335.
+(82) Schmidt, T.; Schwede, T.; Meuwly, M. Computational Analysis of Methyl Transfer
+Reactions in Dengue Virus Methyltransferase. J. Phys. Chem. B 2014, 118, 5882–
+5890.
+(83) Arava, S.; Diesendruck, C. E. Strategies for the Synthesis of N-Arylammonium Salts.
+Synthesis 2017, 49, 3535–3545.
+(84) Ding, W.; Smulan, L. J.; Hou, N. S.; Taubert, S.; Watts, J. L.; Walker, A. K. S-
+Adenosylmethionine Levels Govern Innate Immunity Through Distinct Methylation-
+Dependent Pathways. Cell Metab. 2015, 22, 633–645.
+(85) Scavetta, R. D.; Thomas, C. B.; Walsh, M. A.; Szegedi, S.; Joachimiak, A.;
+Gumport, R. I.; Churchill, M. E. A. Structure of RsrI Methyltransferase, a Mem-
+ber of the N6-adenine β Class of DNA Methyltransferases. Nucleic Acids Res. 2000,
+28, 3950–3961.
+(86) Fedorov, D. G.; Nakamura, T. Free Energy Decomposition Analysis Based on the
+Fragment Molecular Orbital Method. J. Phys. Chem. Lett. 2022, 13, 1596–1601.
+S13
+
+
+(87) Snyder, R.; Kim, B.; Pan, X.; Shao, Y.; Pu, J. Facilitating Ab Initio QM/MM Free
+Energy Simulations by Gaussian Process Regression with Derivative Observations.
+Phys. Chem. Chem. Phys. 2022, 24, 25134–25143.
+(88) Turan, H. T.; Brickel, S.; Meuwly, M. Solvent Effects on the Menshutkin Reaction.
+J. Phys. Chem. B 2022, 126, 1951–1961.
+(89) Song, Z.; Liang, C.; Gong, K.; Zhao, S.; Yuan, X.; Zhang, X.; Xie, J. Harnessing
+the High Interfacial Electric Fields on Water Microdroplets to Accelerate Menshutkin
+Reactions. J. Am. Chem. Soc. 2023, 145, 26003–26008.
+(90) Anmol; Karmakar, T. Unveiling the Role of Solvent in Solution Phase Chemical Re-
+actions Using Deep Potential-Based Enhanced Sampling Simulations. J. Phys. Chem.
+Lett. 2024, 15, 9932–9938.
+(91) Liu, C.; Gao, J.; Liu, M. Tutorial on Umbrella Sampling Simulation with a Combined
+QM/MM Potential: The Potential of Mean Force for an SN2 Reaction in Water.
+J. Phys. Chem. B 2024, 128, 10506–10514.
+(92) Snyder, R.; Li, D.; Ho, T.; Kim, B.; Qazi, H.; Pan, X.; Shao, Y.; Pu, J. Enhancing
+Gaussian Process Regression-Accelerated QM/MM Free Energy Simulations Using
+Atomic Environment Descriptors. J. Chem. Phys. 2026, 164, 114111.
+(93) Castejon, H.; Wiberg, K. B. Solvent effects on methyl transfer reactions. 1. The Men-
+shutkin reaction. J. Am. Chem. Soc. 1999, 121, 2139–2146.
+(94) Warshel, A.; Weiss, R. M. An empirical valence bond approach for comparing reactions
+in solutions and in enzymes. J. Am. Chem. Soc. 1980, 102, 6218–6226.
+(95) Orr-Ewing, A. J. Perspective: Bimolecular chemical reaction dynamics in liquids.
+J. Chem. Phys. 2014, 140, 090901.
+S14
+
+
+(96) Käser, S.; Meuwly, M. Transfer Learned Potential Energy Surfaces: Accurate Anhar-
+monic Vibrational Dynamics and Dissociation Energies for the Formic Acid Monomer
+and Dimer. Phys. Chem. Chem. Phys. 2022, 24, 5269–5281.
+(97) Käser,
+S.;
+Meuwly,
+M.
+Transfer-learned
+potential
+energy
+surfaces:
+Toward
+microsecond-scale molecular dynamics simulations in the gas phase at CCSD(T) qual-
+ity. J. Chem. Phys. 2023, 158, 214301.
+(98) Käser, S.; Richardson, J. O.; Meuwly, M. Transfer Learning for Predictive Molec-
+ular Simulations: Data-Efficient Potential Energy Surfaces at CCSD(T) Accuracy.
+J. Chem. Theory Comput. 2025, 21, 6633–6643.
+(99) Hanson, R. K.; Flower, W. L.; Kruger, C. H. Determination of the rate constant for
+the reaction O + NO →N + O2. Combust. Sci. Technol. 1974, 9, 79–86.
+(100) Lindackers, D.; Burmeister, M.; Roth, P. Pertubation studies of high temperature C
+and CH reactions with N2 and NO. Symposium (International) on Combustion. 1991;
+pp 251–257.
+(101) Sarma, G. Physico-chemical modelling in hypersonic flow simulation. Progr. Aerospace
+Sci. 2000, 36, 281–349.
+(102) Knight, D.; Longo, J.; Drikakis, D.; Gaitonde, D.; Lani, A.; Nompelis, I.; Reimann, B.;
+Walpot, L. Assessment of CFD capability for prediction of hypersonic shock interac-
+tions. Progr. Aerospace Sci. 2012, 48-49, 8–26.
+(103) Boyd, I. D.; Schwartzntruber, T. E. Nonequilibrium Gas Dynamics and Molecular
+Simulation; Cambridge University Press, New York, 2017.
+(104) Wang, J.; San Vicente Veliz, J. C.; Meuwly, M. High-energy reaction dynamics of N3.
+J. Phys. Chem. A 2024, 128, 8322–8332.
+S15
+
+
+(105) Liu, Y.; Guo, H. A Gaussian process based ∆-machine learning approach to reactive
+potential energy surfaces. J. Phys. Chem. A 2023, 127, 8765–8772.
+(106) Koner, D.; San Vicente Veliz, J. C.; Bemish, R. J.; Meuwly, M. Accurate reproducing
+kernel-based potential energy surfaces for the triplet ground states of N2O and dy-
+namics for the N + NO ↔O + N2 and N2 + O →2N + O reactions. Phys. Chem.
+Chem. Phys. 2020, 22, 18488–18498.
+(107) Barrios, R. M.; Vijayakumar, A.; Wang, J.; Meuwly, M. Toward Quantitative Reaction
+Dynamics of O3. J. Phys. Chem. Lett. 2026, 17, 7371–7378.
+(108) Kulichenko, M.; Nebgen, B.; Lubbers, N.; Smith, J. S.; Barros, K.; Allen, A. E. A.;
+Habib, A.; Shinkle, E.; Fedik, N.; Li, Y. W.; Messerly, R. A.; Tretiak, S. Data Gen-
+eration for Machine Learning Interatomic Potentials and Beyond. Chem. Rev. 2024,
+124, 13681–13714.
+(109) Smith, J. S.; Isayev, O.; Roitberg, A. E. ANI-1: An Extensible Neural Network Po-
+tential with DFT Accuracy at Force Field Computational Cost. Chem. Sci. 2017, 8,
+3192–3203.
+(110) Devereux, C.; Smith, J. S.; Huddleston, K. K.; Barros, K.; Zubatyuk, R.; Isayev, O.;
+Roitberg, A. E. Extending the Applicability of the ANI Deep Learning Molecular
+Potential to Sulfur and Halogens. J. Chem. Theory Comput. 2020, 16, 4192–4202.
+(111) Kovács, D. P.; Moore, J. H.; Browning, N. J.; Batatia, I.; Horton, J. T.; Pu, Y.;
+Kapil, V.; Witt, W. C.; Magdau, I.-B.; Cole, D. J.; others MACE-OFF: Short-range
+transferable machine learning force fields for organic molecules. J. Am. Chem. Soc.
+2025, 147, 17598–17611.
+(112) Nguyen, L. H.; Xantheas, S. S. Many-Body Expansion of the MP2 Correlation Con-
+tribution to the Binding Energies of Water Clusters: A Localized Excitation Analysis.
+J. Chem. Theory Comput. 2026, 22, 9888–9900.
+S16
+
+
+(113) Neese, F. The ORCA program system. WIREs Comput. Mol. Sci. 2012, 2, 73–78.
+(114) Neese, F. Software update: the ORCA program system, version 5.0. WIREs Comput.
+Mol. Sci. 2022, 12, e1606.
+(115) Nandi, A.; Qu, C.; Houston, P. L.; Conte, R.; Yu, Q.; Bowman, J. M. A CCSD(T)-
+Based 4-Body Potential for Water. J. Phys. Chem. Lett. 2021, 12, 10318–10324.
+(116) Choi, J.; Nam, G.; Choi, J.; Jung, Y. A perspective on foundation models in chemistry.
+JACS Au 2025, 5, 1499–1518.
+(117) Chen, C.; Ong, S. P. A universal graph deep learning interatomic potential for the
+periodic table. Nat. Comput. Sci. 2022, 2, 718–728.
+(118) Deng, B.; Zhong, P.; Jun, K.; Riebesell, J.; Han, K.; Bartel, C. J.; Ceder, G. CHGNet
+as a pretrained universal neural network potential for charge-informed atomistic mod-
+elling. Nat. Mach. Intell. 2023, 5, 1031–1041.
+(119) Takamoto, S.; Shinagawa, C.; Motoki, D.; Nakago, K.; Li, W.; Kurata, I.; Watan-
+abe, T.; Yayama, Y.; Iriguchi, H.; Asano, Y.; others Towards universal neural network
+potential for material discovery applicable to arbitrary combination of 45 elements.
+Nat. Commun. 2022, 13, 2991.
+(120) Barros-Luque, L.; Shuaibi, M.; Fu, X.; Wood, B. M.; Dzamba, M.; Gao, M.; Rizvi, A.;
+Uyttendaele, M.; Zitnick, C. L.; Ulissi, Z. W. The Open Materials 2024 (OMat24)
+inorganic materials dataset and models. Nat. Comput. Sci. 2026, 6, 642–652.
+(121) Liao, Y.-L.; Wood, B.; Das, A.; Smidt, T. EquiformerV2: Improved equivariant trans-
+former for scaling to higher-degree representations. International Conference on Learn-
+ing Representations. 2024; pp 39282–39309.
+(122) Yang, C.; Wu, C.; Xie, W.; Xie, D.; Hu, P. General reactive element-based machine
+learning potentials for heterogeneous catalysis. Nat. Catal. 2025, 8, 891–904.
+S17
+
+
+(123) Käser, S.; Unke, O. T.; Meuwly, M. Reactive dynamics and spectroscopy of hydrogen
+transfer from neural network-based reactive potential energy surfaces. New J. Phys.
+2020, 22, 055002.
+(124) Yin, C.; Meuwly, M. Reaction Pathway Detection using Machine-Learned Energy
+Potentials–Decomposition of Energized CF3CHOO. arXiv preprint arXiv:2607.06380
+2026,
+(125) Das, M.; Yin, C.; Meuwly, M. Energy Flow Shapes the Decomposition Dynamics of a
+Reactive Atmospheric Intermediate. arXiv preprint arXiv:2610.21259 2026,
+(126) Gonzalez, T. F. Clustering to minimize the maximum intercluster distance. Theor.
+Comput. Sci. 1985, 38, 293–306.
+(127) Eldar, Y.; Lindenbaum, M.; Porat, M.; Zeevi, Y. Y. The farthest point strategy for
+progressive image sampling. IEEE Trans. Image Process. 1997, 6, 1305–1315.
+(128) Trestman, M.; Gugler, S.; Faber, F. A.; von Lilienfeld, O. A. Gradient guided furthest
+point sampling for robust training set selection. Mach. Learn.: Sci. Technol. 2026, 7,
+035047.
+(129) Larsen, A. H.; Mortensen, J. J.; Blomqvist, J.; Castelli, I. E.; Christensen, R.;
+Dułak, M.; Friis, J.; Groves, M. N.; Hammer, B.; Hargus, C.; others The atomic
+simulation environment – a Python library for working with atoms. J. Phys.:Condens.
+Matter 2017, 29, 273002.
+(130) Bannwarth, C.; Ehlert, S.; Grimme, S. GFN2-xTB—An accurate and broadly
+parametrized self-consistent tight-binding quantum chemical method with multipole
+electrostatics and density-dependent dispersion contributions. J. Chem. Theory Com-
+put. 2019, 15, 1652–1671.
+S18
+
+
+(131) Bannwarth, C.; Caldeweyher, E.; Ehlert, S.; Hansen, A.; Pracht, P.; Seibert, J.;
+Spicher, S.; Grimme, S. Extended tight-binding quantum chemistry methods. WIREs
+Comput. Mol. Sci. 2021, 11, e1493.
+(132) Yin, C.; Takahashi, K. How does substitution affect the unimolecular reaction rates
+of Criegee intermediates? Phys. Chem. Chem. Phys. 2017, 19, 12075–12084.
+(133) Upadhyay, M.; Töpfer, K.; Meuwly, M. Molecular Simulation for Atmospheric Reac-
+tions: Non-Equilibrium Dynamics, Roaming, and Glycolaldehyde Formation following
+Photoinduced Decomposition of syn-Acetaldehyde Oxide. J. Phys. Chem. Lett. 2024,
+15, 90–96.
+(134) Yin, C.; Käser, S.; Upadhyay, M.; Meuwly, M. Photodissociation dynamics of energized
+H2COO: Formation of molecular products. J. Chem. Phys. 2025, 163, 214305.
+(135) Yin, C.; Meuwly, M. Reaction Pathway Dynamics for Atmospheric Decomposition
+Reactions: Unimolecular Dissociation of H2COO. J. Phys. Chem. Lett. 2026, 17,
+6875–6882.
+(136) Smith, J. S.; Isayev, O.; Roitberg, A. E. ANI-1, A data set of 20 million calculated
+off-equilibrium conformations for organic molecules. Sci. Data 2017, 4, 170193.
+(137) Smith, J. S.; Zubatyuk, R.; Nebgen, B.; Lubbers, N.; Barros, K.; Roitberg, A. E.;
+Isayev, O.; Tretiak, S. The ANI-1ccx and ANI-1x data sets, coupled-cluster and density
+functional theory properties for molecules. Sci. Data 2020, 7, 134.
+(138) Kovács, D. P.; Batatia, I.; Arany, E. S.; Csányi, G. Evaluation of the MACE force field
+architecture: From medicinal chemistry to materials science. J. Chem. Phys. 2023,
+159, 044118.
+(139) Batatia, I. et al. A foundation model for atomistic materials chemistry. J. Chem. Phys.
+2025, 163, 184110.
+S19
+
+
+(140) Levine, D. S.; Shuaibi, M.; Spotte-Smith, E. W. C.; Taylor, M. G.; others The
+Open Molecules 2025 (OMol25) Dataset, Evaluations, and Models. arXiv preprint
+arXiv:2505.08762 2025,
+(141) Deng, B.; Choi, Y.; Zhong, P.; Riebesell, J.; Anand, S.; Li, Z.; Jun, K.; Persson, K. A.;
+Ceder, G. Systematic softening in universal machine learning interatomic potentials.
+npj Comput. Mater. 2025, 11, 9.
+(142) Mardirossian, N.; Head-Gordon, M. Thirty years of density functional theory in com-
+putational chemistry: an overview and extensive assessment of 200 density functionals.
+Mol. Phys. 2017, 115, 2315–2372.
+(143) Becke, A. D. Density-functional thermochemistry. III. The role of exact exchange.
+J. Chem. Phys. 1993, 98, 5648–5652.
+(144) Bursch, M.; Mewes, J.-M.; Hansen, A.; Grimme, S. Best-Practice DFT Protocols
+for Basic Molecular Computational Chemistry. Angew. Chem. Int. Ed. 2022, 61,
+e202205735.
+(145) Cohen, A. J.; Mori-Sánchez, P.; Yang, W. Insights into current limitations of density
+functional theory. Science 2008, 321, 792–794.
+S20

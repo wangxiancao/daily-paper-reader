@@ -1,0 +1,1200 @@
+Beyond Energies and Forces: Latent Representations of Foundation
+Interatomic Potentials
+Liping Liua,b,†,*, Pranoy Raya,b,†, Andrea Darùa, Hongliang Xinc,*, and Laura Gagliardia,b,*
+aDepartment of Chemistry, University of Chicago, Chicago, IL 60637, United States
+bPritzker School of Molecular Engineering, University of Chicago, Chicago, IL 60637, United States
+cDepartment of Chemical Engineering, Virginia Polytechnic Institute and State University, Blacksburg, VA
+24060, United States
+Abstract
+What do foundation machine-learned interatomic potentials learn beyond energies and
+forces? Here we investigate whether the information contained in these models can be used to
+predict properties for which they were not explicitly trained. We extract atomic embeddings
+from the energy prediction head of the Universal Model for Atoms (UMA) and use them to
+construct representations of molecules and materials without retraining the foundation model.
+Using a common strategy, we predict adsorption energies on metal surfaces, relaxed energies of
+high-entropy oxides, formation energies and bulk moduli of high-entropy alloys, and electronic
+properties and bond dissociation energies of fluorinated molecules. We also show that these
+representations complement conventional chemical and structural descriptors for predicting
+methane uptake in metal–organic frameworks. The resulting models achieve accuracy comparable
+to or better than that of models developed specifically for these systems. For high-entropy
+alloys, accurate predictions across thousands of compositions are obtained using only 100 training
+structures. Furthermore, distances between latent representations allow us to select representative
+training structures before their target properties are known, often improving prediction accuracy
+relative to random selection. These results demonstrate that the chemical information learned
+by foundation interatomic potentials can be reused to predict diverse properties and guide the
+selection of structures for subsequent calculations, reducing the need for both property-specific
+representations and additional reference data.
+Keywords: foundation interatomic potentials | latent embedding | materials representation |
+surrogate | dataset design
+Machine learning (ML) surrogate models have become a standard tool for the design and
+screening of chemicals and materials, from molecules1,2 and porous and soft materials3–6 to alloys and
+oxides7–10. Their targets range from intrinsic properties to functionalities such as the degradation of
+per- and polyfluoroalkyl substances (PFAS)11–13 and electrocatalytic activity10,14,15. Their predictive
+accuracy, however, depends strongly on the descriptors used to represent the chemical systems16.
+Many descriptors (e.g. d-band center) are designed for specific classes of materials or properties,
+limiting their transferability and requiring new feature engineering for each application16–21. More
+general structural descriptors, such as the smooth overlap of atomic positions (SOAP)22,23 and
+†L.L. and P.R. contributed equally to this work.
+*To
+whom
+correspondence
+may
+be
+addressed.
+Email:
+lipingliu@uchicago.edu,
+hxin@vt.edu,
+or
+lgagliardi@uchicago.edu.
+1
+arXiv:2612.21444v1  [cond-mat.mtrl-sci]  14 Dec 2026
+
+
+spatial correlations of a pseudo-electron density12,24, can describe a broader range of systems, but
+may be computationally demanding or sensitive to the choice of parameters25,26. Graph neural
+networks (GNNs)27,28 can learn representations directly from atomic structures, but typically require
+substantial amounts of labeled data29. Moreover, when representations are learned separately for
+each dataset, selecting informative structures for training becomes challenging. Active learning can
+reduce the number of required calculations8,10,14,30,31, but its effectiveness depends on the quality
+of the representation and the reliability of uncertainty estimates, particularly when only limited
+training data are available32,33.
+Foundation machine-learned interatomic potentials (MLIPs) offer a promising alternative. Models
+such as MACE34, Orb35,36, and the Universal Models for Atoms (UMA)37 are trained on extensive
+density functional theory (DFT) datasets covering diverse chemical environments.
+UMA, for
+example, has been trained on approximately half a billion structures, including catalytic surfaces,
+inorganic materials, molecules, molecular crystals, and reticular frameworks37–42. Beyond predicting
+energies and forces, these models learn latent representations that encode information about atomic
+environments and chemical interactions. Such representations can be extracted without retraining the
+foundation model and used as descriptors for other properties. Previous studies have demonstrated
+their potential for reducing the amount of training data required for interatomic potentials43–45 and
+predicting molecular and bulk properties46–50. However, it remains unclear how transferable these
+representations are across different classes of materials and diverse properties, and whether they
+can provide a general framework for selecting informative training structures.
+Here, we investigate these questions using latent embeddings extracted from pretrained UMA
+models as material representations. We employ a common extraction strategy based on atomic
+embeddings from the energy prediction head, which are pooled to describe the relevant chemical
+environments. We examine five systems, spanning metal surfaces, high-entropy oxides (HEOs), metal–
+organic frameworks (MOFs), refractory high-entropy alloys (RHEAs), and fluorinated molecules
+(PFAS). The target properties include adsorption energies, relaxed total energies, formation energies,
+methane uptake, mechanical properties, and molecular electronic properties. We show that these
+latent representations can be used to construct accurate surrogate models without retraining the
+foundation potential, with performance comparable to or better than that of published purpose-
+built models. The same representations can be reused to predict different properties and can
+complement conventional chemically motivated descriptors. We further demonstrate that the fixed
+latent representation space can guide the selection of training structures before their properties
+are known, reducing the amount of labeled data needed to achieve accurate predictions. These
+results establish a transferable strategy for combining foundation MLIPs with lightweight surrogate
+models and data-efficient sampling, providing a practical approach to accelerating material design
+and screening.
+Results
+Latent representations from a frozen foundation potential
+Fig. 1 summarizes our approach for extracting latent representations from pretrained UMA models
+and using them to predict materials properties. For each system, we use the UMA task head
+appropriate to its chemistry: oc20 for the Pt3M surfaces, oc22 for the HEOs, odac for the MOFs,
+omat for the RHEAs, and omol for the PFAS molecules. The features are extracted from the initial,
+unrelaxed structures for Pt3M surfaces, HEOs, and MOFs (as done in the corresponding original
+manuscripts5,10,15), and from relaxed structures for RHEAs and PFAS.
+Without modifying the pretrained model, we extract a 128-dimensional embedding vector for
+2
+
+
+Small Molecules
+local properties
+UMA
+foundation MLIP
+unrelaxed
+/relax
+frozen
+Design space
+five example systems
+Frozen foundation MLIPs
+single forward pass, no weight updates
+Latent feature extraction
+tap → select atoms → mean-pool
+Rapid Screening
+property prediction with ML surrogates 
+Energy head, per atom
+forward hook
+energy_block[0]
+128-dim vector per atom
+select atoms → mean-pool
+top two metal layers / all atoms
+→
+one vector / structure
+input
+E
+Same features
+Ground Truth
+Prediction
+ML surrogates
+Catalysts/MOFs
+Adsorption of atoms/molecules
+N
+High-Entropy Materials
+Formation energy/bulk modulus
+Functionality / property
+Training-set selection via
+latent representation distances
+reused for every target
+Fig. 1. Latent representation from a frozen foundation interatomic potential. One extraction
+recipe is applied to five systems in three classes (left): N adsorption on Pt3M(100) surfaces and CH4 uptake
+in metal–organic frameworks (MOFs); high-entropy oxides (HEOs) and refractory high-entropy alloys; and
+fluorinated molecules (PFAS). Distances in this fixed representation space can be used to select training sets
+for ML surrogates, and the same features are reused for every target of a dataset.
+each atom from the first layer of the energy prediction head. These atomic features are then
+averaged over selected atoms to obtain a fixed-length representation of each structure. For HEOs,
+MOFs, RHEAs, and PFAS, the averaging includes all atoms. For Pt3M surfaces, the topmost and
+subsurface metal layers are averaged separately, and the resulting vectors are concatenated to retain
+the information of both layers.
+The resulting latent representations are used as inputs to lightweight ML models for predicting
+different materials properties. Because the representations are independent of the target property
+labels, they can also be used to select informative training structures before the corresponding
+calculations are performed. In particular, clustering and distance-based sampling can identify
+representative structures across the latent representation space, reducing the amount of training
+data required. The same representations can subsequently be reused to predict multiple properties
+without retraining the foundation model.
+To examine the information contained in these latent representations, we first projected the
+latent representations of all five systems, all extracted with the UMA-omat, into two dimensions
+by principal component analysis (PCA) followed by t-distributed stochastic neighbor embedding
+(t-SNE)51. The structures separate into distinct groups according to material system, and 98.9% of
+the ten nearest neighbors of each structure belong to the same system (SI Appendix, Fig. S1). Thus,
+the latent representations distinguish chemically different materials without any property-specific
+training. We then performed PCA for each dataset separately (SI Appendix, Figs. S4, S10, S13
+and S17). The first two principal components explain 59–60% of the variance for the Pt3M(100)
+surfaces, 68% for the HEOs, 67% for the MOFs, 76% and 82% for the four- and seven-component
+RHEAs, and 61% for PFAS. The targets vary systematically across the projections for the surfaces
+and for the RHEAs (SI Appendix, Figs. S4 and S17); the HEOs form two separated clusters, and the
+energy varies along the first principal component (SI Appendix, Fig. S10). For the MOFs and PFAS,
+3
+
+
+the trends are less clearly defined, consistent with their lower prediction accuracy (SI Appendix,
+Figs. S13 and S17). Although these projections provide only a qualitative picture, they illustrate
+how the latent representations organize chemically diverse structures and motivate their use for
+property prediction and training-set selection.
+N binding on Pt3M(100)
+We first investigated whether latent representations extracted from bare metal surfaces can predict
+adsorption energies without explicitly including the adsorbate. We consider *N binding at bridge
+and hollow sites on Pt3M(100) alloys, two descriptors previously used to guide the design of
+catalysts for electrochemical ammonia oxidation15. The dataset contains 510 bridge-site and 375
+hollow-site *N binding energies associated with 505 distinct bare surfaces. For each surface, the
+latent representations of the topmost (L1) and subsurface (L2) metal layers are averaged separately
+and concatenated into a 256-dimensional descriptor. Gaussian process regression (GPR) models are
+trained independently for the two adsorption sites, with data splits grouped by surface identity.
+Using representations extracted from the unrelaxed bare surfaces, GPR predicts *N binding
+energies with mean absolute errors (MAEs) of 0.118 and 0.140 eV for the bridge and hollow sites,
+respectively, corresponding to R2 values of 0.948 and 0.937 (Fig. 2a,b and Table 1).
+Similar
+accuracies are obtained with five-fold cross-validation (MAEs of 0.115 and 0.133 eV), demonstrating
+the robustness of the predictions. GPR also outperforms XGBoost and random forest models using
+the same descriptors (Table 1 and SI Appendix, Section S2).
+We next examine how the predicted adsorption energies depend on the structural information
+retained in the latent representations. Using UMA-relaxed rather than unrelaxed surfaces, or
+extracting representations from different layers of the energy prediction head, produces only modest
+changes in accuracy (SI Appendix, Figs. S5 and S6). In contrast, L2 contains information that
+L1 alone does not. Removing L2 from the descriptors raises the MAE of the 80/20 split from
+0.118 to 0.135 eV at the bridge site and from 0.140 to 0.150 eV at the hollow site (SI Appendix,
+Fig. S7); in 5-fold cross-validation, the increase is 0.021 and 0.013 eV, respectively (SI Appendix,
+Fig. S5). Finally, we replaced the oc20 task head with omat, odac and omol, keeping all other
+settings fixed (SI Appendix, Table S4). Although the resulting features differ substantially, the
+validation MAE changes by at most about 0.02 eV: oc20 remains among the most accurate at the
+bridge site (validation MAE 0.118 eV), whereas omat reduces the hollow-site MAE from 0.140 to
+0.119 eV, a gain confirmed by 5-fold cross-validation. This robustness is expected, because all task
+heads share a single energy prediction head; the task head only conditions the backbone, so each
+task head encodes the same structural information.
+Finally, we investigate whether the latent representation space can guide the selection of training
+structures. For hollow-site adsorption, selecting 200 structures by k-means clustering reduces the
+MAE to 0.094 eV, compared with 0.146 eV for random selection at the same training-set size. For
+bridge-site adsorption, the corresponding MAE is 0.118 eV, comparable to that obtained with the
+larger training set. Across the training-set sizes investigated, k-means generally provides the most
+consistent performance (SI Appendix, Fig. S8). The hollow-site accuracy (0.094 eV) approaches
+that of the previously reported, purpose-built GNN (0.086 eV)15, while requiring only a lightweight
+regression model. These results demonstrate that latent representations of bare metal surfaces
+provide informative descriptors of adsorption energetics and can support data-efficient training of
+surrogate models.
+4
+
+
+−5.6
+−4.8
+−4.0
+−3.2
+DFT ΔEN (eV)
+−5.6
+−4.8
+−4.0
+−3.2
+PR ΔEN (eV)
+MAE 0.118 eV
+R2 +0.9483
+RMSE 0.204 eV
+Pt12Cr3Pd
+Training (408)
+Validation (102)
+−6
+−5
+−4
+−3
+DFT ΔEN (eV)
+−6
+−5
+−4
+−3
+GPR ΔEN (eV)
+MAE 0.14 eV
+R2 +0.9369
+RMSE 0.216 eV
+Pt7Re8Cr
+Training (300)
+Validation (75)
+Bridge N Binding Energy – unrelaxed, GPR (n = 510)
+Hollow N Binding Energy – unrelaxed, GPR (n = 375)
+0.0
+0.8
+1.6
+2.4
+3.2
+GCMC CH4 uptake (mmol g−1)
+0.0
+0.8
+1.6
+2.4
+3.2
+XGBoost CH4 uptake (mmol g−1)
+Test MAE 0.0924 mmol g−1
+Test R2 +0.8504
+Test RMSE 0.167 mmol g−1
+Training (10421)
+Validation (1954)
+Test (652)
+CH4 Uptake – XGBoost
+,
+ 
+UMA all + paper descriptors (n = 13027)
+−5.67
+−5.66
+−5.65
+−5.64
+−5.63
+DFT energy (eV/atom)
+−5.67
+−5.66
+−5.65
+−5.64
+−5.63
+GPR energy (eV/atom)
+MAE 1.29 meV/atom
+R2 +0.9209
+RMSE 1.65 meV/atom
+Test MAE 1.47 meV/atom
+Dataset (2908)
+Test (300)
+Energy per Atom – GPR, 10-fold CV (n = 2908)
+G
+(a)
+(b)
+(c)
+(d)
+Fig. 2. The prediction of materials’ functionality using latent representations. a, b, *N binding
+energy on Pt3M(100). GPR predictions against DFT for bridge (left, n = 510) and hollow (right, n = 375) sites,
+with the distribution of DFT values above each panel. Representations are the UMA (oc20, energy_block[0])
+latent vectors of the unrelaxed bare surface, mean-pooled separately over the topmost (L1) and subsurface
+(L2) metal layers and concatenated (256 dimensions). Circles: training; triangles: validation, from a single
+80/20 split grouped by surface. The largest validation error at each site is labeled. c, Relaxed energy per
+atom of HEOs: GPR out-of-fold predictions from 10-fold cross-validation for the 2,908 dataset structures
+(triangles) and the mean of the ten fold models for the 300-structure test set of the source study (squares).
+Axes in eV/atom; errors in meV/atom (MAE, R2 and RMSE refer to the 2,908 structures). d, CH4 uptake in
+MOFs (mmol g−1): XGBoost on the latent representations and the paper descriptors (Zeo++ and Mordred
+descriptors of the source study), random 80:15:5 split of the source study (circles, training; triangles, validation;
+squares, test, 652 structures).
+5
+
+
+Table 1. Regressor comparison on the unrelaxed bare surfaces, standard 80/20 split. Same split
+and models as SI Appendix, Fig. S2; metrics on the validation rows (training MAE for reference). Split was
+grouped by surface. XGBoost and RF hyperparameters were tuned in an inner grouped 3-fold split of the
+training rows.
+Site (train/val)
+Model
+MAE (eV)
+RMSE (eV)
+R2
+Train MAE (eV)
+Bridge (408/102)
+GPR
+0.118
+0.204
+0.948
+0.057
+XGBoost
+0.172
+0.314
+0.878
+0.012
+RF
+0.180
+0.298
+0.890
+0.064
+Hollow (300/75)
+GPR
+0.140
+0.216
+0.937
+0.043
+XGBoost
+0.187
+0.245
+0.919
+0.048
+RF
+0.190
+0.253
+0.914
+0.081
+From surfaces to functional materials: oxides and reticular frameworks
+We next investigate whether the same recipe can be applied to properties of more complex mate-
+rials, considering high-entropy oxides (HEOs) and methane uptake in metal–organic frameworks
+(MOFs). These systems present different challenges: HEOs exhibit substantial compositional and
+configurational diversity, whereas the uptake of methane in MOFs depends on both the chemical
+composition and the pore environment. In both cases, latent representations are extracted from the
+initial, unrelaxed structures, allowing us to predict properties of the relaxed or equilibrium systems
+without performing geometry optimizations.
+For HEOs, we consider 2,908 structures containing 130–132 atoms, with DFT energies calculated
+for relaxed geometries10, which were computed with DFT settings similar to those of the oc22
+dataset52. Direct UMA-oc22 predictions from the unrelaxed geometries yield a mean absolute
+error (MAE) of 20.5 meV/atom on the independent test set of 300 structures.
+Relaxing the
+structures with UMA reduces the MAE to 3.41 meV/atom, but requires an additional geometry
+optimization. In contrast, Gaussian process regression (GPR) using latent representations extracted
+from the unrelaxed structures achieves a test MAE of 1.47 meV/atom (Table 2, Fig. 2c; SI Appendix,
+Section S3), approaching the accuracy of the purpose-built GNN reported in ref10 (1.22 meV/atom).
+Thus, the latent representations contain information that can be used to predict relaxed energies
+more accurately than direct UMA-oc22 calculations, without explicitly relaxing the structures.
+We then consider methane uptake in MOFs, using a dataset of 13,027 structures with adsorption
+capacities from grand-canonical Monte Carlo simulations at 298 K and 1 bar5. Latent representations
+alone provide moderate predictive accuracy, with R2 values of 0.63 and 0.67 using GPR and XGBoost,
+respectively. Combining these representations with conventional pore descriptors (Zeo++ in the
+source paper5) substantially improves the predictions, increasing R2 to 0.80 and 0.82. The best
+performance is obtained by combining the latent representations with both pore and linker descriptors
+from the source paper5, yielding R2 = 0.850 and MAE = 0.092 mmol g−1 with XGBoost (Table 2,
+Fig. 2d), surpassing the reported R2 = 0.821 and MAE = 0.100 mmol g−1. These results indicate that
+the latent representations capture adsorption-relevant information that complements conventional
+descriptors that explicitly characterize pore geometry and linker chemistry.
+Finally, we examine the effect of training-set selection on prediction accuracy. For HEOs,
+selecting 1,000 structures by active learning yields an MAE of 1.40 meV/atom, close to that obtained
+using 2,326 training structures (SI Appendix, Fig. S11). For MOFs, the prediction error continues to
+decrease as the training set grows to 8,000 structures, and k-means clustering outperforms random
+selection at every training-set size (SI Appendix, Fig. S14 and SI Appendix, Table S8). With 8,000
+6
+
+
+Table 2. Prediction accuracy for functional materials. For the HEOs, the MAE (meV/atom) is
+evaluated on the 300-structure test set of the source study, and the GPR prediction is the mean of ten models
+from 10-fold cross-validation grouped by geometry. For the MOFs, the target is CH4 uptake (mmol g−1). GPR
+is evaluated on a held-out 20% split grouped by framework, while XGBoost is evaluated on the 652-structure
+test set of the random 80:15:5 split of the source study. Paper descriptors denotes the Zeo++ and Mordred
+descriptors of the source study.
+System
+Model
+Descriptors
+MAE
+R2
+HEO
+UMA direct (unrelaxed)
+—
+20.5
+< 0
+UMA relaxed (relaxed)
+—
+3.41
+0.437
+GPR (10-fold ensemble)
+Latent representations
+1.47
+0.887
+GNN of ref. 10
+—
+1.22
+0.921
+MOF
+GPR
+Latent representations
+0.156
+0.627
+GPR
+Latent representations + Zeo++
+0.107
+0.796
+XGBoost
+Latent representations
+0.155
+0.674
+XGBoost
+Latent representations + Zeo++
+0.104
+0.822
+XGBoost
+Latent representations + paper descriptors
+0.092
+0.850
+XGBoost of ref. 5
+Paper descriptors
+0.100
+0.821
+structures selected by k-means, XGBoost on the latent representations alone reaches an MAE
+of 0.104 mmol g−1, comparable to the source study (0.100 mmol g−1)5. The MAE of the best
+model reaches 0.058 mmol g−1, about 40% below the published value (SI Appendix, Table S8). The
+higher data requirements for MOFs may reflect the complexity of adsorption, which requires both
+structural and chemical information not fully captured by the latent representations. Specifically,
+only 1.6% of MOFs from the database5 exhibit methane uptakes above 2 mmol g−1; such structures
+are mainly hypothetical, with only one such framework validated experimentally53. This limits
+the representation of high-uptake materials in the training data. These results demonstrate that
+latent representations can provide accurate descriptors for complex materials, either alone or, more
+effectively, in combination with chemically motivated descriptors, while enabling more efficient
+selection of training structures.
+Data-efficient prediction of RHEA properties
+We next investigate the amount of training data required to predict the properties of refractory
+high-entropy alloys (RHEAs), for which the large compositional and configurational spaces make
+systematic exploration with DFT particularly challenging. We consider two datasets from ref. 24:
+D4, comprising 6,545 special quasirandom structures (SQS)54 in the Al–Nb–Ti–Zr system, with
+bulk moduli and formation energies, and D7, comprising 12,012 SQS in the Mo–Nb–Ta–Ti–V–W–Zr
+system, with bulk moduli. For each training-set size n, we train a GPR model on n randomly
+selected structures and evaluate its performance on the remaining N −n structures. We tested n
+from 10 to 1,000.
+Fig. 3 and Table 4 show the results. Using only 100 training structures (one random draw,
+seed 42), corresponding to 1.5% of D4 and 0.8% of D7, we obtain R2 values of 0.993 for the bulk
+modulus and formation energy of D4 and 0.997 for the bulk modulus of D7 (Fig. 3 and Table 4).
+The corresponding MAEs are 0.79 GPa, 0.74 eV/cell, and 1.22 GPa, respectively. Increasing the
+training set to 1,000 structures further reduces these errors to 0.61 GPa, 0.35 eV/cell, and 0.79 GPa,
+respectively (SI Appendix, Table S9). Despite its larger compositional space and greater number of
+7
+
+
+Table 3. Low-data accuracy on D4 by descriptor class. GPR with AL on the full D4 pool, tested
+on all remaining structures. Values other than this work are from ref. 24, where the composition-only
+descriptor (MAGPIE17, three principal components) and the pseudo-density were run in an identical pipeline.
+NMAE = 100 % × MAE/|¯y| for all rows (Methods), with |¯y| = 110.70 GPa (bulk modulus) and 20.31 eV/cell
+(formation energy); ref. 24 normalizes by the target range, so its NMAE values were recomputed on this
+basis. —, not reported.
+Target
+Descriptor
+ntrain
+MAE
+NMAE (%)
+R2
+Bulk modulus
+Composition (MAGPIE)
+30
+> 1.93b
+> 1.75
+—
+(GPa)
+Converged charge density
+≈26
+≈1.93b
+≈1.75
+—
+Pseudo-density
+10
+1.50
+1.35
+0.98
+Pseudo-density, cross-compositiona
+30
+2.31b
+2.09
+0.808
+Latent representations (this work)
+10
+3.86
+3.49
+0.893
+Latent representations (this work)
+30
+2.00
+1.81
+0.969
+Alloy formation energy
+Pseudo-density
+18
+1.19
+5.86
+0.99
+(eV/cell)
+Latent representations (this work)
+18
+2.77
+13.64
+0.916
+Latent representations (this work)
+100
+0.83
+4.09
+0.995
+aTrained on Al+Nb-rich compositions, tested on the disjoint Ti+Zr-rich subset.
+bDerived from the published NMAE (MAE/range) with the D4 bulk-modulus range of 96.69 GPa.
+constituent elements, the seven-component system achieves predictive accuracy comparable to that
+of the four-component system at the same training-set size. Five independent random selections at
+each training-set size confirm the robustness of these trends (Fig. 3 and SI Appendix, Figs. S18 and
+S19).
+At small training-set sizes, the model underestimates bulk moduli above approximately 270
+GPa for W-, Mo-, and Ta-rich compositions, which are sparsely represented in D7. This system-
+atic deviation decreases as the training set grows and is absent for the random 80/20 split (SI
+Appendix, Fig. S16), illustrating the importance of adequately sampling less populated regions of
+the compositional space.
+Compared with the purpose-built pseudo-density descriptor of ref. 24, the UMA latent represen-
+tations yield more accurate predictions for the conventional 80/20 split of D4 (Table 4), although
+the pseudo-density descriptor performs better in the limit of very small training sets (Table 3). The
+advantage of the latent representations is that they require no descriptor development specific to
+the alloy system and that the same representation can be used to predict both mechanical and ener-
+getic properties. These results demonstrate that pretrained latent representations enable accurate
+interpolation across large compositional spaces with a limited number of reference calculations.
+Training set selection in a fixed latent space
+An important advantage of pretrained latent representations is that they can be obtained for an entire
+design space before the target properties are known. We investigate whether these representations
+can guide the selection of informative training structures by comparing four strategies: random
+selection, uncertainty-driven active learning (AL), farthest-point sampling (FPS), and k-means
+clustering. While AL requires property labels at each iteration, FPS and k-means rely exclusively on
+distances in the latent representation space and can therefore be used before reference calculations.
+Each stochastic strategy is repeated five times at each training-set size. Fig. 4 and SI Appendix,
+Tables S11 and S14 summarize the performance of these strategies for the three RHEA and three
+PFAS properties.
+For the RHEAs, the choice of sampling strategy primarily affects prediction accuracy at small
+8
+
+
+Fig. 3. Data-efficient prediction of disordered-alloy properties. a, b, Test RMSE versus training
+size n; each point is the mean over five random draws and the error bar is one standard deviation. a, Bulk
+modulus for the four-component (D4, red) and seven-component (D7, orange) alloys, overlaid. b, D4 alloy
+formation energy (blue). c, Test R2 versus n for all three targets on a common axis, with parity plots of
+prediction against ground truth for the three targets at n = 300 inset. All three targets exceed R2 = 0.99 by
+n = 300, and D7 bulk modulus is learned as accurately as the smaller D4 space despite its larger size and
+higher component count. The test set is every structure not drawn for training.
+9
+
+
+training-set sizes. With 100 training structures, k-means reduces the prediction errors relative
+to random selection for all three properties. FPS and AL also improve predictions in several
+cases, although their performance is less consistent. In particular, FPS yields a substantially larger
+normalized mean absolute error (NMAE) for the bulk modulus of the seven-component alloys (17.6%
+compared with 0.97% for random selection), despite performing well at larger training-set sizes.
+Beyond approximately 300 training structures, the differences among the four strategies become
+small, suggesting that the relevant regions of the alloy representation space are adequately sampled.
+The choice of sampling strategy also has a pronounced effect on the prediction of molecular
+properties. We consider a dataset of 13,117 per- and polyfluoroalkyl substances (PFAS) compiled by
+Ray et al.12, of which 13,115 yield latent representations. The same 128-dimensional representation
+of each molecule is used to predict three properties: the HOMO–LUMO gap and static polarizability
+calculated at the PM6 level (6,923 molecules each), and the C–F bond dissociation energy (BDE)
+calculated at the B3LYP/def2-SV(P) level on PM6 geometries (509 molecules). For the HOMO–
+LUMO gap and polarizability of PFAS molecules, AL and FPS generally perform poorly at small
+training-set sizes. Both strategies tend to select structures in sparsely populated regions of the
+representation space, potentially at the expense of representing more densely populated regions. In
+contrast, k-means selects representative structures from different regions of the representation space
+and consistently improves predictions relative to random selection for training sets containing 300 or
+more structures. With 1,000 training structures, k-means reduces the NMAE from 3.63% to 3.46%
+for the HOMO–LUMO gap and from 6.45% to 5.71% for polarizability. For C–F bond dissociation
+energies, both AL and k-means improve predictions across all training-set sizes investigated.
+Across the six properties considered, k-means provides the most consistent performance, although
+its advantage over random selection depends on the target property and training-set size. Because
+each strategy is evaluated on the structures remaining after training-set selection, the test sets are
+not identical, and differences in prediction errors may partly reflect differences in their distributions.
+Nevertheless, these results suggest that representative sampling of a pretrained latent space provides
+an effective starting point for constructing surrogate models. An attractive aspect of this approach
+is that training structures can be selected independently of the target property labels, allowing
+reference calculations to be performed in parallel and the same latent representations to be reused
+for multiple properties.
+One embedding, several molecular properties
+We next investigate whether a single molecular representation can be used to predict properties
+that probe different aspects of electronic structure. With 1,000 training molecules, GPR yields
+test R2 values of 0.943 for polarizability and 0.828 for the HOMO–LUMO gap, with MAEs of 8.19
+Bohr3 and 0.38 eV, respectively. For BDE, an R2 of 0.816 and an MAE of 0.046 eV are obtained
+with 300 training molecules (Table 4, SI Appendix, Figs. S20–S21). Using a grouped 70/30 split,
+the R2 values reach 0.943, 0.885, and 0.894 for polarizability, the HOMO–LUMO gap, and BDE,
+respectively. Compared with the property-specific models reported in the original studies, the
+latent representations yield competitive predictions, particularly for BDE (Table 4). The molecular
+properties generally require more training data than the alloy properties, suggesting differences in
+how effectively the respective target properties are encoded in the latent representations.
+The ability to predict these three properties from the same representation is particularly
+interesting given their different physical origins. Polarizability describes the electronic response
+of a molecule to an electric field and depends strongly on molecular size. Mean pooling does not
+explicitly retain molecular size, which may limit further improvements in predictive accuracy. The
+HOMO–LUMO gap, although not a direct training target of the foundation potential, is predicted
+10
+
+
+Fig. 4. Training-set selection for RHEA and PFAS in a fixed latent representation space. Test
+NMAE versus training size for random selection, uncertainty-driven active learning (AL), farthest-point
+sampling (FPS), and k-means. Random, AL and k-means are drawn as boxes over five repeats, while FPS
+is deterministic and shown as a single marker. a–c, Disordered alloys: a, D4 bulk modulus; b, D4 alloy
+formation energy; c, D7 bulk modulus, on a broken vertical axis that retains the FPS outlier at n = 100
+(≈17.6%). d–f, Small molecules: d, HOMO–LUMO gap; e, polarizability; f, bond dissociation energy. The
+molecular splits are grouped on geometry so that duplicate structures never straddle the train–test boundary.
+A single legend applies to all panels. The four strategies converge as n grows, so the choice of strategy matters
+mainly at the smallest budgets, where k-means is the most consistent across targets.
+11
+
+
+Table 4. GPR accuracy on latent representations and comparison with the source studies. Top:
+training structures are drawn at random (one draw per n, seed 42); the test set is every remaining structure;
+N is the number of labeled structures. Bottom: full-data splits against the purpose-built models of the source
+studies, the pseudo-density GPR of ref. 24 (RHEAs) and the spatial-correlation GPR (polarizability) and
+graph-feature random forest (BDE) of ref. 12 (PFAS). MAE in the units of the top block; —, not reported.
+NMAE is given in SI Appendix, Tables S9 and S12.
+n = 100
+n = 1,000a
+Dataset
+Target
+Unit
+N
+MAE
+R2
+MAE
+R2
+RHEA D4
+Bulk modulus
+GPa
+6,545
+0.79
+0.993
+0.61
+0.996
+RHEA D4
+Alloy formation energy
+eV/cell
+6,545
+0.74
+0.993
+0.35
+0.998
+RHEA D7
+Bulk modulus
+GPa
+12,012
+1.22
+0.997
+0.79
+0.999
+PFAS
+HOMO–LUMO gap
+eV
+6,923
+0.72
+0.483
+0.38
+0.828
+PFAS
+Polarizability
+Bohr3
+6,923
+22.7
+0.690
+8.19
+0.943
+PFAS
+BDE
+eV
+509
+0.078
+0.656
+0.046
+0.816
+This work
+Published
+Dataset
+Target
+Split
+ntrain
+MAE
+R2
+MAE
+R2
+RHEA D4
+Bulk modulus
+random 80/20
+5,236
+0.69
+0.996
+1.41
+0.98
+RHEA D4
+Alloy formation energy
+random 80/20
+5,236
+0.33
+0.998
+1.23
+0.97
+RHEA D7
+Bulk modulus
+random 80/20
+9,609
+0.58
+0.999
+—b
+—
+PFAS
+HOMO–LUMO gap
+grouped 70/30
+4,847
+0.27
+0.885
+—
+—
+PFAS
+Polarizability
+grouped 70/30
+4,847
+11.4
+0.943
+9.20c
+0.92
+PFAS
+BDE
+grouped 70/30
+355
+0.040
+0.894
+0.070
+0.87
+aFor BDE, the largest training size is n = 300 (209 test molecules).
+bReported only as transfer from D4 (NMAE 2.87–5.54% after adding 20 D7 labels) 24.
+cDifferent set of 626 PFAS (532 training, 94 test molecules) 11,12.
+with considerable accuracy, suggesting that the latent representations retain information about the
+molecular electronic environment. Finally, the prediction of C–F BDEs is notable because bond
+dissociation is a local chemical process, whereas the representation is obtained by averaging over all
+atoms in the molecule.
+These observations suggest that representations learned by foundation interatomic potentials
+contain information relevant to molecular properties beyond their original training objectives.
+Further improvements may be achieved by adapting the pooling strategy to the physical nature of
+the target property, for example, by explicitly incorporating molecular size for extensive properties
+or retaining local atomic environments for bond-specific properties.
+Discussion
+Our results demonstrate that latent representations extracted from pretrained foundation MLIPs
+can be used to predict diverse chemical and materials properties without retraining the foundation
+model. A common extraction strategy yields accurate surrogate models for catalytic surfaces,
+high-entropy oxides, metal–organic frameworks, refractory high-entropy alloys, and fluorinated
+molecules. Particularly noteworthy is the prediction of molecular properties such as the HOMO–
+LUMO gap and polarizability and functionality such as methane uptake, which suggests that the
+representations encode information about chemical environments beyond that required for energy
+12
+
+
+and force predictions. Furthermore, the results for high-entropy oxides demonstrate that supervised
+learning on latent representations of unrelaxed structures can yield more accurate predictions of
+relaxed DFT energies than direct application of the foundation potential.
+The effectiveness of these representations depends on the physical nature of the target property
+and how atomic embeddings are combined. For N binding on alloy surfaces, combining the topmost
+and subsurface representations provides improved prediction accuracy. For methane uptake in MOFs,
+latent representations complement conventional descriptors of pore geometry and linker chemistry.
+For molecular properties, mean pooling does not explicitly preserve information about molecular
+size or distinguish individual chemical bonds, which may affect the prediction of polarizabilities and
+bond dissociation energies, respectively. These observations motivate the development of pooling
+strategies and the incorporation of complementary descriptors based on the physics of the property
+of interest.
+The availability of latent representations without target property labels offers an opportunity to
+design data-efficient training sets. Among the sampling strategies investigated, k-means clustering
+provides the most consistent performance, suggesting that balancing diversity and representativeness
+can be more effective than preferentially sampling sparsely populated regions. The advantage
+depends on the system, target property, and training-set size. Comparisons between sampling
+strategies should also account for the fact that their test sets are not identical.
+In practical
+applications, label-free selection enables the initial reference calculations to be performed in parallel,
+followed by expansion of the training set through uncertainty-driven approaches or training of
+purpose-built models if needed.
+The present study focuses on representations extracted from one family of foundation potentials.
+It will be interesting to investigate how the architecture, training data, training objectives, and
+prediction accuracy of different foundation models influence the information encoded in their
+latent spaces.
+Moreover, while our results establish the effectiveness of these representations
+for interpolation across large design spaces, their ability to generalize to previously unexplored
+compositions and chemical environments remains an open question. By separating the curation of
+chemical representations from the learning of individual target properties, latent representations
+from foundation models offer a route toward more transferable and data-efficient strategies for
+computational materials discovery.
+Materials and Methods
+Foundation model and representation extraction
+Representations were extracted with the LER package (Latent Embeddings as Representations;
+https://github.com/liping-ai4cat/latent-embeddings-as-representations), built on
+fairchem-core 2.16.055, PyTorch 2.8.056 and ASE 3.2757. The UMA checkpoints were uma-s-1p1
+(surfaces, MOFs, and RHEAs), uma-s-1p2p1 (HEOs), and uma-m-1p1 (PFAS)37. The small model
+uma-s-1p1 was used by default. The HEOs require the oc22 task head, which first became available
+in the 1.2 release, so their features were extracted with uma-s-1p2p1. For the PFAS molecules, we
+used the medium model uma-m-1p1, which achieves higher energy and force accuracy than the small
+model on the OMol25 benchmarks37 and is therefore better suited to structural relaxation before
+feature extraction.
+A forward hook on output_heads["energyandforcehead"].head.energy_block[0] records
+a 128-dimensional vector per atom.
+The UMA energy head is a multilayer neural network,
+Linear(128→128)-SiLU-Linear(128→128)-SiLU-Linear(128→1); energy_block[0] is the input layer
+of the energy prediction head, and its output is pooled over the selected atoms. For the Pt3M(100)
+13
+
+
+surfaces, atoms were selected by their ASE layer tags rather than by a height threshold, because
+relaxed top layers buckle by up to 0.74 Å. No parameter of the UMA models is updated. The UMA
+checkpoint and task head used for each system are summarized in SI Appendix, Table S1.
+Structural relaxation
+Structures were relaxed with the UMA model used for extraction37 and the LBFGS optimizer (force
+threshold 0.05 eV Å−1, at most 200 steps). The RHEA and PFAS features were extracted from
+the relaxed structures. The Pt3M, HEO and MOF features were extracted from the unrelaxed
+structures; the Pt3M and HEO relaxations described below were used only for the relaxed-surface
+ablation and the UMA-relaxed baseline. RHEA structures were relaxed in cell and positions with
+the omat task head; for D7, 12,000 of 12,012 structures converged. PFAS molecules were relaxed
+in positions only with the omol task head. Total charge and spin multiplicity were set explicitly
+for every molecule, using the annotations in the source files (charge 0: 12,401; −1: 642; −2: 74;
+multiplicity 1: 11,981; 2: 1,136). The Pt3M(100) surfaces were relaxed with the oc20 task head
+without N adsorbates, with the bottom two layers fixed. The HEO surfaces were relaxed with the
+oc22 task head, with all non-H atoms below z = 3.7 Å fixed.
+Datasets
+Pt3M(100). Data from ref. 15, computed with the DFT settings reported therein; M ∈{Sc, V,
+Cr, Mn, Fe, Co, Ni, Cu, Zn, Nb, Mo, Ru, Rh, Pd, Ag, Hf, Ta, W, Re, Os, Ir, Au, Cd, Tc}, the
+transition metals tabulated in that study. Each surface is modeled as a 2×2 cell with four metal
+layers; each labeled row contains N co-adsorbed with OH. The 885 labeled rows (510 bridge and 375
+hollow N binding energies) correspond to 505 unique bare surfaces (504 for the bridge rows and 316
+for the hollow rows). The representations describe the bare surface with the adsorbates removed, so
+rows that share a surface share a feature vector; all splits were therefore grouped by surface.
+HEOs. Data from ref. 10: 2,908 surface models of (111)-terminated spinel high-entropy oxides
+with 130–132 atoms (*, *O, *OH intermediates), labeled with the DFT total energy of the relaxed
+structure, computed with the DFT settings reported therein. As in the source study, the target
+in meV/atom is predicted from the initial (unrelaxed) structure. The 300-structure test set of the
+source study was used only for testing. All splits were grouped on the geometry identifier of the
+source data, which gives 2,902 groups for the 2,908 structures.
+MOFs. The dataset of ref. 5: 13,027 MOFs, each built from a single organic linker and a single
+metal node, with CH4 uptakes (mmol g−1) from grand-canonical Monte Carlo simulations at 298 K
+and 1 bar reported in that study. The source study also provides 23 pore descriptors computed with
+Zeo++58 (probe radius 1.86 Å) and linker descriptors computed with Mordred59. We use these as
+provided, with missing values replaced by the median and constant columns removed. Structures
+that differ only in their symmetry variant belong to the same framework, so the GPR splits were
+grouped by framework (11,193 frameworks), while the XGBoost comparison uses the random 80:15:5
+split (random state 21) of the source study.
+RHEA. D4 (Al–Nb–Ti–Zr, 6,545 SQS) and D7 (Mo–Nb–Ta–Ti–V–W–Zr, 12,012 SQS) from ref. 24.
+Ground-truth bulk moduli and formation energies are the converged-DFT values of that study. The
+alloy datasets contain no duplicate structures, so their splits were not grouped.
+PFAS. 13,117 structures compiled from the EPA/ERDC and literature datasets of refs. 11,12
+(HOMO–LUMO gap and polarizability at PM6; C–F BDE at B3LYP/def2-SV(P)); the labeled
+subsets are listed in SI Appendix, Table S2. BDE values were converted from kcal mol−1 to eV
+(1 kcal mol−1 = 0.0433641 eV). Because a small fraction of molecular geometries recur across the
+14
+
+
+source databases, all small-molecule train–test splits (size sweeps, strategy comparison, and 70/30
+benchmark) were grouped on geometry identity, defined as the hash of the UMA feature vector
+rounded to three decimal places, so that duplicate geometries are assigned exclusively to training or
+to test. This yields 11,983 unique geometries over the 13,117 rows.
+Projection of the representation space
+For the cross-system map, energy_block[0] representations of all five systems were extracted with
+uma-s-1p1 and the omat task head and mean-pooled over all atoms, from the unrelaxed Pt3M(100),
+HEO and MOF structures and the relaxed RHEA and PFAS structures (48,112 structures). The 128-
+dimensional vectors were standardized over all structures, reduced by PCA to 16 components (99.6%
+of the variance) and embedded in two dimensions by t-SNE51 (perplexity 30, PCA initialization,
+random state 42), both implemented in scikit-learn60. Separation was quantified on balanced
+samples (500 structures per system, 20 repeats) by the fraction of the ten nearest neighbors in the
+map that belong to the same system and by the silhouette score61.
+Regression models
+We used exact GPR implemented in GPyTorch62, with a constant mean, a scaled squared-exponential
+kernel with automatic relevance determination (one length scale per feature dimension)63,64 and
+a Gaussian likelihood. Hyperparameters were fitted by maximizing the exact marginal likelihood
+with Adam65 (learning rate 0.1, 200 iterations). Targets were standardized on each training set,
+and representations with a scaler fitted on all structures of each dataset; this uses no labels and
+reflects the screening setting, in which the full design space is known in advance. As baselines, we
+used random forest66 (scikit-learn60) and XGBoost67 for Pt3M(100), tuned by grid search in an
+inner 3-fold split grouped by surface, and XGBoost with the published hyperparameters and split
+of ref. 5 for the MOFs. All splits were grouped as described in Datasets. We used a single 80/20
+split and cross-validation with out-of-fold predictions pooled over all structures (5 and 10 folds
+for Pt3M(100); 10 folds for the HEOs, whose external test set was predicted by the mean of the
+ten fold models). Paired differences between models were assessed with 95% bootstrap confidence
+intervals68 (10,000 resamples) and the Wilcoxon signed-rank test69.
+Training-set selection
+Random: n structures drawn uniformly; five draws per n for the strategy comparison and for the
+learning curves of Fig. 3. The values in Table 4 and SI Appendix, Tables S9 and S12 are from one
+draw per n (seed 42). Active learning 30: starting from four random structures, a GPR is refitted
+and the structures with the largest predictive standard deviation among the unlabelled pool are
+added, in batches of ⌈(n −4)/25⌉(25 acquisition rounds in total, rather than one structure per
+round), until n are held. Each stochastic strategy (random, active learning, k-means) was repeated
+five times per budget with distinct seeds; farthest-point sampling is deterministic and run once. FPS
+and k-means: farthest-point sampling70 and k-means clustering71 as implemented in the divsel
+function of the Diversity-Selection package72, applied to the scaled representations with L2
+normalization and squared Euclidean distances; for k-means, the structure closest to each of the n
+centroids is selected. All strategies were evaluated on every unselected structure.
+15
+
+
+Error metrics
+We report the mean absolute error (MAE), the root mean square error (RMSE), and the coefficient
+of determination (R2) on the test set. The normalized MAE is defined as NMAE = 100 %×MAE/|¯y|,
+where ¯y is the mean of the test targets. NMAE depends on the offset of the target and is not
+comparable between targets; we use it only to compare methods on the same target. For the surface
+dataset, paired per-example differences were tested with the Wilcoxon signed-rank test.
+Data, Materials, and Software Availability
+The latent representations, trained surrogate models, and computational results generated in
+this study are publicly available in a Zenodo repository: 10.5281/zenodo.25078338. The package
+for extracting UMA latent embeddings of materials is publicly available on GitHub: https:
+//github.com/liping-ai4cat/latent-embeddings-as-representations.
+Author contributions
+L.L. conceived the study. L.L. developed the computational workflow. L.L. and P.R. performed all
+simulations and analysis. L.G. supervised the study and acquired funding. All authors reviewed,
+edited, and approved the manuscript.
+Competing interests
+The authors declare no competing interests.
+Acknowledgments
+This work was primarily supported by the Center for Advanced Materials for Environmental Solutions
+(CAMES) under grant number 300001407 (L.L. and L.G.) and the Center for Organic Battery
+Innovation (COBI) (P.R. and L.G.), funded by the Institute for Climate and Sustainable Growth at
+the University of Chicago. This material is based also upon work partially supported by the U.S.
+DOE, Office of Basic Energy Sciences, Division of Chemical Sciences, Geosciences, and Biosciences
+under Award Number USDOE/DE-SC0023382. The computational resources were provided by
+the University of Chicago’s Research Computing Center (RCC), the NVIDIA Brev platform via
+the NVIDIA academic grant program, and the National Energy Research Scientific Computing
+Center (NERSC), a DOE Office of Science User Facility supported by the Office of Science of the
+U.S. Department of Energy under Contract No. DE-AC02-05CH11231. H.X. acknowledges the
+support from the U.S. Department of Energy, Office of Basic Energy Sciences, under Contract No.
+DE-SC0023323. We thank Aniruddha Seal and Ankit Mathanker for constructive comments and
+discussions. We acknowledge the use of Claude Opus 5.5 (Anthropic) in developing and implementing
+the agentic workflow presented in this work. Claude was also used to assist with the preparation
+and editing of the manuscript. All scientific results and conclusions were reviewed and validated by
+the authors, who take full responsibility for the content of this work.
+16
+
+
+References
+[1] Rafael Gómez-Bombarelli, Jorge Aguilera-Iparraguirre, Timothy D. Hirzel, et al. Design of
+efficient molecular organic light-emitting diodes by a high-throughput virtual screening and
+experimental approach. Nat. Mater., 15:1120–1127, 2016. doi: 10.1038/nmat4717.
+[2] Felix Strieth-Kalthoff, Han Hao, Vandana Rathore, Joshua Derasp, Théophile Gaudin,
+Nicholas H. Angello, Martin Seifrid, Ekaterina Trushina, Mason Guy, Junliang Liu, et al.
+Delocalized, asynchronous, closed-loop discovery of organic laser emitters. Science, 384(6697):
+eadk9227, 2024. doi: 10.1126/science.adk9227.
+[3] Rishi Gurnani, Stuti Shukla, Deepak Kamal, Chao Wu, Jing Hao, Christopher Kuenneth,
+Pritish Aklujkar, Ashish Khomane, Robert Daniels, Ajinkya A. Deshmukh, et al. AI-assisted
+discovery of high-temperature dielectrics for energy storage. Nat. Commun., 15:6107, 2024. doi:
+10.1038/s41467-024-50413-x.
+[4] Seyed Mohamad Moosavi, Balázs Álmos Novotny, Daniele Ongari, Elias Moubarak, Mehrdad
+Asgari, Özge Kadioglu, Charithea Charalambous, et al. A data-science approach to predict the
+heat capacity of nanoporous materials. Nat. Mater., 21:1419–1425, 2022. doi: 10.1038/s41563
+-022-01374-3.
+[5] Andrea Darù, Jianheng Ling, Xiaoliang Wang, Julian S. Magdalenski, Haomiao Xie, Omar K.
+Farha, Massimiliano Delferro, John S. Anderson, and Laura Gagliardi. End-to-end discovery
+of MOFs for ambient CH4 adsorption. J. Am. Chem. Soc., 148(31):33284–33294, 2026. doi:
+10.1021/jacs.6c07479.
+[6] L. Zhang, J. Du, Z. Xie, et al. Discovery of highly fluorescent covalent organic frameworks
+through AI-assisted iterative experiment–learning cycles. Nat. Chem., 17:1645–1654, 2025. doi:
+10.1038/s41557-025-01974-x.
+[7] Amil Merchant, Simon Batzner, Samuel S. Schoenholz, Muratahan Aykol, Gowoon Cheon, and
+Ekin Dogus Cubuk. Scaling deep learning for materials discovery. Nature, 624(7990):80–85,
+2023. doi: 10.1038/s41586-023-06735-9.
+[8] Ziyuan Rao, Po-Yen Tung, Ruiwen Xie, Ye Wei, Hongbin Zhang, Alberto Ferrari, T. P. C.
+Klaver, Fritz Körmann, Prithiv Thoudden Sukumar, Alisson Kwiatkowski da Silva, et al.
+Machine learning–enabled high-entropy alloy discovery. Science, 378(6615):78–85, 2022. doi:
+10.1126/science.abo4940.
+[9] Matthew C. Barry, Ian S. Winter, Michael Chandross, Jacob R. Gissinger, Surya R. Kalidindi,
+and Satish Kumar. Data-driven design of high entropy alloys using the voxelized atomic structure
+framework. npj Comput. Mater., June 2026. ISSN 2057-3960. doi: 10.1038/s41524-026-02187-7.
+[10] Baixu Zhu, Liping Liu, Alex N Butrum-Griffith, Zhengxing Peng, Feipeng Yang, Chenyu Yan,
+Huayu Guo, Nathanael C Ramos, Chuanliang Huang, Yu-Hsuan Hsieh, Shan Jiang, Jun Chen,
+Maren Pink, Yaroslav Losovyj, Jeffrey T Miller, Adam Holewinski, Ruipeng Li, Cheng Wang,
+Hongliang Xin, and Xingchen Ye. Cooperative multimetal chemistry enables precision synthesis
+of high-entropy oxide nanocrystal catalysts. J. Am. Chem. Soc., 148(31):33304–33318, 2026.
+doi: 10.1021/jacs.6c07729.
+[11] Azhar Raza, Sharmila Bardhan, Lihua Xu, Sharma S. R. K. C. Yamijala, Chao Lian, Hyuna
+Kwon, and Bryan M. Wong. A machine learning approach for predicting defluorination of per-
+17
+
+
+and polyfluoroalkyl substances (PFAS) for their efficient treatment and removal. Environ. Sci.
+Technol. Lett., 6(10):624–629, 2019. doi: 10.1021/acs.estlett.9b00476.
+[12] Pranoy Ray, Andrew R. Castillo, Manoj Kolel-Veetil, and Surya R. Kalidindi. ML workflows
+for screening degradation-relevant properties of forever chemicals. Adv. Sci., page e23817, 2026.
+doi: 10.1002/advs.202523817.
+[13] Pranoy Ray, Haden Cavalli, Gashaw Bizana, Andrew R. Castillo, Shubham Vyas, Ronald L.
+Siefert, Surya R. Kalidindi, and Manoj Kolel-Veetil. Unraveling the PFAS Helix: A Statistical
+Approach. J. Chem. Inf. Model., September 2026. ISSN 1549-9596. doi: 10.1021/acs.jcim.6c0
+1874.
+[14] Miao Zhong, Kevin Tran, Yimeng Min, Chuhao Wang, Ziyun Wang, Cao-Thang Dinh, Phil
+De Luna, Zongqian Yu, et al. Accelerated discovery of CO2 electrocatalysts using active
+machine learning. Nature, 581:178–183, 2020. doi: 10.1038/s41586-020-2242-8.
+[15] Hemanth Somarajan Pillai, Yi Li, Shih-Han Wang, et al.
+Interpretable design of Ir-free
+trimetallic electrocatalysts for ammonia oxidation with graph neural networks. Nat. Commun.,
+14:792, 2023. doi: 10.1038/s41467-023-36322-5.
+[16] Luca M. Ghiringhelli, Jan Vybiral, Sergey V. Levchenko, Claudia Draxl, and Matthias Scheffler.
+Big data of materials science: Critical role of the descriptor. Phys. Rev. Lett., 114(10):105503,
+2015. doi: 10.1103/PhysRevLett.114.105503.
+[17] Logan Ward, Ankit Agrawal, Alok Choudhary, and Christopher Wolverton. A general-purpose
+machine learning framework for predicting properties of inorganic materials. npj Comput.
+Mater., 2:16028, 2016. doi: 10.1038/npjcompumats.2016.28.
+[18] Logan Ward, Alexander Dunn, Alireza Faghaninia, Nils E. R. Zimmermann, Saurabh Bajaj,
+Qi Wang, Joseph Montoya, Jiming Chen, Kyle Bystrom, Maxwell Dylla, Kyle Chard, Mark
+Asta, Kristin A. Persson, G. Jeffrey Snyder, Ian Foster, and Anubhav Jain. Matminer: An
+open source toolkit for materials data mining. Comput. Mater. Sci., 152:60–69, September
+2018. ISSN 0927-0256. doi: 10.1016/j.commatsci.2018.05.018.
+[19] B. Hammer and J. K. Nørskov. Electronic factors determining the reactivity of metal surfaces.
+Surf. Sci., 343(3):211–220, 1995. doi: 10.1016/0039-6028(96)80007-0.
+[20] Shih-Han Wang, Hemanth Somarajan Pillai, Siwen Wang, Luke E. K. Achenie, and Hongliang
+Xin. Infusing theory into deep learning for interpretable reactivity prediction. Nat. Commun.,
+12:5288, 2021. doi: 10.1038/s41467-021-25639-8.
+[21] Runhai Ouyang, Stefano Curtarolo, Emre Ahmetcik, Matthias Scheffler, and Luca M. Ghir-
+inghelli. SISSO: A compressed-sensing method for identifying the best low-dimensional de-
+scriptor in an immensity of offered candidates. Phys. Rev. Mater., 2(8):083802, 2018. doi:
+10.1103/PhysRevMaterials.2.083802.
+[22] Albert P. Bartók, Risi Kondor, and Gábor Csányi. On representing chemical environments.
+Phys. Rev. B, 87(18):184115, 2013. doi: 10.1103/PhysRevB.87.184115.
+[23] Sandip De, Albert P. Bartók, Gábor Csányi, and Michele Ceriotti. Comparing molecules and
+solids across structural and alchemical space. Phys. Chem. Chem. Phys., 18(20):13754–13769,
+2016. doi: 10.1039/c6cp00415f.
+18
+
+
+[24] Pranoy Ray, Sayan Bhowmik, Phanish Suryanarayana, Surya R. Kalidindi, and Andrew J.
+Medford. Electronic manifolds for extrapolative alloy discovery. Digit. Discov., 5(9):3850–3862,
+September 2026. ISSN 2635-098X. doi: 10.1039/d6dd00105j.
+[25] Félix Musil, Sandip De, Jack Yang, Joshua E. Campbell, Graeme M. Day, and Michele Ceriotti.
+Machine learning for the structure–energy–property landscapes of molecular crystals. Chem.
+Sci., 9(5):1289–1300, 2018. doi: 10.1039/C7SC04665K.
+[26] Felix Musil, Andrea Grisafi, Albert P. Bartók, Christoph Ortner, Gábor Csányi, and Michele
+Ceriotti. Physics-inspired structural representations for molecules and materials. Chem. Rev.,
+121(16):9759–9815, 2021. doi: 10.1021/acs.chemrev.1c00021.
+[27] Tian Xie and Jeffrey C. Grossman. Crystal graph convolutional neural networks for an accurate
+and interpretable prediction of material properties. Phys. Rev. Lett., 120(14):145301, 2018. doi:
+10.1103/PhysRevLett.120.145301.
+[28] Kamal Choudhary and Brian DeCost. Atomistic line graph neural network for improved
+materials property predictions. npj Comput. Mater., 7:185, 2021. doi: 10.1038/s41524-021-006
+50-1.
+[29] Alexander Dunn, Qi Wang, Alex Ganose, Daniel Dopp, and Anubhav Jain. Benchmarking
+materials property prediction methods: the Matbench test set and Automatminer reference
+algorithm. npj Comput. Mater., 6:138, 2020. doi: 10.1038/s41524-020-00406-3.
+[30] Turab Lookman, Prasanna V. Balachandran, Dezhen Xue, and Ruihao Yuan. Active learning
+in materials science with emphasis on adaptive sampling using uncertainties for targeted design.
+npj Comput. Mater., 5:21, 2019. doi: 10.1038/s41524-019-0153-8.
+[31] J. Noh, H. A. Doan, H. Job, et al. An integrated high-throughput robotic platform and active
+learning approach for accelerated discovery of optimal electrolyte formulations. Nat. Commun.,
+15:2757, 2024. doi: 10.1038/s41467-024-47070-5.
+[32] Guy Hacohen, Avihu Dekel, and Daphna Weinshall. Active learning on a budget: Opposite
+strategies suit high and low budgets. In Proceedings of the 39th International Conference on
+Machine Learning (ICML), volume 162 of Proceedings of Machine Learning Research, pages
+8175–8195. PMLR, 2022.
+[33] Liangyu Chen, Yutong Bai, Siyu Huang, Yongyi Lu, Bihan Wen, Alan Yuille, and Zongwei
+Zhou. Making your first choice: To address cold start problem in vision active learning, 2022.
+Medical Imaging with Deep Learning (MIDL) 2023.
+[34] Ilyes Batatia et al. A foundation model for atomistic materials chemistry. J. Chem. Phys., 163
+(18):184110, 2025. doi: 10.1063/5.0297006.
+[35] Mark Neumann, James Gin, Benjamin Rhodes, Steven Bennett, Zhiyi Li, Hitarth Choubisa,
+Arthur Hussey, and Jonathan Godwin. Orb: A fast, scalable neural network potential, 2024.
+[36] Benjamin Rhodes, Sander Vandenhaute, Vaidotas Šimkus, James Gin, Jonathan Godwin, Tim
+Duignan, and Mark Neumann. Orb-v3: atomistic simulation at scale, 2025.
+[37] Brandon M. Wood, Misko Dzamba, Xiang Fu, Meng Gao, Muhammed Shuaibi, Luis Barroso-
+Luque, Kareem Abdelmaqsoud, Vahe Gharakhanyan, John R. Kitchin, Daniel S. Levine, Kyle
+19
+
+
+Michel, Anuroop Sriram, Taco Cohen, Abhishek Das, Sushree Jagriti Sahoo, Ammar Rizvi,
+Zachary W. Ulissi, and C. Lawrence Zitnick. UMA: A family of universal models for atoms. In
+Advances in Neural Information Processing Systems 38 (NeurIPS 2025), pages 143528–143564,
+2025. doi: 10.52202/085713-4310.
+[38] Lowik Chanussot, Abhishek Das, Siddharth Goyal, Thibaut Lavril, Muhammed Shuaibi,
+Morgane Riviere, Kevin Tran, Javier Heras-Domingo, Caleb Ho, Weihua Hu, et al. Open
+catalyst 2020 (OC20) dataset and community challenges. ACS Catal., 11(10):6059–6072, 2021.
+doi: 10.1021/acscatal.0c04525.
+[39] Luis Barroso-Luque et al. Open materials 2024 (OMat24) inorganic materials dataset and
+models, 2024.
+[40] Daniel S. Levine et al. The open molecules 2025 (OMol25) dataset, evaluations, and models,
+2025.
+[41] Anuroop Sriram, Logan M. Brabson, Xiaohan Yu, Sihoon Choi, Kareem Abdelmaqsoud, Elias
+Moubarak, Pim de Haan, Sindy Löwe, Johann Brehmer, Muhammed Shuaibi, John R. Kitchin,
+Max Welling, C. Lawrence Zitnick, Zachary Ulissi, Andrew J. Medford, and David S. Sholl. An
+open dataset of gas adsorption in deformable metal–organic frameworks for direct air capture.
+Nat. Chem. Eng., 3(11):656–667, 2026. doi: 10.1038/s44286-026-00445-5.
+[42] Vahe Gharakhanyan et al. Open molecular crystals 2025 (OMC25) dataset and models. Sci.
+Data, 2026. doi: 10.1038/s41597-026-06628-2.
+[43] Mariia Radova, Wojciech G. Stark, Connor S. Allen, Reinhard J. Maurer, and Albert P. Bartók.
+Fine-tuning foundation models of materials interatomic potentials with frozen transfer learning.
+npj Comput. Mater., 11:237, 2025. doi: 10.1038/s41524-025-01727-x.
+[44] Pietro Novelli, Giacomo Meanti, Pedro J. Buigues, Lorenzo Rosasco, Michele Parrinello,
+Massimiliano Pontil, and Luigi Bonati. Fast and Fourier features for transfer learning of
+interatomic potentials. npj Comput. Mater., 11:293, 2025. doi: 10.1038/s41524-025-01779-z.
+[45] Eszter Varga-Umbrich, Shikha Surana, Paul Duckworth, Jules Tilly, Olivier Peltre, and Zachary
+Weller-Davies. Pretrained model representations as acquisition signals for active learning of
+MLIPs, 2026.
+[46] Sk Md Ahnaf Akif Alvi, Jan Janssen, Danny Perez, Douglas Allaire, and Raymundo Arroyave.
+Surrogate-gated generation and foundation-model embeddings for Bayesian materials design.
+Digit. Discov., 2027. doi: 10.1039/d6dd00590j.
+[47] Daniil S. Alekseev, Ilya V. Chepkasov, and Alexander G. Kvashnin. ML-COHP: predicting
+bond descriptors using latent space of a universal interatomic potentials, 2026.
+[48] Ali Banjafar and Guido Falk von Rudorff. Property-specific molecular representations via
+feature-space transfer compression, 2026.
+[49] Matthew D. Witman, Sebastian Pujet, Andrew J. E. Rowberg, Christopher Sutton, Joel B.
+Varley, Stephan Lany, and Robert B. Wexler. Transfer learning on universal interatomic
+potential embeddings improves generalization in structure-property defect models. ChemRxiv
+preprint, 2026.
+20
+
+
+[50] Natalija Stepurko and Joonatan E. M. Laulainen. Out-of-training properties in frozen inter-
+atomic potential embeddings are decodable and ordered by physical scale, 2026. AI4Mat and
+AI4Science workshops, NeurIPS 2026.
+[51] Laurens van der Maaten and Geoffrey Hinton. Visualizing data using t-SNE. J. Mach. Learn.
+Res., 9(86):2579–2605, 2008.
+[52] Richard Tran, Janice Lan, Muhammed Shuaibi, Brandon M Wood, Siddharth Goyal, Abhishek
+Das, Javier Heras-Domingo, Adeesh Kolluru, Ammar Rizvi, Nima Shoghi, Anuroop Sriram, Félix
+Therrien, Jehad Abed, Oleksandr Voznyy, Edward H Sargent, Zachary Ulissi, and C Lawrence
+Zitnick. The open catalyst 2022 (OC22) dataset and challenges for oxide electrocatalysts. ACS
+Catal., 13(5):3066–3084, 2023. doi: 10.1021/acscatal.2c05426.
+[53] Zheng Niu, Xili Cui, Tony Pham, Pui Ching Lan, Huabin Xing, Katherine A. Forrest, Lukasz
+Wojtas, Brian Space, and Shengqian Ma. A metal–organic framework based methane nano-trap
+for the capture of coal-mine methane. Angew. Chem. Int. Ed., 58(30):10138–10141, 2019. doi:
+https://doi.org/10.1002/anie.201904507.
+[54] Alex Zunger, S.-H. Wei, L. G. Ferreira, and James E. Bernard. Special quasirandom structures.
+Phys. Rev. Lett., 65(3):353–356, 1990. doi: 10.1103/PhysRevLett.65.353.
+[55] FAIR Chemistry. fairchem: FAIR chemistry’s library of machine learning methods for chemistry,
+2025. Version 2.16.0 used in this work.
+[56] Adam Paszke, Sam Gross, Francisco Massa, Adam Lerer, James Bradbury, Gregory Chanan,
+Trevor Killeen, Zeming Lin, Natalia Gimelshein, Luca Antiga, Alban Desmaison, Andreas
+Köpf, Edward Yang, Zachary DeVito, Martin Raison, Alykhan Tejani, Sasank Chilamkurthy,
+Benoit Steiner, Lu Fang, Junjie Bai, and Soumith Chintala. PyTorch: An imperative style,
+high-performance deep learning library. In Advances in Neural Information Processing Systems
+32 (NeurIPS), pages 8024–8035. Curran Associates, Inc., 2019.
+[57] Ask Hjorth Larsen, Jens Jørgen Mortensen, Jakob Blomqvist, et al. The atomic simulation
+environment—a Python library for working with atoms. J. Phys.: Condens. Matter, 29(27):
+273002, 2017. doi: 10.1088/1361-648X/aa680e.
+[58] Thomas F. Willems, Chris H. Rycroft, Michaeel Kazi, Juan C. Meza, and Maciej Haranczyk. Al-
+gorithms and tools for high-throughput geometry-based analysis of crystalline porous materials.
+Microporous Mesoporous Mater., 149(1):134–141, 2012. doi: 10.1016/j.micromeso.2011.08.020.
+[59] Hirotomo Moriwaki, Yu-Shi Tian, Norihito Kawashita, and Tatsuya Takagi. Mordred: a
+molecular descriptor calculator. J. Cheminform., 10(1):4, 2018. doi: 10.1186/s13321-018-0258-y.
+[60] Fabian Pedregosa, Gaël Varoquaux, Alexandre Gramfort, Vincent Michel, Bertrand Thirion,
+Olivier Grisel, Mathieu Blondel, Peter Prettenhofer, Ron Weiss, Vincent Dubourg, Jake
+Vanderplas, Alexandre Passos, David Cournapeau, Matthieu Brucher, Matthieu Perrot, and
+Édouard Duchesnay. Scikit-learn: Machine learning in Python. J. Mach. Learn. Res., 12:
+2825–2830, 2011.
+[61] Peter J. Rousseeuw. Silhouettes: A graphical aid to the interpretation and validation of cluster
+analysis. J. Comput. Appl. Math., 20:53–65, 1987. doi: 10.1016/0377-0427(87)90125-7.
+21
+
+
+[62] Jacob R. Gardner, Geoff Pleiss, David Bindel, Kilian Q. Weinberger, and Andrew Gordon
+Wilson. GPyTorch: Blackbox matrix-matrix gaussian process inference with GPU acceleration.
+In Advances in Neural Information Processing Systems 31 (NeurIPS), pages 7576–7586. Curran
+Associates, Inc., 2018.
+[63] Radford M. Neal. Bayesian Learning for Neural Networks, volume 118 of Lecture Notes in
+Statistics. Springer, New York, 1996. doi: 10.1007/978-1-4612-0745-0.
+[64] Carl Edward Rasmussen and Christopher K. I. Williams. Gaussian Processes for Machine
+Learning. MIT Press, Cambridge, MA, 2006. doi: 10.7551/mitpress/3206.001.0001.
+[65] Diederik P. Kingma and Jimmy Ba. Adam: A method for stochastic optimization, 2014. ICLR
+2015.
+[66] Leo Breiman. Random forests. Mach. Learn., 45:5–32, 2001. doi: 10.1023/A:1010933404324.
+[67] Tianqi Chen and Carlos Guestrin. XGBoost: A scalable tree boosting system. In Proceedings of
+the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining,
+pages 785–794. ACM, 2016. doi: 10.1145/2939672.2939785.
+[68] Bradley Efron. Bootstrap methods: Another look at the jackknife. Ann. Stat., 7(1):1–26, 1979.
+doi: 10.1214/aos/1176344552.
+[69] Frank Wilcoxon. Individual comparisons by ranking methods. Biom. Bull., 1(6):80–83, 1945.
+doi: 10.2307/3001968.
+[70] Teofilo F. Gonzalez. Clustering to minimize the maximum intercluster distance. Theor. Comput.
+Sci., 38:293–306, 1985. doi: 10.1016/0304-3975(85)90224-5.
+[71] Stuart P. Lloyd. Least squares quantization in PCM. IEEE Trans. Inf. Theory, 28(2):129–137,
+1982. doi: 10.1109/TIT.1982.1056489.
+[72] Liping Liu, Zihui Zhou, Hilal Daglar, Ilja Siepmann, Omar M. Yaghi, and Laura Gagliardi.
+Molecular origins of CO2 capture behavior in amine-appended nanoporous frameworks. Chem-
+Rxiv preprint, 2026.
+22

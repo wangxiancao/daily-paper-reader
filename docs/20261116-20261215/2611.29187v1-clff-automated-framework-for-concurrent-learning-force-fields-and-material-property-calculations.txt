@@ -1,0 +1,889 @@
+CLFF: Automated Framework for Concurrent Learning Force
+Fields and Material Property Calculations
+Cao Thang Nguyen1, Sung Youb Kim1,∗
+1Department of Mechanical Engineering, Ulsan National Institute of Science and
+Technology, Ulsan, 44919, South Korea
+Abstract
+Machine learning interatomic potentials (MLIPs) offer an efﬁcient paradigm for large-
+scale atomistic simulations with near ﬁrst-principles accuracy. However, developing and
+deploying these potentials often involves intricate procedures that require substantial
+manual effort and domain expertise. In this work, we present CLFF, an open-source Python
+framework designed to automate concurrent learning workﬂows for MLIPs. CLFF integrates
+model training, MLIP-driven sampling, uncertainty-based candidate selection, quantum-
+mechanical labeling, and dataset augmentation into a uniﬁed workﬂow. The framework
+currently supports several modern graph-based MLIP architectures and is compatible with
+widely used computational chemistry and materials science tools. A distinguishing feature
+of CLFF is its ability to asynchronously distribute computational tasks across multiple
+heterogeneous remote computing resources, enabling users to aggregate fragmented
+hardware infrastructure within a single controllable workﬂow. In addition to concurrent
+learning, CLFF provides automated workﬂows for initial data generation and material
+property calculations, including phonon dispersion and potential energy surface scans.
+By minimizing manual intervention and enhancing reproducibility, CLFF offers a ﬂexible
+platform for developing and deploying MLIPs in computational materials research.
+Keywords: Machine Learning Interatomic Potentials (MLIPs), Concurrent Learning,
+Workﬂow Automation, High-Performance Computing (HPC), Materials Modeling, DFT/MD
+Simulations
+1. Introduction
+Molecular Dynamics (MD) simulations have become indispensable tools in materials
+science, providing atomic-level insights into complex material behaviors. Although ab initio
+molecular dynamics (AIMD) yields reliable atomic forces by explicitly treating electronic
+∗Corresponding Author: sykim@unist.ac.kr
+arXiv:2611.29187v1  [cond-mat.mtrl-sci]  22 Nov 2026
+
+
+structures, its high computational cost restricts simulations to small systems and short
+timescales [1]. Conversely, classical MD using empirical potentials is several orders of
+magnitude faster, making it highly attractive for large-scale simulations [2]. However,
+the predictive power of classical MD depends entirely on the quality of the underlying
+interatomic potential (IP), and minimizing the trade-off between accuracy and efﬁciency
+remains a long-standing challenge.
+Recent advancements in machine learning (ML) have revolutionized materials modeling
+through Machine Learning Interatomic Potentials (MLIPs). MLIPs bridge the gap between
+empirical efﬁciency and ﬁrst-principles accuracy, enabling large-scale simulations at near
+ab initio resolution [3, 4]. Developing an MLIP requires a trustworthy quantum-mechanical
+dataset and an efﬁcient architecture. The latter has been extensively explored, leading to a
+diverse array of MLIP architectures, ranging from kernel-based models [5–7] and classical
+neural networks [8–10] to highly efﬁcient, modern graph-based architectures [11–14]. In
+contrast, the curation of trustworthy datasets has received comparatively less attention.
+Public Density Functional Theory (DFT) datasets cover various systems [15–22] but often
+exhibit varying accuracy levels due to disparate conﬁguration parameters (e.g., exchange-
+correlation functionals, energy cutoffs, convergence criteria, and van der Waals corrections)
+and are frequently insufﬁcient for application-speciﬁc contexts. Dataset quality and diver-
+sity fundamentally govern MLIP performance. A dataset must represent the conﬁgurational
+space encountered during simulations; insufﬁcient coverage results in unphysical predic-
+tions, while redundant data causes overﬁtting. Curating a representative dataset manually
+is challenging, susceptible to user bias, and requires fragmented execution across complex
+computational toolchains.
+To automate MLIP dataset curation, concurrent learning schemes have attracted con-
+siderable interest [23–25]. Distinct from traditional active learning, concurrent learning in
+the context of MLIPs involves dynamically training the model, exploring conﬁgurational
+space, and curating the dataset on the ﬂy. A typical concurrent learning cycle involves: (1)
+training initial MLIPs on a small baseline dataset, (2) exploring the conﬁgurational space
+using inexpensive MLIP-driven sampling (e.g., MD or Enhanced Sampling) to identify highly
+informative conﬁgurations, and (3) labeling these conﬁgurations using high-accuracy cal-
+culations (e.g., DFT) to augment the training dataset. This cycle iterates until the MLIP
+achieves satisfactory accuracy. While several automated frameworks employ this strategy
+to accelerate MLIP development [25–30], most are restricted to speciﬁc architectures or
+sampling techniques, or lack comprehensive integration with high-performance computing
+(HPC) schedulers. For instance, DP-GEN [25] effectively manages computational resources
+but is tailored primarily for DeepMD-based models [31, 32], lacking direct compatibility with
+2
+
+
+contemporary graph neural networks. Furthermore, existing packages typically lack the
+capability to distribute workloads across heterogeneous resources on multiple remote
+machines, limiting scalability and efﬁciency.
+This study introduces CLFF (Concurrent Learning Force Field), an open-source frame-
+work featuring multiple end-to-end automated workﬂows for the concurrent learning of
+MLIPs and material property calculations. CLFF streamlines the pipeline by integrating
+cutting-edge algorithms into a uniﬁed, generalized workﬂow. The framework features
+broad compatibility with existing software: it natively supports various graph-based MLIP
+architectures (e.g., SevenNet [13], MACE [12], NequIP [33], TensorNet [34]) with an extensi-
+ble design; integrates seamlessly with LAMMPS [35], ASE [36], and GPAW [37]; supports
+enhanced sampling methods via PLUMED [38]; includes van der Waals (vdW) corrections
+[39–41]; and utilizes the DPDispatcher package [42] for remote connectivity. Additionally,
+CLFF implements complementary workﬂows for initial dataset generation and automated
+property calculations. A core capability of CLFF is its native support for asynchronously
+distributing workloads across multiple heterogeneous remote computing resources (e.g.,
+local workstations, campus clusters, and commercial clouds). By automating job sub-
+mission, monitoring, and data collection across distinct clusters, CLFF efﬁciently utilizes
+fragmented computational infrastructures, reduces queue times, and signiﬁcantly acceler-
+ates the concurrent learning loop for large-scale projects.
+2. Software Description
+CLFF is implemented in Python and structured around a modular, object-oriented ar-
+chitecture based on two principal base classes. The Workflow class provides an abstract
+foundation, deﬁning a common interface for execution, stage management, and result
+handling. Workﬂows consist of an ordered sequence of computational stages, each en-
+capsulating a logically coherent set of operations (e.g., model training, MD sampling, or
+DFT calculations). This stage-based design ensures transparent progress tracking and the
+seamless resumption of interrupted runs. The RemoteOperation class abstracts remote
+computing interactions across heterogeneous environments, handling job submission,
+status monitoring, result retrieval, and error handling. Leveraging DPDispatcher [42], it
+provides a uniﬁed interface to diverse connectivity protocols, enabling seamless workload
+distribution without requiring users to manage system-speciﬁc submission procedures.
+Together, these classes establish a versatile framework capable of implementing various
+multi-stage workﬂows with different complexity levels (e.g., MLIP concurrent learning,
+data generation, phonon calculation, potential energy surface scanning), while integrating
+smoothly with various computational backends.
+3
+
+
+CLFF provides a comprehensive command-line interface (CLI) alongside a Python API
+for advanced scripting and pipeline integration. The CLI features dedicated entry points for
+standard workﬂows (e.g., clff_cl, clff_gendata, clff_phonon, clff_pes). Command-line
+execution is straightforward:
+clff_<workflow_name> PARAMETERS MACHINES
+Here, the PARAMETERS ﬁle deﬁnes workﬂow-speciﬁc settings (e.g., MLIP architecture, sam-
+pling strategies, and convergence criteria), while the MACHINES ﬁle conﬁgures the computing
+resources (e.g., connection protocols, credentials, and schedulers). Both ﬁles utilize an
+intuitive, human-readable YAML format. This decoupled conﬁguration allows researchers
+to maintain a reusable library of workﬂow templates while deploying them across diverse
+computing facilities simply by swapping the MACHINES ﬁle.
+Once launched, CLFF automates the entire workﬂow: data collection, script generation,
+model training, MD/DFT execution, uncertainty analysis, conﬁguration selection, and itera-
+tion until convergence. The framework natively supports fault-tolerant execution, resuming
+from intermediate stages if interrupted. Real-time logging through an informative console
+(Figure S1) ensures transparent progress tracking and allows for manual intervention when
+necessary.
+2.1. Concurrent Learning Workﬂow
+The concurrent learning workﬂow (clff.cl) operates in iterative cycles following the
+algorithmic structure outlined in Figure 1. Each cycle trains the MLIPs on the current
+dataset, explores the conﬁgurational space via MLIP-driven MD simulations to identify
+highly informative conﬁgurations, and labels these selected conﬁgurations using high-
+ﬁdelity DFT calculations to systematically augment the training set.
+2.1.1. MLIP Training
+CLFF natively supports training the SevenNet graph-based MLIP architecture [13]. Through
+its integration with the Graph-pes package [43], it extends compatibility to various leading
+graph-based models, including MACE [12], NequIP [33], TensorNet [34], Orb [44], SchNet
+[45], and PaiNN [46], while its ﬂexible interface supports custom architectures. Model
+uncertainty is quantiﬁed using a deep ensemble approach [47]: multiple models are trained
+with different random initializations, and their predictive variance serves as the uncertainty
+metric. High inter-model disagreement pinpoints regions where the ensemble lacks reliable
+data, providing a robust active learning criterion to guide conﬁguration selection.
+4
+
+
+Figure 1: The MLIP concurrent learning workﬂow implemented in CLFF. The distributed workﬂow management
+system (detailed in Section 2.4) is implemented across all blue blocks.
+2.1.2. MLIP-driven Sampling
+To thoroughly explore phase space, CLFF drives MD simulations using LAMMPS [35] or
+ASE [36], integrated with PLUMED [38] for enhanced sampling across wide temperature and
+pressure ranges. It also incorporates Grimme-D3 vdW corrections [39–41], which are vital
+for simulating layered materials, molecular crystals, and organic molecules. Combining
+Grimme-D3 corrections with PLUMED is highly effective for exploring complex chemical
+spaces like organic solvent reactions, macromolecular structures, and catalytic interfaces.
+The ensemble standard deviation of MLIP predictions quantiﬁes the uncertainty of each
+sampled frame.
+Energy Deviation:. Let Eb be the per-atom potential energy predicted by model b in the MLIP
+ensemble. The standard deviation for the potential energy is computed as:
+σE =
+rD
+(Eb −⟨E⟩)2E
+(1)
+5
+
+
+Force Deviation:. Let f b
+i be the force vector predicted by model b on atom i, the deviation
+magnitude is calculated as:
+σf,i =
+rDf b
+i −⟨fi⟩
+2E
+(2)
+If relative force normalization is enabled, the criterion is offset by the magnitude of the
+mean force vector to avoid disproportionately penalizing high-force regions:
+σf,i,rel =
+σf,i
+∥⟨fi⟩∥+ γf
+(3)
+where γf is a small relative regularization constant. The overall force deviation for a given
+conﬁguration is determined by the maximum atomic force deviation within that structure:
+σf = max
+i
+(σf,i)
+(4)
+Stress Deviation:. For stress, the standard deviation is evaluated over the independent
+components of the 6-dimensional Voigt notation vector s:
+σs,α =
+rD
+(sb
+α −⟨sα⟩)2E
+(5)
+where sb
+α is the α-th component of the stress tensor predicted by model b. If enabled,
+relative normalization scales these components by the mean stress magnitude:
+σs,α,rel =
+σs,α
+∥⟨s⟩∥+ γs
+(6)
+The overall stress deviation for the conﬁguration is determined by the maximum com-
+ponent deviation:
+σs = max
+α
+(σs,α)
+(7)
+Here, ⟨. . . ⟩denotes the MLIP ensemble average.
+Candidate Selection:. Conﬁgurations with elevated uncertainty are highly informative and
+targeted for DFT labeling. To optimize computational resource allocation, lower (σlo) and
+upper (σhi) thresholds are imposed for each property deviation (energy, forces, stress) to
+categorize conﬁgurations into three groups:
+• Accurate: All deviations fall below σlo, indicating well-represented, trusted structures
+that require no further labeling.
+• Inaccurate: Any deviation exceeds σhi; these are unphysical or highly unstable conﬁg-
+6
+
+
+urations discarded to save computational resources.
+• Candidate: Structures belonging to neither of the above groups, representing regions
+where the MLIP is uncertain but physically plausible. Only these candidates are
+selected for DFT labeling.
+The classiﬁcation criteria are mathematically expressed as follows:
+Accurate ⇐⇒
+
+
+
+(σE < σlo
+E) ∧(σf < σlo
+f ) ∧(σs < σlo
+s )
+if stress included
+(σE < σlo
+E) ∧(σf < σlo
+f )
+if stress excluded
+(8)
+Inaccurate ⇐⇒
+
+
+
+(σE > σhi
+E ) ∨(σf > σhi
+f ) ∨(σs > σhi
+s )
+if stress included
+(σE > σhi
+E ) ∨(σf > σhi
+f )
+if stress excluded
+(9)
+Candidate ⇐⇒¬(Accurate ∨Inaccurate)
+(10)
+Energy and forces are checked by default, while stress is optionally included. Thresholds
+are application-dependent; for example, a typical crystal simulation might employ σlo
+E =
+0.05 eV/atom, σlo
+f = 0.05 eV/Å, σhi
+E = 0.2 eV/atom, and σhi
+f = 0.2 eV/Å.
+2.1.3. DFT Labeling
+CLFF natively interfaces with GPAW [37] for high-throughput DFT labeling, supporting
+plane-wave and real-space grid modes on both CPU and GPU hardware. Users can fully
+customize DFT parameters, such as exchange-correlation functionals, energy cutoffs, con-
+vergence criteria, and vdW corrections, to ensure that the labeled dataset is of high quality
+and relevant to speciﬁc research goals. Additionally, CLFF supports any DFT calculator
+with an ASE interface, e.g., VASP [48], ABINIT [49], CP2K [50], Quantum ESPRESSO [51], etc.
+This feature gives users the ﬂexibility to choose their preferred calculators for labeling. For
+instance, one may select computationally cheaper alternatives, such as the semi-empirical
+quantum mechanics method xTB [52], to reduce costs for budget-constrained projects.
+Conﬁguring custom ASE-compatible calculators in CLFF is straightforward (see Supporting
+Information). Labeling results are automatically parsed to augment the training dataset for
+the subsequent cycle.
+CLFF also incorporates speciﬁc workﬂow control utilities:
+• Gradient Update-Based Training: Employs a ﬁxed number of gradient updates instead
+of ﬁxed epochs, allowing predictable training runtimes as the dataset grows.
+7
+
+
+• Early MD Termination: Aborts faulty MD trajectories early if anomalous box expansion
+or contraction occurs, saving resources during early exploratory cycles.
+• Task Filtering: Skips completed tasks upon workﬂow resumption and deduplicates
+candidate conﬁgurations against existing training dataset to avoid redundant DFT
+runs.
+• Space Evaluation: Analyzes the sampled conﬁgurational space to identify regions
+requiring additional exploration.
+2.2. Data Generation Workﬂow
+Concurrent learning requires an initial baseline dataset to train the seed MLIP models.
+The data generation workﬂow (clff.gdata; Figure 2a) is built for this purpose, though it
+can operate as a standalone utility independent of concurrent learning projects.
+CLFF supports multiple native automated sampling strategies:
+• Random displacement sampling: Perturbs equilibrium atomic positions to probe local
+potential energy surfaces and generate diverse baseline conﬁgurations.
+• Ab initio molecular dynamics sampling: Runs AIMD trajectories across diverse tem-
+perature and pressure ensembles to capture ﬁnite-temperature thermal ﬂuctuations.
+• Multidimensional strain sampling: Applies systematic structural deformations and
+strain tensors to train models speciﬁcally on mechanical and elastic properties.
+The framework accepts user-provided structures or automatically generates various
+types of systems (bulk crystals, 2D layers, surfaces, and molecules) leveraging ASE func-
+tionalities [36] before labeling them via GPAW or ASE-compatible tools. Furthermore, CLFF
+includes robust extxyz dataset manipulation utilities, supporting splitting, trajectory con-
+catenation, key modiﬁcation, custom frame ﬁltering, deduplication, and structural sorting,
+ensuring clean, well-managed training dataset.
+2.3. Workﬂows for Material Property Calculations
+To facilitate downstream applications, CLFF implements subpackages under the clff.<props>
+namespace to calculate material properties using MD, DFT, or trained MLIPs (Figure 2b).
+Supported modules include phonon dispersion calculations (integrated with Phonopy [53])
+and potential energy surface (PES) scans. These highly customizable modules lever-
+age backends like LAMMPS, GPAW, ASE-compatible calculators, and feature built-in post-
+processing utilities that automatically visualize and plot the computed materials properties.
+8
+
+
+Figure 2: Workﬂows for data generation (a) and material properties calculations (b). The distributed workﬂow
+management system (detailed in Section 2.4) is implemented across all blue blocks.
+2.4. Workload Distribution
+One of the core features of CLFF is its ability to asynchronously distribute workloads
+across heterogeneous, remote computing clusters. Leveraging DPDispatcher functionali-
+ties [42], CLFF concurrently manages multiple independent clusters with distinct schedulers
+(SLURM, SGE, TORQUE), connectivity protocols (SSH, OpenAPI), and hardware architectures.
+For every blue block illustrated in Figures 1 and 2, CLFF automatically generates compu-
+tational tasks, distributes them across designated remote machines, tracks execution,
+and retrieves results upon completion. The underlying algorithm is outlined in Figure 3.
+Conﬁguring distributed workloads requires nothing more than adding machine entries in
+the MACHINES ﬁle, such as:
+gpaw_1:
+# ... other machine settings
+9
+
+
+workload_ratio: 0.6
+gpaw_2:
+# ... other machine settings
+gpaw_3:
+# ... other machine settings
+CLFF handles distribution automatically. Users can assign a speciﬁc workload_ratio to
+each machine; if left unspeciﬁed, the remaining workload is distributed evenly. In this
+example, machine gpaw_1 is assigned 60% of the workload, while machines gpaw_2 and
+gpaw_3 split the remaining 40% equally (20% each).
+This workload distribution enables researchers to pool multi-institutional resources,
+from local workstations to campus HPC clusters and cloud infrastructure, or to balance
+workloads within a single cluster featuring heterogeneous nodes (e.g., routing massive
+supercells to high-memory nodes and smaller ones for standard nodes). Crucially, while
+modern DFT codes like GPAW [37] support both CPU and GPU architectures, they cannot
+combine them within a single execution block. CLFF circumvents this by splitting a batch of
+DFT calculations across CPU and GPU environments within the same workﬂow. By unifying
+submission, tracking, retrieval, and runtime estimation across disparate backends, CLFF
+effectively aggregates fragmented computing resources and makes them operate as a
+single computing center.
+2.5. Utilities
+CLFF includes a suite of supplementary utilities to streamline setup and enhance ro-
+bustness, including but not limited to:
+• Automatic structure generation: Interfaces with ASE [36] to generate initial conﬁgura-
+tions from user-deﬁned parameters, ensuring setup consistency.
+• Flexible calculator integration: Supports any ASE-compatible calculator sampling and
+labeling.
+• Results visualization: Automatically plots computed material properties for immediate
+post-processing insights.
+• Parameter validation: Pre-checks input ﬁles against expected schemas before work-
+ﬂow initialization.
+10
+
+
+Figure 3: Schematic representation of the distributed workload management algorithm. This workﬂow is
+implemented across all blue blocks in the ﬂowcharts of Figures 1 and 2.
+• Fault-tolerant resumption: Caches intermediate states to recover seamlessly from
+interruptions.
+11
+
+
+3. Application
+To demonstrate the capabilities of CLFF, we present a representative application con-
+structing the two-dimensional potential energy surface (PES) of a molybdenum disulﬁde
+(MoS2) bilayer using both DFT calculations and MLIP-driven MD calculations.
+0
+1
+2
+3
+4
+d1 (Å)
+0
+1
+2
+3
+4
+d2 (Å)
+a) PBE+D3
+0.00
+1.00
+2.00
+3.00
+4.00
+5.00
+6.00
+6.81
+E (meV/atom)
+0
+1
+2
+3
+4
+d1 (Å)
+0
+1
+2
+3
+4
+d2 (Å)
+b) MLIP+D3
+0.00
+1.00
+2.00
+3.00
+4.00
+5.00
+6.00
+6.94
+E (meV/atom)
+0
+1
+2
+3
+4
+d1 (Å)
+0
+1
+2
+3
+4
+d2 (Å)
+c) Difference
+0.00
+0.10
+0.20
+0.27
+E (meV/atom)
+Figure 4: PES of a bilayer 2H-MoS2 structure at a ﬁxed interlayer distance of 6.64 Å: (a) calculated using DFT,
+(b) calculated by MD simulation employing the SevenNet MLIP model, and (c) the difference between the
+two. The labels d1 and d2 represent the sampling grid shifts along the lattice vector directions. Subﬁgures (a)
+and (b) were automatically generated by the CLFF workﬂow.
+The PES landscapes for the bilayer 2H-MoS2 system from our calculations are illus-
+trated in Figure 4, demonstrating the exceptional quantitative accuracy achievable through
+automated data curation. Figure 4a shows the DFT results, revealing distinct energy max-
+ima (red regions) and minima (purple regions) corresponding to the AA-stacking and
+AB-stacking conﬁgurations, respectively. This conﬁrms that the AB-stacking conﬁguration
+is energetically more favorable than the AA-stacking conﬁguration, in excellent agreement
+with established literature. The energy difference between these extrema is approximately
+6.81 meV/atom, representing the energy barrier associated with interlayer sliding, which is
+12
+
+
+a critical parameter for understanding the mechanical and tribological behavior of layered
+MoS2 structures.
+Figure 4b displays the PES landscape predicted by the SevenNet MLIP. The qualitative
+topography predicted by the MLIP matches the DFT results remarkably well, preserving the
+overall symmetry and shape of the PES landscape. The interlayer sliding energy barrier
+predicted by the MLIP is 6.94 meV/atom, yielding excellent quantitative agreement with the
+DFT reference. As quantiﬁed by the pointwise energy error map in Figure 4c, the absolute
+discrepancy across the entire sampling grid remains strictly within the sub-meV/atom
+range, peaking at a mere 0.27 meV/atom. This extraordinary precision validates two core
+assertions: (1) the SevenNet MLIP architecture is highly capable of capturing complex,
+registry-dependent interlayer interactions, and (2) the CLFF framework can effectively
+identify the relevant conﬁgurations required to train such an MLIP model.
+It is worth mentioning that developing interatomic potentials for layered materials is
+exceptionally challenging, as the relevant physics spans short-range directional covalent
+bonding within each layer and weak, but highly registry-dependent van der Waals inter-
+actions between layers. Conventional empirical IPs often struggle to capture this subtle
+interplay, leading to severe discrepancies in predicted properties. Indeed, systematic as-
+sessments even on simpler systems like graphene showed that traditional empirical IPs
+can fail severely when capturing vdW-governed sliding energetics [54]; for chemically more
+complex materials like MoS2, this challenge is ampliﬁed. Our results demonstrate that
+graph-based MLIPs like the SevenNet architecture, trained effectively via the CLFF frame-
+work, can accurately map these intricate interlayer landscapes, offering a highly promising
+alternative to conventional empirical frameworks for layered materials modeling.
+Details of calculations and all scripts required to reproduce the presented calculations
+are provided in the Supporting Information, alongside template scripts demonstrating the
+concurrent learning workﬂow used to build the SevenNet model. Additional application
+examples are available on the CLFF documentation site [55].
+4. Conclusion
+In this work, we introduced CLFF (Concurrent Learning Force Field), an open-source,
+end-to-end automated framework designed to address the bottlenecks of dataset curation
+in MLIP development. By transitioning from static, human-guided sampling to an auto-
+mated, dynamic concurrent learning paradigm, CLFF minimizes reliance on expert intuition
+and mitigates human bias, enabling the efﬁcient generation of high-quality datasets tai-
+lored directly to target physical phenomena. The framework offers broad compatibility
+with contemporary graph-based MLIP architectures, integrates seamlessly with LAMMPS,
+13
+
+
+ASE, and GPAW, supports various MD/DFT calculators via the ASE interface, and handles
+enhanced sampling methodologies through PLUMED. Beyond dataset curation, CLFF pro-
+vides a comprehensive suite of workﬂows for generating training data and calculating
+key material properties, establishing it as a versatile, self-contained ecosystem for the
+materials science community.
+A core, distinguishing innovation of CLFF is its ability to natively and asynchronously
+distribute computational workloads across heterogeneous, remote HPC infrastructures.
+While existing packages are often constrained by uniform computing environments or tied
+to speciﬁc institutional architectures, CLFF addresses the practical realities of modern
+computational research, where investigators frequently rely on fragmented infrastructures
+spanning local workstations, campus supercomputers, and commercial cloud platforms.
+By automating real-time submission, monitoring, and data retrieval across diverse clusters,
+CLFF maximizes resource utilization, minimizes queuing bottlenecks, and signiﬁcantly
+accelerates the concurrent learning loop.
+As a future roadmap, we plan to expand the capabilities of CLFF to support a broader
+range of MLIP architectures, including next-generation equivariant graph-based models like
+EquiformerV3 [14], as well as classic neural network and kernel-based frameworks. Further-
+more, we intend to incorporate non-ensemble approaches [56] for advanced uncertainty
+quantiﬁcation.
+5. Data Availability
+CLFF is publicly available as open-source code on GitHub at https://github.com/thangckt/clff/
+under the MIT license, accompanied by comprehensive documentation and tutorials avail-
+able at https://thangckt.github.io/clff
+Supporting Information
+The following supplementary materials are available free of charge:
+• _install/: shell scripts for installation.
+• example_pes_gpaw/: scripts to reproduce PES calculation using GPAW.
+• example_pes_lammps/: scripts to reproduce PES calculation using LAMMPS.
+• example_pes_ASEcalculator/: scripts to perform PES calculation using an ASE-
+compatible calculator.
+• example_concurrent_learning/: setting templates to perform PES concurrent learn-
+ing with the SevenNet MLIP model.
+14
+
+
+Acknowledgments
+The authors gratefully acknowledge the supercomputing resources provided by the
+UNIST Supercomputing Center.
+References
+[1] R. G. Parr, Y. Weitao, Density-Functional Theory of Atoms and Molecules, Oxford
+University Press, 1995.
+[2] D. Frenkel, B. Smit, Understanding Molecular Simulation: From Algorithms to Applica-
+tions, 2nd Edition, no. 1 in Computational Science Series, Academic Press, San Diego,
+2002.
+[3] B. Mortazavi, Recent Advances in Machine Learning-Assisted Multiscale Design of
+Energy Materials, Advanced Energy Materials 15 (9) (2025) 2403876.
+[4] W. Jia, H. Wang, M. Chen, D. Lu, L. Lin, R. Car, E. Weinan, L. Zhang, Pushing the limit of
+molecular dynamics with ab initio accuracy to 100 million atoms with machine learn-
+ing, in: SC20: International conference for high performance computing, networking,
+storage and analysis, IEEE, 2020, pp. 1–14.
+[5] A. P. Bartók, M. C. Payne, R. Kondor, G. Csányi, Gaussian Approximation Potentials:
+The Accuracy of Quantum Mechanics, without the Electrons, Physical Review Letters
+104 (13) (2010) 136403.
+[6] A. P. Thompson, L. P. Swiler, C. R. Trott, S. M. Foiles, G. J. Tucker, Spectral neighbor
+analysis method for automated generation of quantum-accurate interatomic potentials,
+Journal of Computational Physics 285 (2015) 316–330.
+[7] R. Drautz, Atomic cluster expansion for accurate and transferable interatomic poten-
+tials, Physical Review B 99 (1) (2019) 014104.
+[8] J. Behler, M. Parrinello, Generalized Neural-Network Representation of High-
+Dimensional Potential-Energy Surfaces, Physical Review Letters 98 (14) (2007) 146401.
+[9] J. S. Smith, O. Isayev, A. E. Roitberg, ANI-1: An extensible neural network potential
+with DFT accuracy at force ﬁeld computational cost, Chemical Science 8 (4) (2017)
+3192–3203.
+15
+
+
+[10] L. Zhang, J. Han, H. Wang, R. Car, W. E, Deep Potential Molecular Dynamics: A Scalable
+Model with the Accuracy of Quantum Mechanics, Physical Review Letters 120 (14)
+(2018) 143001.
+[11] S. Batzner, A. Musaelian, L. Sun, M. Geiger, J. P. Mailoa, M. Kornbluth, N. Molinari,
+T. E. Smidt, B. Kozinsky, E(3)-equivariant graph neural networks for data-efﬁcient and
+accurate interatomic potentials, Nature Communications 13 (1) (2022) 2453.
+[12] I. Batatia, D. P. Kovács, G. N. C. Simm, C. Ortner, G. Csányi, MACE: Higher Order
+Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields
+(Jan. 2023). arXiv:2206.07697.
+[13] Y. Park, J. Kim, S. Hwang, S. Han, Scalable Parallel Algorithm for Graph Neural Network
+Interatomic Potentials in Molecular Dynamics Simulations, Journal of Chemical Theory
+and Computation 20 (11) (2024) 4857–4868.
+[14] Y.-L. Liao, A. J. Hoffman, S. C. Shen, A. Duval, S. W. Norwood, T. Smidt, EquiformerV3:
+Scaling Efﬁcient, Expressive, and General SE(3)-Equivariant Graph Attention Trans-
+formers (Apr. 2026). arXiv:2604.09130.
+[15] J. Hoja, L. Medrano Sandonas, B. G. Ernst, A. Vazquez-Mayagoitia, R. A. DiStasio Jr.,
+A. Tkatchenko, QM7-X, a comprehensive dataset of quantum-mechanical properties
+spanning the chemical space of small organic molecules, Scientiﬁc Data 8 (1) (2021)
+43.
+[16] R. Ramakrishnan, P. O. Dral, M. Rupp, O. A. von Lilienfeld, Quantum chemistry structures
+and properties of 134 kilo molecules, Scientiﬁc Data 1 (1) (2014) 140022.
+[17] D. S. Levine, M. Shuaibi, E. W. C. Spotte-Smith, M. G. Taylor, M. R. Hasyim, K. Michel,
+I. Batatia, G. Csányi, M. Dzamba, P. Eastman, N. C. Frey, X. Fu, V. Gharakhanyan,
+A. S. Krishnapriyan, J. A. Rackers, S. Raja, A. Rizvi, A. S. Rosen, Z. Ulissi, S. Vargas,
+C. L. Zitnick, S. M. Blau, B. M. Wood, The Open Molecules 2025 (OMol25) Dataset,
+Evaluations, and Models (Mar. 2026). arXiv:2505.08762.
+[18] S. Haastrup, M. Strange, M. Pandey, T. Deilmann, P. S. Schmidt, N. F. Hinsche, M. N.
+Gjerding, D. Torelli, P. M. Larsen, A. C. Riis-Jensen, J. Gath, K. W. Jacobsen, J. Jør-
+gen Mortensen, T. Olsen, K. S. Thygesen, The Computational 2D Materials Database:
+High-throughput modeling and discovery of atomically thin crystals, 2D Materials 5 (4)
+(2018) 042002.
+16
+
+
+[19] A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D. Richards, S. Dacek, S. Cholia, D. Gunter,
+D. Skinner, G. Ceder, K. A. Persson, Commentary: The Materials Project: A materials
+genome approach to accelerating materials innovation, APL Materials 1 (1) (2013)
+011002.
+[20] V. Gharakhanyan, L. Barroso-Luque, Y. Yang, M. Shuaibi, K. Michel, D. S. Levine,
+M. Dzamba, X. Fu, M. Gao, X. Liu, H. Ni, K. Noori, B. M. Wood, M. Uyttendaele, A. Boro-
+mand, C. L. Zitnick, N. Marom, Z. W. Ulissi, A. Sriram, Open Molecular Crystals 2025
+(OMC25) Dataset and Models (Aug. 2025). arXiv:2508.02651.
+[21] L. Barroso-Luque, M. Shuaibi, X. Fu, B. M. Wood, M. Dzamba, M. Gao, A. Rizvi, C. L.
+Zitnick, Z. W. Ulissi, Open Materials 2024 (OMat24) Inorganic Materials Dataset and
+Models (May 2026). arXiv:2410.12771.
+[22] A. Ramlaoui, M. Siron, I. Djafar, J. Musielewicz, A. Rossello, V. Schmidt, A. Duval,
+LeMat-Traj: A Scalable and Uniﬁed Dataset of Materials Trajectories for Atomistic
+Modeling (Aug. 2025). arXiv:2508.20875.
+[23] E. V. Podryabinkin, A. V. Shapeev, Active learning of linearly parametrized interatomic
+potentials, Computational Materials Science 140 (2017) 171–180.
+[24] R. Jinnouchi, K. Miwa, F. Karsai, G. Kresse, R. Asahi, On-the-Fly Active Learning of
+Interatomic Potentials for Large-Scale Atomistic Simulations, The Journal of Physical
+Chemistry Letters 11 (17) (2020) 6946–6955.
+[25] Y. Zhang, H. Wang, W. Chen, J. Zeng, L. Zhang, H. Wang, W. E, DP-GEN: A concurrent
+learning platform for the generation of reliable deep learning based potential energy
+models, Computer Physics Communications 253 (2020) 107206.
+[26] D. Bidoggia, N. Manko, M. Peressi, A. Marrazzo, AiiDA-TrainsPot: Towards automated
+training of neural-network interatomic potentials, Digital Discovery 5 (5) (2026) 2292–
+2309.
+[27] R. Verma, N. Joshi, J. Pfaendtner, SPARC: An Automated Workﬂow Toolkit for Acceler-
+ated Active Learning of Reactive Machine Learning Interatomic Potentials, Journal of
+Open Source Software 11 (121) (2026) 9468.
+[28] C. Chen, Y. Li, R. Zhao, Z. Liu, Z. Fan, G. Tang, Z. Wang, NepTrain and NepTrainKit: Auto-
+mated active learning and visualization toolkit for neuroevolution potentials, Computer
+Physics Communications 317 (2025) 109859.
+17
+
+
+[29] I. S. Novikov, K. Gubaev, E. V. Podryabinkin, A. V. Shapeev, The MLIP package: Mo-
+ment tensor potentials with MPI and active learning, Machine Learning: Science and
+Technology 2 (2) (2020) 025002.
+[30] K. T. Schütt, P. Kessel, M. Gastegger, K. A. Nicoli, A. Tkatchenko, K.-R. Müller, SchNet-
+Pack: A Deep Learning Toolbox For Atomistic Systems, Journal of Chemical Theory
+and Computation 15 (1) (2019) 448–455.
+[31] J. Zeng, D. Zhang, D. Lu, P. Mo, Z. Li, Y. Chen, M. Rynik, L. Huang, Z. Li, S. Shi, Y. Wang,
+H. Ye, P. Tuo, J. Yang, Y. Ding, Y. Li, D. Tisi, Q. Zeng, H. Bao, Y. Xia, J. Huang, K. Muraoka,
+Y. Wang, J. Chang, F. Yuan, S. L. Bore, C. Cai, Y. Lin, B. Wang, J. Xu, J.-X. Zhu, C. Luo,
+Y. Zhang, R. E. A. Goodall, W. Liang, A. K. Singh, S. Yao, J. Zhang, R. Wentzcovitch,
+J. Han, J. Liu, W. Jia, D. M. York, W. E, R. Car, L. Zhang, H. Wang, DeePMD-kit v2: A
+software package for deep potential models, The Journal of Chemical Physics 159 (5)
+(2023) 054801.
+[32] J. Zeng, X. Peng, Y.-B. Zhuang, H. Wang, F. Yuan, D. Zhang, R. Liu, Y. Wang, P. Tuo,
+Y. Zhang, Y. Chen, Y. Li, C. T. Nguyen, J. Huang, A. Peng, M. Rynik, W.-H. Xu, Z. Zhang,
+X.-Y. Zhou, T. Chen, J. Fan, W. Jiang, B. Li, D. Li, H. Li, W. Liang, R. Liao, L. Liu, C. Luo,
+L. Ward, K. Wan, J. Wang, P. Xiang, C. Zhang, J. Zhang, R. Zhou, J.-X. Zhu, L. Zhang,
+H. Wang, Dpdata: A Scalable Python Toolkit for Atomistic Machine Learning Data Sets,
+Journal of Chemical Information and Modeling (2025) acs.jcim.5c01767.
+[33] S. Batzner, A. Musaelian, L. Sun, M. Geiger, J. P. Mailoa, M. Kornbluth, N. Molinari,
+T. E. Smidt, B. Kozinsky, E(3)-equivariant graph neural networks for data-efﬁcient and
+accurate interatomic potentials, Nature Communications 13 (2022) 2453.
+[34] G. Simeon, G. de Fabritiis, TensorNet: Cartesian Tensor Representations for Efﬁcient
+Learning of Molecular Potentials (2023).
+[35] A. P. Thompson, H. M. Aktulga, R. Berger, D. S. Bolintineanu, W. M. Brown, P. S. Crozier,
+P. J. in ’t Veld, A. Kohlmeyer, S. G. Moore, T. D. Nguyen, R. Shan, M. J. Stevens,
+J. Tranchida, C. Trott, S. J. Plimpton, LAMMPS - a ﬂexible simulation tool for particle-
+based materials modeling at the atomic, meso, and continuum scales, Computer
+Physics Communications 271 (2022) 108171.
+[36] A. Hjorth Larsen, J. Jørgen Mortensen, J. Blomqvist, I. E. Castelli, R. Christensen,
+M. Dułak, J. Friis, M. N. Groves, B. Hammer, C. Hargus, E. D. Hermes, P. C. Jennings,
+P. Bjerre Jensen, J. Kermode, J. R. Kitchin, E. Leonhard Kolsbjerg, J. Kubal, K. Kaasbjerg,
+18
+
+
+S. Lysgaard, J. Bergmann Maronsson, T. Maxson, T. Olsen, L. Pastewka, A. Peterson,
+C. Rostgaard, J. Schiøtz, O. Schütt, M. Strange, K. S. Thygesen, T. Vegge, L. Vilhelmsen,
+M. Walter, Z. Zeng, K. W. Jacobsen, The atomic simulation environment—a Python
+library for working with atoms, Journal of Physics: Condensed Matter 29 (27) (2017)
+273002.
+[37] J. J. Mortensen, A. H. Larsen, M. Kuisma, A. V. Ivanov, A. Taghizadeh, A. Peter-
+son, A. Haldar, A. O. Dohn, C. Schäfer, E. Ö. Jónsson, E. D. Hermes, F. A. Nilsson,
+G. Kastlunger, G. Levi, H. Jónsson, H. Häkkinen, J. Fojt, J. Kangsabanik, J. Sødeq-
+uist, J. Lehtomäki, J. Heske, J. Enkovaara, K. T. Winther, M. Dulak, M. M. Melander,
+M. Ovesen, M. Louhivuori, M. Walter, M. Gjerding, O. Lopez-Acevedo, P. Erhart, R. Warm-
+bier, R. Würdemann, S. Kaappa, S. Latini, T. M. Boland, T. Bligaard, T. Skovhus, T. Susi,
+T. Maxson, T. Rossi, X. Chen, Y. L. A. Schmerwitz, J. Schiøtz, T. Olsen, K. W. Jacobsen,
+K. S. Thygesen, GPAW: An open Python package for electronic structure calculations,
+The Journal of Chemical Physics 160 (9) (2024) 092503.
+[38] G. A. Tribello, M. Bonomi, D. Branduardi, C. Camilloni, G. Bussi, PLUMED 2: New
+feathers for an old bird, Computer Physics Communications 185 (2) (2014) 604–613.
+[39] S. Grimme, J. Antony, S. Ehrlich, H. Krieg, A consistent and accurate ab initio
+parametrization of density functional dispersion correction (DFT-D) for the 94 ele-
+ments H-Pu, The Journal of Chemical Physics 132 (15) (2010) 154104.
+[40] S. Grimme, S. Ehrlich, L. Goerigk, Effect of the damping function in dispersion corrected
+density functional theory, Journal of Computational Chemistry 32 (7) (2011) 1456–1465.
+[41] D. G. A. Smith, L. A. Burns, K. Patkowski, C. D. Sherrill, Revised Damping Parameters
+for the D3 Dispersion Correction to Density Functional Theory, The Journal of Physical
+Chemistry Letters 7 (12) (2016) 2197–2203.
+[42] F. Yuan, Z. Ding, Y.-P. Liu, K. Cao, J. Fan, C. T. Nguyen, Y. Zhang, H. Wang, Y. Chen,
+J. Huang, T. Wen, M. Liu, Y. Li, Y.-B. Zhuang, H. Yu, P. Tuo, Y. Zhang, Y. Wang, L. Zhang,
+H. Wang, J. Zeng, DPDispatcher: Scalable HPC Task Scheduling for AI-Driven Science,
+Journal of Chemical Information and Modeling (2025) acs.jcim.5c02081.
+[43] J. Gardner, Graph-pes: Train and use graph-based ML models of potential energy
+surfaces, Zenodo (Feb. 2026).
+[44] B. Rhodes, S. Vandenhaute, V. Šimkus, J. Gin, J. Godwin, T. Duignan, M. Neumann,
+Orb-v3: Atomistic simulation at scale (2025).
+19
+
+
+[45] K. T. Schütt, H. E. Sauceda, P.-J. Kindermans, A. Tkatchenko, K.-R. Müller, SchNet –
+A deep learning architecture for molecules and materials, The Journal of Chemical
+Physics 148 (24) (2018) 241722.
+[46] K. T. Schütt, O. T. Unke, M. Gastegger, Equivariant message passing for the prediction
+of tensorial properties and molecular spectra (2021).
+[47] B. Lakshminarayanan, A. Pritzel, C. Blundell, Simple and Scalable Predictive Uncertainty
+Estimation using Deep Ensembles, in: Advances in Neural Information Processing
+Systems, Vol. 30, Curran Associates, Inc., 2017, pp. –.
+[48] G. Kresse, J. Furthmüller, Efﬁciency of ab-initio total energy calculations for metals
+and semiconductors using a plane-wave basis set, Computational Materials Science
+6 (1) (1996) 15–50.
+[49] X. Gonze, J. M. Beuken, R. Caracas, F. Detraux, M. Fuchs, G. M. Rignanese, L. Sindic,
+M. Verstraete, G. Zerah, F. Jollet, M. Torrent, A. Roy, M. Mikami, Ph. Ghosez, J. Y. Raty,
+D. C. Allan, First-principles computation of material properties: The ABINIT software
+project, Computational Materials Science 25 (3) (2002) 478–492.
+[50] T. D. Kühne, M. Iannuzzi, M. Del Ben, V. V. Rybkin, P. Seewald, F. Stein, T. Laino, R. Z. Khal-
+iullin, O. Schütt, F. Schiffmann, D. Golze, J. Wilhelm, S. Chulkov, M. H. Bani-Hashemian,
+V. Weber, U. Borštnik, M. Taillefumier, A. S. Jakobovits, A. Lazzaro, H. Pabst, T. Müller,
+R. Schade, M. Guidon, S. Andermatt, N. Holmberg, G. K. Schenter, A. Hehn, A. Bussy,
+F. Belleﬂamme, G. Tabacchi, A. Glöß, M. Lass, I. Bethune, C. J. Mundy, C. Plessl,
+M. Watkins, J. VandeVondele, M. Krack, J. Hutter, CP2K: An electronic structure and
+molecular dynamics software package - Quickstep: Efﬁcient and accurate electronic
+structure calculations, The Journal of Chemical Physics 152 (19) (2020) 194103.
+[51] I. Carnimeo, F. Afﬁnito, S. Baroni, O. Baseggio, L. Bellentani, R. Bertossa, P. D. Delugas,
+F. F. Rufﬁno, S. Orlandini, F. Spiga, P. Giannozzi, Quantum ESPRESSO: One Further Step
+toward the Exascale, Journal of Chemical Theory and Computation 19 (20) (2023)
+6992–7006.
+[52] C. Bannwarth, E. Caldeweyher, S. Ehlert, A. Hansen, P. Pracht, J. Seibert, S. Spicher,
+S. Grimme, Extended tight-binding quantum chemistry methods, WIREs Computational
+Molecular Science 11 (2) (2021) e1493.
+[53] A. Togo, L. Chaput, T. Tadano, I. Tanaka, Implementation strategies in phonopy and
+Phono3py, Journal of Physics: Condensed Matter 35 (35) (2023) 353001.
+20
+
+
+[54] C. Qian, B. McLean, D. Hedman, F. Ding, A comprehensive assessment of empirical
+potentials for carbon materials, APL Materials 9 (6) (2021) 061102.
+[55] C. T. Nguyen, CLFF documentation, https://thangckt.github.io/clff/ (2026).
+[56] O. Zaghen, M. Zhdanov, D. Coscia, D. R. Wessels, E. J. Bekkers, Uncertainty-aware
+Machine Learning Interatomic Potentials via Learned Functional Perturbations (May
+2026). arXiv:2605.19939.
+21
+
+
+Supporting Information
+for
+CLFF: Automated Framework for Concurrent Learning Force
+Fields and Material Property Calculations
+Cao Thang Nguyen1, Sung Youb Kim1,∗
+1Department of Mechanical Engineering, Ulsan National Institute of Science and
+Technology, Ulsan, 44919, South Korea
+1. PES calculations
+We modeled the bilayer 2H-MoS2 structure using a 2×2×2 supercell with periodic bound-
+ary conditions applied in all dimensions. A 25 Å vacuum layer was introduced along the
+interlayer direction to eliminate spurious interactions between periodic images. In our DFT
+calculations, core-valence interactions were described by the projector augmented-wave
+(PAW) method [1, 2] with a plane-wave cutoff energy of 550 eV. The exchange-correlation
+potential was treated within the generalized gradient approximation (GGA) parameterized
+by the Perdew-Burke-Ernzerhof (PBE) formulation [3]. To capture long-range dispersion ef-
+fects, we applied the DFT-D3 correction with Becke-Johnson (BJ) damping [4]. The Brillouin
+zone was sampled using a Monkhorst-Pack k-point grid with a density of 7 points per Å−1.
+All structures were fully relaxed until the residual atomic forces fell below 0.01 eV/Å, and
+the convergence criterion for electronic self-consistency was set to 10−6 eV. We performed
+all DFT calculations using the GPAW package [5]. The MLIP-driven MD simulations were
+conducted using LAMMPS [6], and the interatomic interactions between Mo and S atoms
+were modeled using a SevenNet architecture model [7] developed via CLFF’s concurrent
+learning workﬂow. It should be noted that the objective of this application is to demonstrate
+the practical utility of CLFF in orchestrating complex workﬂows across heterogeneous
+computing resources; the MLIP model used here serves a diagnostic testing purpose and
+is not intended for production-grade calculations.
+A bilayer 2H-MoS2 structure in the AA-stacking conﬁguration served as the initial ref-
+erence. The interlayer distance was ﬁxed at 6.64 Å, deﬁned as the equilibrium distance
+between consecutive molybdenum planes obtained from a separate bulk 2H-MoS2 DFT
+∗Corresponding Author: sykim@unist.ac.kr
+
+
+optimization. The 2D PES was constructed by systematically shifting the top layer later-
+ally along the lattice vectors, generating a grid of conﬁgurations spanning the relevant
+structural space. Each conﬁguration was subsequently evaluated via DFT or MLIP-driven
+MD minimization to determine the corresponding potential energy. CLFF completely au-
+tomates and streamlines this PES calculation pipeline, from generating the initial bilayer
+MoS2 structure and preparing necessary DFT/MD input scripts, to submitting remote jobs,
+monitoring execution status, retrieving results, and rendering the ﬁnal PES visualization.
+Unlike traditional sequential scanning routines, CLFF samples the entire scanning space
+at once, generates all computational tasks, and then distributes them across designated
+remote machines via the workload distribution framework described in Section 2.4. This
+parallelized execution across heterogeneous computing resources signiﬁcantly reduces
+the total wall-clock time required for PES construction.
+2. Reproducing Calculations
+Please download necessary ﬁles at this link:
+https://thangckt.github.io/clff/manual/supplementary_clff_paper.zip
+2.1. Environment Preparation
+Installation scripts to set up the necessary computing environments for CLFF are located
+in the _install/ directory. These scripts assume the following prerequisites:
+• A Linux environment utilizing conda as the package manager.
+• An active conda installation accessible in your system’s PATH.
+• Remote computing clusters accessible via SSH and managed by the SLURM job
+scheduler.
+Initialize conda by appending the following line to your ~/.bashrc ﬁle:
+source /path/to/condaforge/etc/profile.d/conda.sh
+Verify that conda is available in your PATH:
+conda --version
+2.1.1. Install CLFF
+Install the CLFF package on your local machine using:
+bash ./_install/1_install_CLFF.sh
+2
+
+
+Figure S1: Example of real-time logging and status updates from CLFF console.
+2.1.2. Install GPAW
+Install GPAW on the remote computing cluster to enable DFT calculations:
+bash ./_install/2_install_Gpaw.sh
+2.1.3. Install LAMMPS
+Install LAMMPS on the remote computing cluster to enable MD simulations:
+bash ./_install/3_install_LammpsSevenn.sh
+3
+
+
+2.1.4. Install SevenNet
+Install SevenNet on the remote computing cluster to enable MLIP training:
+bash ./_install/4_install_Sevenn.sh
+2.2. Reproducing PES Calculations
+Dedicated template directories contain the scripts required to perform Potential Energy
+Surface (PES) scans using GPAW, LAMMPS, or any ASE-compatible calculator.
+2.2.1. PES via GPAW
+Navigate to the directory ./example_pes_gpaw/ and perform the following steps:
+1. Ensure CLFF and GPAW are installed as detailed above.
+2. Conﬁgure your remote computing resources in MACHINE.yml.
+3. Run the following commands:
+conda activate py13test_clff
+clff_pes PARAM_pes.yml MACHINE.yml
+Upon completion, the results will be stored in ./example_pes_gpaw/MoS2_mx2_2H_02x02x02/02_pes/.
+2.2.2. PES via LAMMPS
+Navigate to the directory ./example_pes_lammps/ and perform the following steps:
+1. Ensure CLFF and LAMMPS are installed as detailed above.
+2. Conﬁgure your remote computing resources in MACHINE.yml.
+3. Run the following commands:
+conda activate py13test_clff
+clff_pes PARAM_pes.yml MACHINE.yml
+Upon completion, the results will be stored in ./example_pes_lammps/MoS2_mx2_2H_04x04x02/02_pes/.
+2.2.3. PES via ASE-Compatible Calculators
+Navigate to the directory ./example_pes_ASEcalculator/ and perform the following
+steps:
+1. Ensure CLFF and SevenNet are installed as detailed above.
+2. Conﬁgure your remote computing resources in MACHINE.yml.
+3. Run the following commands:
+4
+
+
+conda activate py13test_clff
+clff_pes PARAM_pes.yml MACHINE.yml
+Upon completion, the results will be stored in ./example_pes_ASEcalculator/MoS2_mx2_2H_02x02x02/02
+Note: You can switch to any alternative ASE calculator by redeﬁning it in the ﬁle:
+./example_pes_ASEcalculator/custom_ase_calculator.py.
+2.3. Concurrent Learning with SevenNet MLIP
+Template scripts to run the concurrent learning loop with SevenNet are provided in the
+directory ./example_concurrent_learning/.
+Navigate to ./example_concurrent_learning/ and perform the following steps:
+1. Ensure CLFF, GPAW, LAMMPS, and SevenNet are installed as detailed above.
+2. Conﬁgure your remote computing resources in MACHINE.yml.
+3. Deﬁne parameters in PARAM_cl.yml.
+4. Launch the concurrent learning workﬂow:
+conda activate py13test_clff
+pip install sevenn==0.12.1
+clff_cl PARAM_cl.yml MACHINE.yml
+2.4. Additional Examples
+Additional application examples are available on the CLFF documentation site [8].
+References
+[1] P. E. Blöchl, Projector augmented-wave method, Physical Review B 50 (24) (1994) 17953–
+17979.
+[2] G. Kresse, D. Joubert, From ultrasoft pseudopotentials to the projector augmented-wave
+method, Physical Review B 59 (3) (1999) 1758–1775.
+[3] J. P. Perdew, K. Burke, M. Ernzerhof, Generalized Gradient Approximation Made Simple,
+Physical Review Letters 77 (18) (1996) 3865–3868.
+[4] S. Grimme, S. Ehrlich, L. Goerigk, Effect of the damping function in dispersion corrected
+density functional theory, Journal of Computational Chemistry 32 (7) (2011) 1456–1465.
+5
+
+
+[5] J. J. Mortensen, A. H. Larsen, M. Kuisma, A. V. Ivanov, A. Taghizadeh, A. Peterson, A. Hal-
+dar, A. O. Dohn, C. Schäfer, E. Ö. Jónsson, E. D. Hermes, F. A. Nilsson, G. Kastlunger,
+G. Levi, H. Jónsson, H. Häkkinen, J. Fojt, J. Kangsabanik, J. Sødequist, J. Lehtomäki,
+J. Heske, J. Enkovaara, K. T. Winther, M. Dulak, M. M. Melander, M. Ovesen, M. Louhivuori,
+M. Walter, M. Gjerding, O. Lopez-Acevedo, P. Erhart, R. Warmbier, R. Würdemann,
+S. Kaappa, S. Latini, T. M. Boland, T. Bligaard, T. Skovhus, T. Susi, T. Maxson, T. Rossi,
+X. Chen, Y. L. A. Schmerwitz, J. Schiøtz, T. Olsen, K. W. Jacobsen, K. S. Thygesen, GPAW:
+An open Python package for electronic structure calculations, The Journal of Chemical
+Physics 160 (9) (2024) 092503.
+[6] A. P. Thompson, H. M. Aktulga, R. Berger, D. S. Bolintineanu, W. M. Brown, P. S. Crozier,
+P. J. in ’t Veld, A. Kohlmeyer, S. G. Moore, T. D. Nguyen, R. Shan, M. J. Stevens, J. Tranchida,
+C. Trott, S. J. Plimpton, LAMMPS - a ﬂexible simulation tool for particle-based materials
+modeling at the atomic, meso, and continuum scales, Computer Physics Communica-
+tions 271 (2022) 108171.
+[7] Y. Park, J. Kim, S. Hwang, S. Han, Scalable Parallel Algorithm for Graph Neural Network
+Interatomic Potentials in Molecular Dynamics Simulations, Journal of Chemical Theory
+and Computation 20 (11) (2024) 4857–4868.
+[8] C. T. Nguyen, CLFF documentation, https://thangckt.github.io/clff/ (2026).
+6

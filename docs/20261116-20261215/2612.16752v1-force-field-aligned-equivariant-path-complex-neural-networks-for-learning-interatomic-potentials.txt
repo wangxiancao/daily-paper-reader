@@ -1,0 +1,3670 @@
+Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning
+Interatomic Potentials
+Long D. Nguyen1, Cuong M. Pham1, Kelin Xia2, Binh P. Nguyen1∗
+1School of Mathematics and Statistics, Victoria University of Wellington, New Zealand
+2School of Physical and Mathematical Sciences, Nanyang Technological University, Singapore
+duylong.nguyen@vuw.ac.nz, cuong.pham@vuw.ac.nz, xiakelin@ntu.edu.sg, binh.p.nguyen@vuw.ac.nz
+Abstract
+Graph neural networks naturally model pairwise interactions
+but do not explicitly represent the hierarchy of many-body
+configurations underlying molecular force fields. Topologi-
+cal deep learning provides higher-order computational do-
+mains, but molecular path complex models mainly target in-
+variant prediction, while general equivariant frameworks lack
+force-field-specific path relations. We introduce EPiC, a force-
+field-aligned E(3)-equivariant path complex architecture for
+molecular energy, force, and future position prediction. EPiC
+lifts a molecular configuration into rank-0 atoms, rank-1 lo-
+cal pairs, rank-2 angle paths, and rank-3 torsion paths, and
+equips them with typed relations that explicitly encode pair-
+wise, angular, proper-torsion, improper-torsion, selected five-
+body, and cross-rank interactions. Relation-specific invariant
+geometry is integrated with path complex message passing,
+while equivariant coordinate updates preserve translation, ro-
+tation, and reflection symmetries. The resulting backbone sup-
+ports invariant energy prediction with conservative forces and
+direct equivariant position prediction. We establish the permu-
+tation and E(3) symmetry properties of EPiC and characterize
+the primitive interaction orders induced by its typed path re-
+lations. Experiments on MD17, rMD17, chemically diverse
+force field benchmarks, and molecular future position predic-
+tion demonstrate competitive performance, highlighting the
+benefit of making interaction order, atom roles, and geometric
+context explicit within a unified higher-order representation.
+1
+Introduction
+Machine learning interatomic potentials (force fields) pro-
+vide a practical alternative to expensive electronic-structure
+calculations by approaching quantum-mechanical accuracy
+at substantially lower computational cost (Batatia et al. 2022;
+Wang et al. 2023; Aykent and Xia 2025). Geometric deep
+learning has become a central design paradigm in this area,
+using physically motivated geometric priors to improve data
+efficiency and predictive accuracy (Batzner et al. 2022). Early
+models relied primarily on pairwise distances (Schütt et al.
+2017), whereas later directional and equivariant architec-
+tures incorporated angles, torsions, vector features, spherical
+harmonics, and tensor products (Gasteiger, Yeshwanth, and
+∗Corresponding author.
+Copyright © 2027, Association for the Advancement of Artificial
+Intelligence (www.aaai.org). All rights reserved.
+Günnemann 2021; Klicpera, Becker, and Günnemann 2021;
+Frank, Unke, and Müller 2022; Liu et al. 2022; Batzner et al.
+2022; Aykent and Xia 2025). Despite this progress, most
+methods still operate on atom-centered graphs, where higher-
+order interactions are recovered through repeated pairwise
+propagation or handled by separate geometric modules. Re-
+cent work has demonstrated the importance of explicitly
+modeling interaction order. MACE (Batatia et al. 2022) con-
+structs higher-body equivariant messages and shows that in-
+creasing local body order can reduce the required message-
+passing depth, while QuinNet (Wang et al. 2023) explicitly
+models three-, four-, and five-body interaction topologies.
+Nevertheless, these methods retain an underlying pairwise
+graph rather than representing the interaction hierarchy as
+the computational domain itself.
+Classical molecular force fields suggest a natural organi-
+zation for such a domain: pairwise, angular, proper-torsion,
+improper-torsion, and higher-body terms are associated with
+local atomic configurations of increasing order (Cornell et al.
+1995). Ordinary graphs do not preserve this hierarchy explic-
+itly; atoms and pairwise edges are native objects, whereas
+angles, torsions, and relations among them must be recon-
+structed inside message functions. Consequently, interaction
+order, atom role, geometric context, and cross-order infor-
+mation flow remain implicit. We refer to a representation as
+force-field-aligned when its computational entities, relation
+types, and geometric descriptors are organized according to
+this interaction hierarchy.
+Topological deep learning provides a suitable abstraction
+by placing learnable states on entities of multiple ranks and
+propagating information through incidence and adjacency
+relations (Battiloro et al. 2025). Path complexes (Grigor’yan
+et al. 2012) are particularly natural for molecular systems be-
+cause ordered paths directly represent atom pairs, three-atom
+chains, and four-atom chains. However, existing path com-
+plex networks mainly target invariant molecular property pre-
+diction (Li et al. 2024), while general equivariant topological
+architectures do not specialize their higher-order structure to
+the interaction semantics of molecular force fields.
+We introduce EPiC, an E(3)-equivariant path complex
+architecture that realizes molecular learning on an ex-
+plicit force-field-aligned higher-order domain. EPiC lifts
+each molecular configuration into rank-0 atoms, rank-1 lo-
+cal pairs, rank-2 angle paths, and rank-3 torsion paths. Its
+arXiv:2612.16752v1  [cs.LG]  10 Dec 2026
+
+
+central innovation is a typed relation hierarchy over these
+paths: same-rank relations encode pairwise, angular, proper-
+torsion, improper-torsion, and selected five-body interaction
+topologies, while cross-rank incidence relations propagate
+information between consecutive interaction orders. Thus,
+EPiC does not merely append higher-order features to an
+atom graph; it makes molecular many-body structure the or-
+ganizing principle of the network. This formulation yields a
+unified topological factorization of molecular interactions
+in which interaction order, atom role, geometric context,
+and cross-order information flow are represented explicitly
+within one heterogeneous message-passing language. The
+same backbone supports invariant energy prediction and
+equivariant transformations of atomic positions and veloci-
+ties, demonstrating that the proposed representation naturally
+accommodates both scalar and geometric molecular targets.
+Contributions. Our main contributions are:
+• We introduce EPiC, the first force-field-aligned equiv-
+ariant path complex architecture that organizes atoms,
+local pairs, angle paths, and torsion paths within a unified
+higher-order molecular representation.
+• We formulate a typed relation hierarchy that unifies pair-
+wise, angular, proper- and improper-torsion, and selected
+five-body interaction topologies in one message-passing
+framework.
+• We provide an explicit topological factorization of molec-
+ular many-body interactions, making interaction order,
+geometric role, and information flow across path ranks
+native components of the architecture rather than implicit
+consequences of pairwise propagation.
+• We establish the relevant permutation and E(3) symme-
+try properties and characterize the primitive interaction
+orders induced by the typed path relations.
+• We evaluate EPiC on molecular energy and force bench-
+marks spanning small and chemically diverse systems,
+together with future atomic position prediction, demon-
+strating the effectiveness of force-field-aligned path inter-
+actions across different molecular learning tasks.
+2
+Related Work
+GNN-Based Interatomic Potentials.
+Graph neural in-
+teratomic potentials learn molecular energies and atomic
+forces, which are numerically integrated to generate tra-
+jectories. SchNet (Schütt et al. 2017) predicts invariant
+energies from interatomic distances and derives conserva-
+tive forces by differentiation. DimeNet (Gasteiger, Groß,
+and Günnemann 2020) and DimeNet++ (Gasteiger et al.
+2020) add directional message passing with bond angles,
+while SphereNet (Liu et al. 2022) and GemNet (Klicpera,
+Becker, and Günnemann 2021) further incorporate tor-
+sional and dihedral geometry. Equivariant models such as
+PaiNN (Schütt, Unke, and Gastegger 2021) preserve di-
+rectional information through vector features. More recent
+methods increase many-body expressivity: MACE (Bata-
+tia et al. 2022) uses higher-body atomic-cluster expansions,
+ViSNet (Wang et al. 2024) captures angular, dihedral, and
+improper-torsion interactions through vector–scalar opera-
+tions, and QuinNet (Wang et al. 2023) explicitly models up
+to five-body interaction topologies. GotenNet (Aykent and
+Xia 2025) and SO3KRATES (Frank, Unke, and Müller 2022)
+further improve efficiency and non-local modeling with high-
+degree features, tensor refinement, and spherical attention.
+Topological Deep Learning.
+Topological neural networks
+extend graph message passing beyond pairwise node re-
+lations by organizing higher-order entities across multiple
+ranks. Early approaches, such as Message Passing Sim-
+plicial Networks (Bodnar et al. 2021), operate on simpli-
+cial complexes, where vertices, edges, triangles, and higher-
+dimensional simplices interact through incidence and adja-
+cency relations. Path Complex models (Truong and Chin
+2024) instead use elementary paths, which occur naturally
+in connected graphs, as higher-order computational units. In
+particular, Path Complex Neural Networks (Li et al. 2024) lift
+graphs into path complexes, propagate information through
+boundary, coboundary, and adjacency relations, and assign
+physical meaning to path ranks corresponding to pairwise,
+angular, and dihedral interactions. A parallel line of work
+incorporates Euclidean symmetry into topological message
+passing. E(n)-Equivariant Message Passing Simplicial Net-
+works (Eijkelboom, Hesselink, and Bekkers 2023) condition
+simplicial messages on geometric invariants, such as simplex
+volumes and relative geometric quantities, while preserving
+equivariance in coordinate updates. E(n)-Equivariant Mes-
+sage Passing Cellular Networks (Kova˘c et al. 2024) extend
+this idea to cellular complexes, which naturally represent
+non-simplicial structures such as polygonal rings. SE3Set
+(Wu et al. 2025) extends equivariant message passing to
+molecular hypergraphs, representing chemical fragments as
+hyperedges to capture higher-order interactions. More gen-
+erally, E(n)-Equivariant Topological Neural Networks (Bat-
+tiloro et al. 2025) operate on combinatorial complexes en-
+compassing graphs, simplicial, path, and cell complexes, as
+well as hypergraphs, enabling updating higher-rank cell fea-
+tures using relation-specific geometric invariants.
+Positioning of EPiC.
+Despite growing interest in topolog-
+ical deep learning, its use for molecular force field learning
+and geometric state prediction remains underdeveloped. Ex-
+isting methods leave a clear representational gap. General
+E(n)-Equivariant Topological Neural Networks (Battiloro
+et al. 2025) use generic higher-order complexes and geo-
+metric relations without aligning them with the interaction
+hierarchy of molecular force fields. Conversely, Path Com-
+plex Neural Networks (Li et al. 2024) naturally represent
+molecular many-body configurations across path ranks, but
+mainly target invariant property prediction and do not ex-
+plicitly separate interaction-specific same-rank relations.
+EPiC bridges this gap with a force-field-aligned E(3)-
+equivariant path complex whose ranks represent atoms, pairs,
+angles, and torsions, and whose typed relations explicitly en-
+code pairwise, angular, proper- and improper-torsion, and
+selected five-body interactions. Unlike prior approaches that
+either apply generic equivariant message passing to higher-
+order complexes or attach specialized many-body modules
+to an atom graph, EPiC provides a unified path complex lan-
+guage in which interaction order, geometric role, and cross-
+rank information flow are represented explicitly. This same
+
+
+architecture supports both molecular force field learning and
+atomic state prediction.
+3
+Preliminaries
+Path Complex.
+Path complexes were originally introduced
+for directed graphs and finite sets, together with path homol-
+ogy for extracting intrinsic topological information from such
+structures (Grigor’yan et al. 2012). Let G = (V, E) be a sim-
+ple undirected graph. A k-path is an ordered sequence of k+1
+distinct vertices σ = (v0, v1, . . . , vk) such that (vi−1, vi) ∈
+E for every i = 1, . . . , k. Its rank is rk(σ) = k, so k-path
+and rank-k path are equivalent terms. We identify each path
+with its reversal, (v0, . . . , vk) ∼(vk, . . . , v0). A path com-
+plex P = {Pk}k≥0 is a collection of allowed paths that is
+closed under endpoint truncation: if σ = (v0, . . . , vk) ∈Pk,
+then (v0, . . . , vk−1) and (v1, . . . , vk) belong to Pk−1.
+Neighborhood Relations.
+For a k-path σ, its boundary and
+coboundary neighborhoods are defined as
+B(σ) = {τ ∈Pk−1 : τ ≺σ}, C(σ) = {τ ∈Pk+1 : σ ≺τ},
+where τ ≺σ indicates that τ is obtained by removing one
+endpoint from σ. Two distinct k-paths are lower adjacent if
+they share a common (k −1)-path and upper adjacent if they
+are both faces of a common (k + 1)-path:
+N↓(σ) =
+{︁
+τ ∈Pk \ {σ} : B(σ) ∩B(τ)̸ = ∅
+}︁
+,
+N↑(σ) =
+{︁
+τ ∈Pk \ {σ} : C(σ) ∩C(τ)̸ = ∅
+}︁
+.
+These relations support message passing both across path
+ranks through boundary and coboundary neighborhoods and
+within the same rank through lower and upper adjacencies.
+Group Equivariance and Euclidean Symmetry.
+Let a
+group G act on the input and output spaces X and Y through
+transformations ρX (g) and ρY(g), respectively. A function
+f : X →Y is G-equivariant if f(ρX (g)x) = ρY(g)f(x) for
+all x ∈X and g ∈G. It is G-invariant if f(ρX (g)x) = f(x).
+For molecular systems, we consider the Euclidean group
+E(3). A transformation g = (Q, a) ∈E(3), where Q ∈
+O(3) is a rotation or reflection and a ∈R3 is a translation,
+acts on atomic positions and velocities as ri ↦→Qri + a
+and vi ↦→Qvi. Thus, energies are invariant, whereas forces,
+velocities, and displacements transform equivariantly under
+Q: Eθ(QR+a) = Eθ(R) and yθ(QR+a) = Qyθ(R) for
+force or displacement outputs. Absolute position predictions
+satisfy ˆ︁Rθ(QR + a, QV) = Q ˆ︁Rθ(R, V) + a.
+4
+Equivariant Path Complex Neural Network
+4.1
+Force-Field-Aligned Path Lifting
+Given a molecular configuration with atomic types Z =
+(z1, . . . , zN), coordinates R = (r1, . . . , rN), optional ve-
+locities V = (v1, . . . , vN), and covalent bonds Ebond, EPiC
+lifts the molecular graph into a path complex P = ⋃︁3
+r=0 Pr
+of maximum rank 3, where rk(σ) = k if σ ∈Pk. Rank-
+0, rank-1, rank-2, and rank-3 paths represent atoms, local
+atom pairs, angle paths, and torsion paths, respectively. Local
+pairs include both covalent bonds and non-bonded interac-
+tions within a cutoff radius rcut, whereas higher-rank paths
+Relation Order Geometry
+Interpretation
+adj0,0,1
+2
+dij
+pairwise
+adj1,1,0
+3
+θijk
+shared-atom angle
+adj1,1,2
+3
+θijk
+coface-conditioned angle
+adj2,2,1
+4
+ϕijkl or αijkl
+proper/improper
+adj2,2,3
+4
+ϕijkl
+torsion-path coface
+adj3,3,2
+5
+ωijklm
+co-/counter-oriented
+Table 1: Force-field-aligned same-rank relations and their
+primitive interaction orders in EPiC.
+are constructed only from consecutive covalent bonds. This
+preserves the interaction hierarchy of classical force fields
+while avoiding the combinatorial growth that would result
+from lifting the full cutoff graph.
+Each path σ ∈Pr is initialized by a rank-specific encoder,
+h(0)
+σ
+= Φr(σ; Z, R), with r = rk(σ), using path-reversal-
+consistent and E(3)-invariant geometric descriptors. Rank-0
+states encode atomic attributes, while higher ranks progres-
+sively incorporate pairwise, angular, torsional, area, and vol-
+ume information. The resulting path states are invariant to
+Euclidean transformations and transform consistently under
+atom relabeling. Detailed rank-wise feature constructions are
+provided in Appendix B.4, and their symmetry properties are
+established in Section 5.
+4.2
+Typed Many-Body Path Relations
+The central contribution of EPiC is to encode this interac-
+tion hierarchy as typed relations between paths, rather than
+reconstructing each many-body configuration within sepa-
+rate atom-level message functions. For σ, τ ∈Pk, adjk,k,q
+denotes a same-rank relation mediated by a shared or com-
+mon rank-q path. Each relation type jointly specifies the in-
+teraction topology, participating atom roles, and geometric
+encoder. Accordingly, pairwise, angular, proper-, improper-
+torsion, and selected five-body interactions are represented
+within a single heterogeneous path complex domain.
+Let rij = rj −ri and dij = ∥rij∥2. Each same-rank
+relation ρ between σ and τ is assigned an E(3)-invariant ge-
+ometric descriptor gρ
+σ,τ, computed from the atoms in σ ∪τ.
+Canonical path orderings are used only for exposition: the re-
+sulting descriptors are invariant to reflection and unchanged
+by reversing either stored path, as established in Section 5.
+The complete same-rank relations are summarized in Table 1.
+Pairwise and angular relations.
+The relation adj0,0,1 con-
+nects two atoms through a rank-1 pair path and uses the in-
+teratomic distance dij. Because P1 contains both covalent
+bonds and cutoff-induced pairs, this relation covers local
+bonded and non-bonded interactions.
+For two rank-1 paths sharing an atom, e.g., σ = (i, j) and
+τ = (j, k), adj1,1,0 resolves the shared center j and the two
+free endpoints i and k. Its invariant angular geometry is
+cθ =
+r⊤
+jirjk
+∥rji∥2∥rjk∥2
+,
+sθ =
+√︂
+1 −c2
+θ.
+(1)
+The upper relation adj1,1,2 couples rank-1 paths associated
+with a common rank-2 mediator υ = (i, j, k) and uses the
+
+
+Typed Many-Body Path Relations
+covalent edge
+cutoff edge
+Rank-1 path
+j
+Angular relation 
+,  
+ 
+j
+i
+k
+i
+k
+Proper-torsion relation
+,  
+ 
+Counter-oriented five-body relation
+,  
+ 
+i
+m
+Co-oriented five-body relation 
+,  
+i
+m
+k
+j
+k
+j
+i
+i
+Malondialdehyde
+j
+Rank-2 path
+Rank-3 path
+j
+k
+Force-Field-Aligned Path Lifting
+Improper-torsion relation 
+,  
+ 
+Pairwise relation 
+,  
+Figure 1: Overview of EPiC. Top: the molecular graph is lifted into a path complex with rank-1 covalent and cutoff-induced pairs
+and covalent rank-2 and rank-3 paths. Bottom: typed same-rank relations encode dij, θijk, proper/improper torsions ϕijkl and
+αijkl, and counter-/co-oriented five-body angles ωctr
+ijklm and ωco
+ijklm. The corresponding relations are adj0,0,1, adj1,1,0, adj1,1,2,
+adj2,2,1, adj2,2,3, and adj3,3,2.
+central angle θ(υ) = θijk as a coface-level invariant descrip-
+tor. Thus, adj1,1,0 and adj1,1,2 may use the same angular
+variable but encode distinct lower- and upper-adjacency se-
+mantics.
+Proper and improper four-body relations.
+Two rank-
+2 paths can interact through either a shared rank-1 path,
+adj2,2,1, or a common rank-3 coface, adj2,2,3. When their
+atom roles form a chain, e.g., (i, j, k) and (j, k, l), both re-
+lations induce the proper torsion (i, j, k, l). With nijk =
+rji × rjk, and njkl = rkj × rkl, we encode its reflection-
+safe geometry by
+cϕ = ˆ︁n⊤
+ijkˆ︁njkl,
+sϕ =⃓⃓ˆ︁r⊤
+jk
+(︁ˆ︁nijk × ˆ︁njkl
+)︁⃓⃓
+.
+(2)
+Hence, cϕ = cos ϕijkl and sϕ = | sin ϕijkl|, making the
+descriptor invariant to reflection and path reversal.
+The same lower-adjacency family adj2,2,1 can also induce
+an improper configuration. For σ = (k, i, j) and τ = (l, i, j),
+atom i is the common center, (i, j) is the out-of-plane bond,
+and (i, k, l) defines the reference plane. Let nikl = rik ×ril.
+We use
+sα =⃓⃓ˆ︁r⊤
+ijˆ︁nikl⃓⃓,
+cα =
+√︁
+1 −s2α.
+(3)
+Proper and improper instances are distinguished by topolog-
+ical atom-role resolution and processed by separate relation
+encoders, even though both belong to adj2,2,1.
+Five-body relations.
+The relation adj3,3,2 connects two
+rank-3 paths sharing a rank-2 path. Let ν = (j, k, l) be the
+shared path and i, m the two nonshared atoms. The relative
+attachment of i and m to the atoms of ν induces two five-body
+relation types.
+In the counter-oriented case, σ = (i, j, k, l) and τ =
+(j, k, l, m), and the terminal planes are represented by
+nσ
+ctr = rij × rik,
+nτ
+ctr = rkl × rkm.
+In the co-oriented case, σ = (i, j, k, l) and τ = (m, j, k, l),
+we compare the shared-path plane with the extension plane:
+nsh
+co = rjk × rjl,
+next
+co = rij × rim.
+The latter construction depends on all five atoms, unlike
+a comparison between terminal faces that would omit the
+endpoint l. For either subtype κ ∈{ctr, co}, the unoriented
+inter-plane geometry is
+cκ
+ω =⃓⃓ˆ︁nκ⊤
+1 ˆ︁nκ
+2⃓⃓,
+sκ
+ω =
+√︁
+1 −(cκω)2.
+(4)
+The absolute inner product treats the planes as unoriented and
+preserves reflection and path-reversal invariance. Counter-
+and co-oriented instances correspond to distinct five-body
+topologies and therefore use separate encoders.
+Relation encoding.
+Each non-radial relation is represented
+by an invariant angular pair (cγ, ˜︁sγ), where γ ∈{θ, ϕ, α, ω}.
+This pair defines a canonical angle ¯γ such that (cγ, ˜︁sγ) =
+(cos ¯γ, sin ¯γ). For bond angles and proper torsions, ¯θ, ¯ϕ ∈
+[0, π], whereas the unsigned improper and five-body con-
+structions yield ¯α, ¯ω ∈[0, π/2]. Using only this first-order
+
+
+pair may limit the representation of higher-frequency angu-
+lar dependencies, so we expand it with an order-K circular
+Chebyshev basis:
+CircChebK(cγ, ˜︁sγ) =
+[︁
+{Tn(cγ)}K
+n=1⃦⃦
+{˜︁sγUn−1(cγ)}K
+n=1
+]︁
+,
+(5)
+which yields the harmonics cos(n¯γ) and sin(n¯γ) of the cor-
+responding canonical unoriented angle ¯γ. For relation ρ be-
+tween paths σ and τ, we encode its invariant geometry as
+gρ
+σ,τ =
+{︄
+fcut(dij) RBF(dij),
+ρ = adj0,0,1,
+CircChebKρ
+(︁
+cγ, ˜︁sγ
+)︁
+,
+otherwise,
+(6)
+where fcut is a smooth envelope vanishing at rcut; the second
+case covers all higher-order relations. The initial relation state
+is e(0,ρ)
+σ,τ
+= f κ
+ρ (gρ
+σ,τ) ∈Rde, where f κ
+ρ encodes relation ρ
+with resolved subtype κ.
+4.3
+Relation-Aware Path Message Passing
+Let R denote the full set of message-passing relations, com-
+prising the typed same-rank relations introduced in Sec-
+tion 4.2 and the cross-rank boundary and coboundary re-
+lations. Each ρ ∈R defines a sender set Sρ(σ) for a re-
+ceiver path σ, derived from its boundary, coboundary, lower-
+adjacency, or upper-adjacency neighborhood. At layer ℓ,
+EPiC maintains an invariant state h(ℓ)
+σ
+∈Rdrk(σ) for every
+path σ ∈P, together with coordinates r(ℓ)
+i
+∈R3 for rank-0
+paths when equivariant position updates are enabled.
+The key distinction from conventional geometric mes-
+sage passing is that each relation type jointly specifies the
+interaction topology, atom roles, geometric context, and
+message function. For a same-rank relation ρ and sender
+τ ∈Sρ(σ), its current relation state is first projected by:
+˜︁e(ℓ,ρ)
+σ,τ
+= χ(ℓ)
+ρ
+(︁
+e(ℓ,ρ)
+σ,τ
+)︁
+∈Rde, where χ(ℓ)
+ρ
+is relation- and
+layer-specific. The corresponding message is
+m(ℓ,ρ)
+σ,τ
+= ψ(ℓ)
+ρ
+(︁
+h(ℓ)
+σ , h(ℓ)
+τ , ˜︁e(ℓ,ρ)
+σ,τ
+)︁
+∈Rdrk(σ).
+(7)
+For same-rank relations induced by N↓or N↑, e(ℓ,ρ)
+σ,τ
+carries
+the force-field-aligned invariant geometry defined in Sec-
+tion 4.2. Cross-rank incidence relations induced by B or C
+propagate information directly between contained and con-
+taining paths and therefore use
+m(ℓ,ρ)
+σ,τ
+= ψ(ℓ)
+ρ
+(︁
+h(ℓ)
+σ , h(ℓ)
+τ
+)︁
+.
+(8)
+Messages are aggregated independently by relation type
+and combined through a rank-specific update:
+h(ℓ+1)
+σ
+= β(ℓ)
+rk(σ)
+(︁
+h(ℓ)
+σ ,
+⨁︂
+ρ∈R
+∑︂
+τ∈Sρ(σ)
+m(ℓ,ρ)
+σ,τ
+)︁
+,
+(9)
+where ⨁︁denotes concatenation in a fixed relation order,
+and β(ℓ)
+k
+is shared by all rank-k paths. This construction pre-
+serves the semantic separation of pairwise, angular, torsion,
+and higher-order interactions while allowing information to
+propagate across the complete path hierarchy. Because all
+path states and relation features entering Equations (7), (8),
+and (9) are invariant, every updated h(ℓ+1)
+σ
+remains E(3)-
+invariant.
+Relation-state refinement. For each non-final layer, EPiC
+may update a same-rank relation state using its projected
+representation:
+a(ℓ,ρ)
+σ,τ
+= f (ℓ)
+e,ρ
+(︁˜︁e(ℓ,ρ)
+σ,τ
+)︁
+, e(ℓ+1,ρ)
+σ,τ
+= e(ℓ,ρ)
+σ,τ
++ a(ℓ,ρ)
+σ,τ ˜︁e(ℓ,ρ)
+σ,τ . (10)
+Here, f (ℓ)
+e,ρ produces an invariant sigmoid gate, allowing each
+relation state to evolve across layers while preserving its
+topological role. For force field learning, coordinates remain
+fixed, so geometric descriptors are computed once, and only
+their latent relation states are refined. For equivariant posi-
+tion prediction, geometric relation features are instead re-
+computed from R(ℓ+1) before the next layer.
+Equivariant coordinate update.
+When predicting future
+molecular configurations, only rank-0 coordinates are up-
+dated. For atom i, the geometric increment is computed from
+its pairwise adj0,0,1 messages:
+∆r(ℓ)
+i,geo = C
+∑︂
+j∈Satom(i)
+(︁
+r(ℓ)
+i
+−r(ℓ)
+j
+)︁
+ξ(ℓ)(︁
+m(ℓ,atom)
+i,j
+)︁
+, (11)
+where C is a fixed scalar, Satom(i) is the sender set induced
+by adj0,0,1, and ξ(ℓ) outputs an invariant scalar. Without input
+velocities, the coordinates are updated as
+r(ℓ+1)
+i
+= r(ℓ)
+i
++ ∆r(ℓ)
+i,geo.
+(12)
+When velocities are available, following ETNN (Battiloro
+et al. 2025), we instead use
+v(ℓ+1)
+i
+= ϕ(ℓ)
+v
+(︂
+h(ℓ)
+i
+)︂
+vi + ∆r(ℓ)
+i,geo,
+r(ℓ+1)
+i
+= r(ℓ)
+i
++ v(ℓ+1)
+i
+,
+(13)
+where ϕ(ℓ)
+v
+is an invariant scalar gate and vi is the fixed input
+velocity. In both variants, the coordinate update is E(3)-
+equivariant. When the initial velocity is zero, vi = 0, Equa-
+tions (13) and (12) reduce to the same coordinate update.
+4.4
+Invariant and Equivariant Task Modes
+The same relation-aware path complex backbone supports
+both invariant force field learning and equivariant future po-
+sition prediction.
+Energy and conservative forces.
+For force field learning,
+the coordinates remain fixed and each layer contributes to a
+rank-wise scalar readout:
+ˆ︁Eθ =
+3
+∑︂
+r=0
+ˆ︁E(r),
+ˆ︁E(r) =
+∑︂
+σ∈Pr
+L
+∑︂
+ℓ=1
+ρ(ℓ)
+r
+(︁
+h(ℓ)
+σ
+)︁
+,
+(14)
+where ρ(ℓ)
+r
+is a rank- and layer-specific scalar function.
+The readout aggregates information from atom, pair, an-
+gle, and torsion paths, whose representations have been en-
+riched by typed pairwise, angular, proper- and improper-
+torsion, five-body, and cross-rank interactions. Atomic forces
+are obtained exclusively from the negative energy gradient,
+ˆ︁Fi = −∇ri ˆ︁Eθ, thereby yielding a conservative and E(3)-
+equivariant force field.
+
+
+Molecule
+Target NequIP SpookyNet GemNetQ DimeNet PaiNN NewtonNet SO3KRATES
+EPiC
+Aspirin
+E
+0.13
+0.151
+–
+0.204
+0.159
+0.168
+0.139
+0.137±0.010
+F
+0.19
+0.258
+0.217
+0.499
+0.371
+0.348
+0.236
+0.211±0.001
+Ethanol
+E
+0.05
+0.052
+–
+0.064
+0.063
+0.061
+0.052
+0.052±0.001
+F
+0.09
+0.094
+0.088
+0.230
+0.230
+0.211
+0.096
+0.075±0.001
+Malondialdehyde
+E
+0.08
+0.079
+–
+0.104
+0.091
+0.096
+0.077
+0.075±0.010
+F
+0.13
+0.167
+0.159
+0.383
+0.319
+0.323
+0.147
+0.125±0.009
+Naphthalene
+E
+0.11
+0.116
+–
+0.122
+0.117
+0.118
+0.115
+0.087±0.003
+F
+0.04
+0.089
+0.051
+0.215
+0.083
+0.084
+0.074
+0.051±0.001
+Salicylic acid
+E
+0.11
+0.114
+–
+0.134
+0.114
+0.115
+0.106
+0.097±0.004
+F
+0.09
+0.180
+0.124
+0.374
+0.209
+0.197
+0.145
+0.116±0.011
+Toluene
+E
+0.09
+0.094
+–
+0.102
+0.097
+0.094
+0.095
+0.076±0.001
+F
+0.05
+0.087
+0.060
+0.216
+0.102
+0.088
+0.073
+0.055±0.002
+Uracil
+E
+0.10
+0.105
+–
+0.115
+0.104
+0.107
+0.103
+0.097±0.001
+F
+0.08
+0.119
+0.104
+0.301
+0.140
+0.149
+0.111
+0.088±0.004
+Table 2: MAEs for energy (kcal mol−1) and forces (kcal mol−1 Å
+−1) on MD17 with 1K training samples. The best and the
+second-best results are bolded and underlined, respectively.
+Equivariant future position prediction.
+For molecular
+future position prediction, no additional coordinate decoder
+is required. Given (Z, R, V, Ebond), the equivariant update
+in Section 4.3 evolves the atomic coordinates across L lay-
+ers, and the model directly returns ˆ︁R = R(L). The model is
+trained against the target future coordinates using the corre-
+sponding coordinate loss. Thus, EPiC uses one higher-order
+backbone for both invariant scalar prediction with conserva-
+tive forces and direct equivariant geometric prediction.
+5
+Theoretical Analysis
+We establish that EPiC respects atom relabeling, Euclidean
+symmetry, and the arbitrary stored orientation of each
+path. Specifically, path and relation features transform as
+permutation-indexed invariant scalars, while atomic coor-
+dinates and layer-generated velocities are permutation- and
+E(3)-equivariant. All detailed proofs are provided in Ap-
+pendix A.
+For an atom permutation π ∈SN, let π#(i0, . . . , ir) =
+(︁
+π(i0), . . . , π(ir)
+)︁
+denote the induced relabeling of a path.
+For g = (Q, a) ∈E(3), where Q ∈O(3), define the jointly
+transformed molecular configuration by z′
+π(i) = zi, r′
+π(i) =
+Qri + a, and, when velocities are available, v′
+π(i) = Qvi.
+Proposition
+1.
+For
+every
+path
+σ
+∈
+P,
+the
+rank-wise initializer satisfies Φrk(σ) (π#(σ); Z′, R′)
+=
+Φrk(σ) (σ; Z, R) . Moreover, letting rev(σ) denote path re-
+versal, Φrk(σ) (rev(σ); Z, R) = Φrk(σ) (σ; Z, R) . Hence,
+the initial path states are permuted consistently under atom
+relabeling, remain invariant under E(3), and are indepen-
+dent of the stored path orientation.
+Proposition 2. Let ρ ∈Rsame be a typed same-rank relation
+between paths σ and τ, with invariant descriptor gρ
+σ,τ defined
+in Equation (6). Then gρ
+π#(σ),π#(τ) (Z′, R′) = gρ
+σ,τ (Z, R) .
+The descriptor is also independent of the stored orientation
+of either path: gρ
+rev(σ),τ = gρ
+σ,τ = gρ
+σ,rev(τ). Consequently,
+the indexed collection of relation states is permutation-
+equivariant, while each relation feature is E(3)- and path-
+reversal-invariant.
+Let the scalar path states, same-rank relation states, and
+atomic coordinates at layer ℓbe H(ℓ) = {h(ℓ)
+σ }σ∈P, E(ℓ) =
+{e(ℓ,ρ)
+σ,τ }ρ∈Rsame, σ∈P,
+τ∈Sρ(σ)
+, and R(ℓ) = {r(ℓ)
+i }i∈P0. When veloc-
+ities are available, V = {vi}i∈P0 denotes the supplied input
+velocity field, while V(ℓ+1) = {v(ℓ+1)
+i
+}i∈P0 denotes the
+velocity field generated by layer ℓ.
+Theorem 3. An EPiC layer, written as
+(︁
+H(ℓ+1), E(ℓ+1), R(ℓ+1), V(ℓ+1))︁
+=
+EPiC(ℓ)(︁
+H(ℓ), E(ℓ), R(ℓ), V
+)︁
+,
+(15)
+is equivariant to atom permutations and E(3) transforma-
+tions: path and relation states are permuted consistently
+with their underlying paths while remaining E(3)-invariant,
+and atomic coordinates and layer-generated velocities are
+permutation- and E(3)-equivariant. Velocity quantities are
+omitted when unavailable. Moreover, reversing the stored
+orientation of any path leaves all invariant states and model
+outputs unchanged.
+6
+Experiments
+We evaluate EPiC across diverse molecular systems and
+prediction tasks. For force field learning, we benchmark
+on MD17 (Chmiela et al. 2017) and rMD17 (Christensen
+and von Lilienfeld 2020), then assess generalization to
+more diverse chemical spaces using RNA-Diverse (Tak-
+aba et al. 2024), Non-Capped-Peptides, and Radical-
+Dipeptides (Seute et al. 2024), where higher-order interac-
+tions may be more important. For future position prediction,
+we follow the HEGNN protocol on MD17 (Cen et al. 2024).
+
+
+Model
+Aspirin
+Ethanol
+Malondialdehyde Naphthalene
+Salicylic
+Toluene
+Uracil
+GMN
+10.14±0.03 4.83±0.01
+13.11±0.03
+0.40±0.01 0.91±0.01 10.22±0.08 0.59±0.01
+TFN (lmax=2)
+12.37±0.18 4.81±0.04
+13.62±0.08
+0.49±0.01 1.03±0.02 10.89±0.01 0.84±0.02
+SE(3)-Tr. (lmax=2) 11.12±0.06 4.74±0.13
+13.89±0.02
+0.52±0.01 1.13±0.02 10.88±0.06 0.79±0.02
+HEGNN (best)
+9.94±0.07 4.62±0.01
+12.85±0.01
+0.37±0.01 0.88±0.02 10.55±0.16 0.52±0.01
+EPiC
+9.64±0.16 4.62±0.00
+12.81±0.01
+0.38±0.01 0.84±0.02 10.82±0.07 0.53±0.01
+Table 3: MSE (×10−2) on MD17. Lower values indicate better performance. HEGNN (best) reports the best result for each
+molecule over lmax ∈{1, 2, 3, 6}. The best and the second-best results are bolded and underlined, respectively.
+Complete results and additional datasets, baselines, and im-
+plementation details are provided in Appendices D and C.
+Results on MD17 and rMD17.
+As shown in Table 2, EPiC
+ranks first on 7 of the 14 MD17 molecule–target combina-
+tions and second on the remaining 7. It achieves the lowest
+energy MAE on five molecules and the lowest force MAE
+on Ethanol and Malondialdehyde. Averaged across the seven
+molecules, EPiC obtains energy and force MAEs of 0.089
+and 0.103, respectively, yielding the best average energy ac-
+curacy while remainingcloseto NequIP’saverageforceMAE
+of 0.096. We further evaluate EPiC on rMD17, where it ob-
+tains average energy and force MAEs of 0.0261 and 0.0979
+and remains competitive on several molecules, although spe-
+cialized SO(3)-equivariant potentials remain stronger. Full
+rMD17 results are provided in Appendix D.
+Results on complex molecular systems.
+As shown in Ta-
+ble 4, EPiC achieves the lowest energy and force errors on
+all three datasets. On RNA-Diverse, it reduces the energy
+error from 3.3 to 1.1 and the force error from 3.7 to 0.5
+relative to Grappa. Similar improvements are observed on
+Non-Capped-Peptides, where EPiC obtains energy and force
+errors of 2.1 and 0.8, compared with 2.2 and 6.1 for Grappa.
+On Radical-Dipeptides, EPiC lowers the errors from 3.3 to
+1.9 for energy and from 6.8 to 1.2 for forces.
+Dataset
+Metric
+EPiC
+Grappa Espaloma GAFF-
+2.11
+ff14SB
+RNA.OL3
+Radical-
+Dipeptides
+E
+1.9 ± 0.1
+3.3
+–
+–
+–
+F
+1.2 ± 0.0
+6.8
+–
+–
+–
+Non-Capped-
+Peptides
+E
+2.1 ± 0.1
+2.2
+–
+4.2
+–
+F
+0.8 ± 0.1
+6.1
+–
+12.1
+–
+RNA-Diverse
+E
+1.1 ± 0.0
+3.3
+4.2
+6.5
+6.0
+F
+0.5 ± 0.1
+3.7
+4.4
+16.7
+19.4
+Table 4: RMSE for energy (kcal mol−1) and forces
+(kcal mol−1 Å
+−1) on RNA-Diverse, Non-Capped-Peptides,
+and Radical-Dipeptides datasets. The best and the second-
+best results are bolded and underlined, respectively.
+Molecular future position prediction.
+As shown in Ta-
+ble 3, EPiC achieves the lowest prediction error on four of
+the seven molecules. In particular, it outperforms the best
+HEGNN configuration on Aspirin, Malondialdehyde, and
+Salicylic acid, while obtaining the second-best results on
+Naphthalene and Uracil. On Toluene, EPiC remains compa-
+rable to the strongest baselines but is outperformed by GMN
+and HEGNN.
+Ablation study.
+Table 5 examines both geometric descrip-
+tors and relation families. Angular geometry provides the
+largest improvement, while torsional and five-body descrip-
+tors further reduce both errors. Removing any relation family
+degrades performance, with angular and cross-rank removal
+causing the largest force errors. These complementary abla-
+tions support both the force-field-aligned geometry and the
+typed path communication underlying EPiC.
+Relation configuration
+Energy MAE ↓
+Force MAE ↓
+Geometry ablation
+Generic ETNN relations
+0.1430
+0.2551
+No geometric relation features
+0.2978
+0.4880
++ Pairwise
+0.3015
+0.4448
++ Angular
+0.0895
+0.2225
++ Proper/improper torsion
+0.0823
+0.2168
+Relation-family ablation
+−Pairwise
+0.0852
+0.2277
+−Angular
+0.1739
+0.3159
+−Proper/improper torsion
+0.1080
+0.2301
+−Five-body
+0.0894
+0.2393
+−Cross-rank
+0.1121
+0.2872
+Full EPiC
+0.0718
+0.2075
+Table 5: Geometry and relation-family ablations on rMD17
+Aspirin. + adds geometry with fixed connectivity; −removes
+the corresponding family’s connections, encoders, and mes-
+sages. Full EPiC includes all families and descriptors.
+7
+Conclusion
+We introduced EPiC, a force-field-aligned E(3)-equivariant
+path complex architecture that represents molecular many-
+body structure through ranked paths and typed relations. Un-
+like atom-centered models, EPiC unifies pairwise, angular,
+proper- and improper-torsion, selected five-body, and cross-
+rank interactions within one message-passing domain, sup-
+porting invariant energy prediction with conservative forces
+and direct equivariant future position prediction. Experi-
+ments on MD17, rMD17, chemically diverse benchmarks,
+and future position prediction demonstrate the effectiveness
+of explicitly organizing interaction order, atom roles, and ge-
+ometric context within a single higher-order representation.
+
+
+Acknowledgments
+This study was supported in part by the Endeavour Fund
+– Smart Ideas initiative from the New Zealand Ministry of
+Business, Innovation and Employment (MBIE) under con-
+tract RTVU2301, the Royal Society of New Zealand through
+the Catalyst: Seeding Grant (CSG-VUW2503), and the Ex-
+plorer Grant 25/910/A from the Health Research Council of
+New Zealand.
+A
+Theoretical Analysis
+A.1
+Proof of Proposition 1
+Proof. Let g = (Q, a) ∈E(3), with Q ∈O(3). Under the
+joint atom relabeling and Euclidean transformation,
+z′
+π(i) = zi,
+r′
+π(i) = Qri + a.
+Hence, every relative displacement satisfies
+r′
+π(i)π(j) = r′
+π(j) −r′
+π(i) = Qrij.
+(16)
+Because Q⊤Q = I, distances and inner products are pre-
+served:
+∥r′
+π(i)π(j)∥2 = ∥rij∥2,
+(Qu)⊤(Qv) = u⊤v.
+Cross products transform as
+(Qu) × (Qv) = det(Q) Q(u × v),
+so their norms and absolute scalar triple products are also
+preserved.
+For rank 0, the feature depends only on the atomic type:
+Φ0(z′
+π(i)) = f0(A(zi)) = Φ0(zi).
+For
+rank
+1,
+the
+initializer
+depends
+only
+on
+fcut(dij) RBF(dij). Since
+d′
+π(i)π(j) = ∥Qrij∥2 = dij,
+the rank-1 feature is unchanged by both the Euclidean trans-
+formation and atom relabeling. Path reversal exchanges i and
+j, but dji = dij, so
+Φ1(j, i) = Φ1(i, j).
+For rank 2, consider σ = (i, j, k). Its initializer is con-
+structed from
+dij + djk,
+|dij −djk|,
+dijdjk,
+dik,
+together with centroid distances, the angle cosine cθ, its
+square, and the triangle area Aijk. Distances, centroid dis-
+tances, and cθ are preserved by E(3), while
+Aijk = 1
+2 ∥rij × rik∥2
+is also invariant because orthogonal transformations preserve
+the norm of the cross product. Under path reversal,
+(i, j, k) ↦→(k, j, i),
+the consecutive distances dij and djk are exchanged, while
+dik, cθ, Aijk, and the central-atom centroid distance re-
+main unchanged. The endpoint-centroid distances are also
+exchanged, but they enter only through their mean and abso-
+lute difference. Therefore,
+Φ2(k, j, i) = Φ2(i, j, k).
+For rank 3, consider σ = (i, j, k, l) and define
+b1 = rij,
+b2 = rjk,
+b3 = rkl.
+All distance terms, angle cosines, triangle areas, diagonal-
+based areas, and the absolute tetrahedral volume are E(3)-
+invariant by the preceding identities. The torsional descriptor
+is also invariant: its plane normals transform as axial vectors,
+so their inner product is preserved, while the absolute scalar
+triple-product term removes the sign introduced by a reflec-
+tion.
+Under path reversal,
+(i, j, k, l) ↦→(l, k, j, i),
+the outer bond lengths dij and dkl are exchanged, as are the
+skip distances dik and djl, the terminal angle descriptors
+cθijk and cθjkl, and the face areas Aijk and Ajkl. Each ex-
+changed pair enters only through a sum, absolute difference,
+or product and is therefore unchanged. Moreover,
+b′
+1 = −b3,
+b′
+2 = −b2,
+b′
+3 = −b1.
+If
+n1 = b1 × b2,
+n2 = b2 × b3,
+then
+n′
+1 = −n2,
+n′
+2 = −n1.
+Consequently,
+ˆ︁n′
+1
+⊤ˆ︁n′
+2 = ˆ︁n⊤
+1 ˆ︁n2,
+and the unsigned sine component of the torsion is also
+unchanged. The absolute tetrahedral volume and diagonal-
+induced area are invariant under reversal as well. Hence,
+Φ3(l, k, j, i) = Φ3(i, j, k, l).
+Therefore, for every rank r ∈{0, 1, 2, 3}, the initializer
+assigns the same feature to corresponding paths after atom
+relabeling and any E(3) transformation, while reversing the
+stored orientation of a path does not change its feature.
+A.2
+Proof of Proposition 2
+Proof. Let (Q, a) ∈E(3), where Q ∈O(3). Under the joint
+atom relabeling and Euclidean transformation,
+r′
+π(i) = Qri + a.
+Hence, every relative displacement transforms as
+r′
+π(i)π(j) = r′
+π(j) −r′
+π(i) = Qrij.
+(17)
+Since Q⊤Q = I, orthogonal transformations preserve norms
+and inner products:
+∥Qu∥2 = ∥u∥2,
+(Qu)⊤(Qv) = u⊤v.
+(18)
+Cross products satisfy
+(Qu) × (Qv) = det(Q) Q(u × v),
+(19)
+so plane normals acquire only the common reflection sign
+det(Q).
+
+
+Pairwise relations.
+For ρ = adj0,0,1, the geometric input
+is dij = ∥rij∥2. By Equations (17) and (18),
+d′
+π(i)π(j) = ∥Qrij∥2 = dij.
+Therefore,
+fcut(d′
+π(i)π(j)) RBF
+(︂
+d′
+π(i)π(j)
+)︂
+= fcut(dij) RBF(dij).
+Exchanging the two atoms under path reversal also leaves the
+distance unchanged because dji = dij.
+Three-body angular relations.
+For the shared-atom rela-
+tion adj1,1,0, let the receiver and sender rank-1 paths share
+atom j, with nonshared atoms i and k. After semantic role
+resolution, the descriptor is constructed from
+cθ = ˆ︁r⊤
+jiˆ︁rjk,
+˜︁sθ =
+√︂
+1 −c2
+θ.
+Equation (18) gives c′
+θ = cθ, and therefore ˜︁s′
+θ = ˜︁sθ. Revers-
+ing either stored rank-1 path does not change the shared and
+nonshared atom roles. Exchanging the two rays only reverses
+their order in the inner product and therefore also leaves the
+descriptor unchanged.
+For
+the
+coface-conditioned
+relation
+adj1,1,2
+under
+triangle-complete rank-2 support, the receiver and sender
+are distinct members of F△
+1 (υ), where υ = (i, j, k) ∈P2,
+as defined in Appendix B.2. Every instance mediated by υ
+uses the coface-level descriptor
+cθ(υ) = ˆ︁r⊤
+jiˆ︁rjk,
+˜︁sθ(υ) =
+√︂
+1 −c2
+θ(υ).
+Its invariance follows from the same norm- and inner-
+product-preservation argument, independently of which two
+members of F△
+1 (υ) form the receiver–sender pair. Revers-
+ing the mediator maps (i, j, k) to (k, j, i), under which
+θkji = θijk. Reversing either participating rank-1 path also
+leaves its represented unordered pair unchanged. Hence,
+the coface-level descriptor remains E(3)-invariant and path-
+reversal-consistent under triangle-complete rank-2 support.
+Proper four-body relations.
+Using a canonical represen-
+tative ordering, let the resolved chain be (i, j, k, l), and define
+b1 = rij,
+b2 = rjk,
+b3 = rkl,
+with plane normals
+n1 = b1 × b2,
+n2 = b2 × b3.
+The proper-torsion descriptor is
+cϕ = ˆ︁n⊤
+1 ˆ︁n2,
+˜︁sϕ =⃓⃓⃓ˆ︁b⊤
+2 (ˆ︁n1 × ˆ︁n2)⃓⃓⃓.
+Under (Q, a), both normals transform as
+n′
+q = det(Q) Qnq,
+q ∈{1, 2}.
+Consequently,
+c′
+ϕ = ˆ︁n′
+1
+⊤ˆ︁n′
+2 = ˆ︁n⊤
+1 ˆ︁n2 = cϕ.
+Using Equation (19),
+˜︁s′
+ϕ =⃓⃓⃓det(Q) ˆ︁b⊤
+2 (ˆ︁n1 × ˆ︁n2)⃓⃓⃓= ˜︁sϕ.
+Reversing either stored rank-2 path leaves its central atom
+and endpoint set unchanged, so semantic role resolution re-
+covers the same four-atom chain up to complete reversal.
+Under
+(i, j, k, l) ↦→(l, k, j, i),
+the bond vectors satisfy
+b′
+1 = −b3,
+b′
+2 = −b2,
+b′
+3 = −b1,
+and hence
+n′
+1 = −n2,
+n′
+2 = −n1.
+It follows directly that
+c′
+ϕ = cϕ,
+˜︁s′
+ϕ = ˜︁sϕ.
+Thus all equivalent stored orientations of the two rank-2 paths
+produce the same proper-torsion descriptor.
+Improper four-body relations.
+Let i be the resolved cen-
+tral atom, j the common neighbor, and k, l the remaining
+neighbors. Define
+nikl = rik × ril,
+and
+˜︁sα =⃓⃓ˆ︁r⊤
+ijˆ︁nikl⃓⃓,
+cα =
+√︁
+1 −˜︁s2α.
+Under an orthogonal transformation,⃓⃓
+ˆ︁r′
+ij
+⊤ˆ︁n′
+ikl⃓⃓=⃓⃓det(Q)ˆ︁r⊤
+ijˆ︁nikl⃓⃓= ˜︁sα.
+Therefore, both cα and ˜︁sα are E(3)-invariant. Reversing ei-
+ther participating path may exchange k and l, which negates
+the plane normal:
+nilk = −nikl.
+The absolute projection removes this sign, so the descriptor
+remains unchanged.
+Five-body relations.
+For either the counter-oriented or co-
+oriented relation, let nκ
+1 and nκ
+2 denote the two resolved plane
+normals, where κ ∈{ctr, co}. Their descriptor is
+cκ
+ω =⃓⃓ˆ︁nκ⊤
+1 ˆ︁nκ
+2⃓⃓,
+˜︁sκ
+ω =
+√︁
+1 −(cκω)2.
+Both normals transform according to Equation (19); there-
+fore,⃓⃓
+ˆ︁nκ′⊤
+1
+ˆ︁nκ′
+2⃓⃓
+=⃓⃓ˆ︁nκ⊤
+1 ˆ︁nκ
+2⃓⃓.
+Reversing either rank-3 path preserves the nonshared atoms,
+attachment atoms, and shared-path membership resolved by
+the relation construction. It may reverse the ordering of one
+of the defining planes and hence negate its normal, but⃓⃓
+(−ˆ︁nκ
+1)⊤ˆ︁nκ
+2⃓⃓=⃓⃓ˆ︁nκ⊤
+1 ˆ︁nκ
+2⃓⃓.
+Thus the five-body descriptor is independent of the stored
+orientations of the participating paths.
+
+
+Basis expansion and learned projection.
+The preceding
+arguments show that the scalar inputs
+dij,
+(cγ, ˜︁sγ),
+γ ∈{θ, ϕ, α, ω},
+are unchanged under atom relabeling, E(3) transformations,
+and path reversal. Since fcut, RBF, and CircChebKρ are de-
+terministic functions of these scalars, the encoded geometry
+satisfies
+gρ
+π#(σ),π#(τ)(Z′, R′) = gρ
+σ,τ(Z, R),
+and
+gρ
+rev(σ),τ = gρ
+σ,τ = gρ
+σ,rev(τ).
+Finally, the resolved subtype κ is preserved under atom rela-
+beling and path reversal. Applying the shared encoder f κ
+ρ to
+equal inputs gives the same initial relation state.
+A.3
+Proof of Theorem 3
+Velocity convention.
+The supplied velocity field V is
+reused at every layer, while V(ℓ+1) is used in the corre-
+sponding coordinate update. We therefore induct over path
+states, relation states, and coordinates, and establish velocity
+equivariance directly.
+Proof. Let π ∈SN be an atom permutation and let g =
+(Q, a) ∈E(3), where Q ∈O(3). We define their joint
+action on atomic attributes, coordinates, and velocities by
+z′
+π(i) = zi,
+r′(ℓ)
+π(i) = Qr(ℓ)
+i +a,
+v′
+π(i) = Qvi. (20)
+We also relabel the covalent bond set as
+E′
+bond = {{π(i), π(j)} : {i, j} ∈Ebond} .
+(21)
+The permutation induces a relabeling of every path,
+π#(i0, . . . , ir) =
+(︁
+π(i0), . . . , π(ir)
+)︁
+.
+(22)
+Thus, the covalent topology is supplied as part of the in-
+put and relabelled consistently under π, rather than inde-
+pendently reconstructed after transformation. Canonical end-
+point truncation is preserved under π#, and therefore
+π#
+(︁
+B(σ)
+)︁
+= B
+(︁
+π#(σ)
+)︁
+,
+π#
+(︁
+C(σ)
+)︁
+= C
+(︁
+π#(σ)
+)︁
+.
+Consequently, atom relabeling preserves canonical bound-
+ary, coboundary, lower-adjacency, and upper-adjacency
+neighborhoods.
+It remains to consider the triangle-complete rank-2 support
+defined in Appendix B.2. For υ = (i, j, k), the endpoint pair
+belongs to A△
+1 (υ) precisely when (i, k) ∈P1. Covalent-
+pair membership is preserved by Equation (21), while
+cutoff-pair membership is preserved because d′
+π(i)π(k) =
+∥Q(rk −ri)∥2 = dik. Since path membership and relation
+instances are constructed from R(0) and retained throughout
+the coordinate updates, this establishes preservation of the
+triangle-complete support at every layer. It follows that
+π#
+(︂
+A△
+1 (υ)
+)︂
+= A△
+1 (π#(υ)) .
+Together with preservation of the canonical boundary, this
+gives
+π#
+(︂
+F△
+1 (υ)
+)︂
+= F△
+1 (π#(υ)) .
+Therefore, the triangle-complete sender sets of adj1,1,2,
+inc1,2, and inc2,1, as well as all canonical sender sets, are
+relabeled bijectively. Hence, for every ρ ∈R,
+Sρ(π#(σ)) = {π#(τ) : τ ∈Sρ(σ)} .
+(23)
+We prove by induction over ℓthat
+h′(ℓ)
+π#(σ) = h(ℓ)
+σ ,
+(24)
+e′(ℓ,ρ)
+π#(σ),π#(τ) = e(ℓ,ρ)
+σ,τ ,
+(25)
+r′(ℓ)
+π(i) = Qr(ℓ)
+i
++ a.
+(26)
+Equation (25) applies to the same-rank geometric relations
+for which relation states are maintained. The first two equa-
+tions mean that feature values remain unchanged while their
+path indices are relabeled; hence, the corresponding feature
+collections are permutation-equivariant and E(3)-invariant.
+Initialization.
+By Proposition 1,
+h′(0)
+π#(σ) = Φrk(σ) (π#(σ); Z′, R′) = Φrk(σ) (σ; Z, R) = h(0)
+σ .
+For every same-rank geometric relation, Proposition 2 simi-
+larly gives
+e′(0,ρ)
+π#(σ),π#(τ) = e(0,ρ)
+σ,τ .
+The coordinate claim at layer 0 follows directly from Equa-
+tion (20). Thus, Equations (24), (25), and (26) hold initially.
+Relation transformation and message construction.
+As-
+sume that the induction claims hold at layer ℓ. For a same-
+rank relation, the current relation state is projected as
+˜︁e(ℓ,ρ)
+σ,τ
+= χ(ℓ)
+ρ
+(︂
+e(ℓ,ρ)
+σ,τ
+)︂
+.
+Since χ(ℓ)
+ρ
+is shared across all instances of type ρ, Equa-
+tion (25) implies
+˜︁e′(ℓ,ρ)
+π#(σ),π#(τ) = ˜︁e(ℓ,ρ)
+σ,τ .
+(27)
+For same-rank relations, the message is
+m(ℓ,ρ)
+σ,τ
+= ψ(ℓ)
+ρ
+(︂
+h(ℓ)
+σ , h(ℓ)
+τ , ˜︁e(ℓ,ρ)
+σ,τ
+)︂
+.
+Using Equations (24) and (27) and parameter sharing gives
+m′(ℓ,ρ)
+π#(σ),π#(τ) = m(ℓ,ρ)
+σ,τ .
+(28)
+For a cross-rank relation, including canonical boundary
+and coboundary incidences and the triangle-complete rank-
+1–rank-2 communication defined in Appendix B.2, no geo-
+metric relation state is used:
+m(ℓ,ρ)
+σ,τ
+= ψ(ℓ)
+ρ
+(︂
+h(ℓ)
+σ , h(ℓ)
+τ
+)︂
+.
+The path-state induction hypothesis therefore yields the same
+equality,
+m′(ℓ,ρ)
+π#(σ),π#(τ) = m(ℓ,ρ)
+σ,τ .
+Hence, the message equality holds for every ρ ∈R.
+
+
+Relation-wise aggregation and path update.
+For each
+relation type ρ, define
+M(ℓ,ρ)
+σ
+=
+∑︂
+τ∈Sρ(σ)
+m(ℓ,ρ)
+σ,τ .
+Using the sender-set bijection in Equation (23) and message
+equality gives
+M′(ℓ,ρ)
+π#(σ) =
+∑︂
+τ ′∈Sρ(π#(σ))
+m′(ℓ,ρ)
+π#(σ),τ ′
+=
+∑︂
+τ∈Sρ(σ)
+m′(ℓ,ρ)
+π#(σ),π#(τ)
+=
+∑︂
+τ∈Sρ(σ)
+m(ℓ,ρ)
+σ,τ
+= M(ℓ,ρ)
+σ
+.
+(29)
+The combined relation input therefore satisfies
+⨁︂
+ρ∈R
+M′(ℓ,ρ)
+π#(σ) =
+⨁︂
+ρ∈R
+M(ℓ,ρ)
+σ
+,
+(30)
+provided ⨁︁uses a predefined ordering of relation types.
+Applying the rank-specific update in Section 4.3 then gives
+h′(ℓ+1)
+π#(σ) = β(ℓ)
+rk(σ)
+⎛
+⎝h′(ℓ)
+π#(σ),
+⨁︂
+ρ∈R
+M′(ℓ,ρ)
+π#(σ)
+⎞
+⎠
+= β(ℓ)
+rk(σ)
+⎛
+⎝h(ℓ)
+σ ,
+⨁︂
+ρ∈R
+M(ℓ,ρ)
+σ
+⎞
+⎠= h(ℓ+1)
+σ
+.
+(31)
+Thus, the path-state induction claim holds at layer ℓ+ 1.
+Relation-state update for force field prediction.
+When
+coordinates remain fixed, each same-rank relation state is
+optionally refined at a non-final layer using
+a(ℓ,ρ)
+σ,τ
+= f (ℓ)
+e,ρ
+(︂
+˜︁e(ℓ,ρ)
+σ,τ
+)︂
+,
+and
+e(ℓ+1,ρ)
+σ,τ
+= e(ℓ,ρ)
+σ,τ
++ a(ℓ,ρ)
+σ,τ ˜︁e(ℓ,ρ)
+σ,τ .
+Since the projected relation features agree by Equation (27),
+the scalar attention scores satisfy
+a′(ℓ,ρ)
+π#(σ),π#(τ) = a(ℓ,ρ)
+σ,τ .
+Together with Equation (25), this yields
+e′(ℓ+1,ρ)
+π#(σ),π#(τ) = e(ℓ+1,ρ)
+σ,τ
+.
+(32)
+If refinement is disabled, the relation state is simply retained,
+and the same conclusion is immediate.
+Coordinate update for position prediction.
+From the in-
+duction hypothesis,
+r′(ℓ)
+π(i) −r′(ℓ)
+π(j) = Q
+(︂
+r(ℓ)
+i
+−r(ℓ)
+j
+)︂
+,
+while the atom-to-atom messages and the outputs of ξ(ℓ) are
+invariant. Hence, the geometric increment satisfies
+∆r′(ℓ)
+π(i),geo = Q∆r(ℓ)
+i,geo.
+(33)
+When velocities are unavailable, the coordinate update is
+r(ℓ+1)
+i
+= r(ℓ)
+i
++ ∆r(ℓ)
+i,geo.
+Therefore,
+r′(ℓ+1)
+π(i)
+= r′(ℓ)
+π(i) + ∆r′(ℓ)
+π(i),geo
+= Qr(ℓ)
+i
++ a + Q∆r(ℓ)
+i,geo
+= Qr(ℓ+1)
+i
++ a.
+(34)
+When an input velocity is available, the layer computes
+v(ℓ+1)
+i
+= ϕ(ℓ)
+v
+(︂
+h(ℓ)
+i
+)︂
+vi + ∆r(ℓ)
+i,geo.
+(35)
+Since h(ℓ)
+i
+is invariant, v′
+π(i) = Qvi, and ∆r′(ℓ)
+π(i),geo =
+Q∆r(ℓ)
+i,geo, we obtain
+v′(ℓ+1)
+π(i)
+= ϕ(ℓ)
+v
+(︂
+h′(ℓ)
+π(i)
+)︂
+v′
+π(i) + ∆r′(ℓ)
+π(i),geo
+= ϕ(ℓ)
+v
+(︂
+h(ℓ)
+i
+)︂
+Qvi + Q∆r(ℓ)
+i,geo
+= Q
+[︂
+ϕ(ℓ)
+v
+(︂
+h(ℓ)
+i
+)︂
+vi + ∆r(ℓ)
+i,geo
+]︂
+= Qv(ℓ+1)
+i
+.
+(36)
+Using r(ℓ+1)
+i
+= r(ℓ)
+i
++ v(ℓ+1)
+i
+, we similarly obtain
+r′(ℓ+1)
+π(i)
+= r′(ℓ)
+π(i) + v′(ℓ+1)
+π(i)
+= Qr(ℓ)
+i
++ a + Qv(ℓ+1)
+i
+= Qr(ℓ+1)
+i
++ a.
+(37)
+This proves the velocity component of Theorem 3 for the
+layer-local input–output map. Thus, each layer-generated ve-
+locity is equivariant,and the coordinate induction claimholds
+at layer ℓ+ 1.
+Recomputation of relation features.
+When coordinates
+are updated, all coordinate-dependent same-rank invariant
+descriptors and their encoded relation states are recomputed
+from R(ℓ+1). By Equations (34) and (37), as applicable,
+together with Proposition 2, the recomputed relation states
+satisfy
+e′(ℓ+1,ρ)
+π#(σ),π#(τ) = e(ℓ+1,ρ)
+σ,τ
+.
+Coordinate-independent relation states are retained and
+therefore preserve the induction claim directly.
+Path-reversal consistency.
+Let rev(σ) denote the reversal
+of a stored path. By Proposition 1,
+h(0)
+rev(σ) = h(0)
+σ ,
+and Proposition 2 gives
+e(0,ρ)
+rev(σ),τ = e(0,ρ)
+σ,τ
+= e(0,ρ)
+σ,rev(τ).
+Path reversal preserves path rank and the underlying bound-
+ary, coboundary, and same-rank adjacency incidences. Un-
+der semantic role resolution, corresponding reversed rela-
+tions retain the same relation type and geometric feature.
+
+
+Therefore, reversed and unreversed paths receive the same
+corresponding messages. For the triangle-complete rank-2
+support defined in Appendix B.2, reversing υ = (i, j, k)
+gives rev(υ) = (k, j, i). The associated triangle-completion
+sets satisfy
+A△
+1
+(︁
+rev(υ)
+)︁
+=
+{︂
+rev(η) : η ∈A△
+1 (υ)
+}︂
+.
+Because rank-1 paths are identified with their reversals, these
+sets represent the same stored rank-1 path class. The canon-
+ical pair faces are exchanged under the same identification,
+and therefore F△
+1 (rev(υ)) and F△
+1 (υ) represent the same
+support up to path reversal. Moreover, θkji = θijk. Hence,
+the triangle-complete sender sets and their coface-level de-
+scriptor are path-reversal-consistent. Relation-wise summa-
+tion, ⨁︁, and the rank-sharedupdate functionspreserveequal-
+ity at every layer. Consequently,
+h(ℓ)
+rev(σ) = h(ℓ)
+σ ,
+e(ℓ,ρ)
+rev(σ),τ = e(ℓ,ρ)
+σ,τ
+= e(ℓ,ρ)
+σ,rev(τ).
+(38)
+Since path reversal changes neither the atomic coordinates
+nor velocities, it leaves the geometric increments, velocity
+updates, and coordinate updates unchanged.
+Energy and force readout.
+The predicted energy is
+ˆ︁Eθ =
+3
+∑︂
+r=0
+∑︂
+σ∈Pr
+L
+∑︂
+ℓ=1
+ρ(ℓ)
+r
+(︂
+h(ℓ)
+σ
+)︂
+.
+(39)
+Every summand is E(3)-invariant. Atom relabeling induces
+a bijection of each Pr, so summing over all paths removes
+the induced path ordering. Hence,
+ˆ︁Eθ (Z′, R′) = ˆ︁Eθ (Z, R) .
+(40)
+The predicted forces are
+ˆ︁Fi = −∇ri ˆ︁Eθ.
+Differentiating Equation (40) and using Q−1 = Q⊤gives
+ˆ︁Fπ(i) (Z′, R′) = Qˆ︁Fi (Z, R) .
+(41)
+Because the force is defined as an energy gradient, it is con-
+servative.
+Future position prediction readout.
+For future position
+prediction, the output layer directly returns
+ˆ︁R = R(L).
+Applying the corresponding coordinate-equivariance iden-
+tity, Equation (34) or Equation (37), as applicable, at every
+layer yields
+ˆ︁r′
+π(i) = Qˆ︁ri + a.
+(42)
+Therefore, the predicted position is jointly permutation- and
+E(3)-equivariant.
+Combining the preceding results proves that every EPiC
+layer preserves the required atom-permutation, E(3), and
+path-reversal symmetries. The energy output is permutation-
+and E(3)-invariant, whereas the energy-derived forces, layer-
+generated velocity-type outputs, and directly predicted coor-
+dinates are permutation- and E(3)-equivariant.
+A.4
+Primitive Interaction Orders
+For a path σ = (i0, . . . , ir), let
+At(σ) = {i0, . . . , ir}
+denote its atomic support. Consider a typed relation instance
+with receiver σ, sender τ, and, when applicable, a mediating
+path υ. We define its primitive atomic support as
+Ω(σ, τ; υ) = At(σ) ∪At(τ) ∪At(υ),
+(43)
+where the mediator term is omitted when no explicit mediator
+is required. Its primitive interaction order is
+q(σ, τ; υ) = |Ω(σ, τ; υ)| .
+(44)
+This definition counts the distinct atoms required to specify
+one typed relation instance, including its topological roles
+and geometric descriptor.
+Proposition 4. The primitive interaction orders of
+adj0,0,1, adj1,1,0, adj1,1,2, adj2,2,1, adj2,2,3, adj3,3,2
+are 2, 3, 3, 4, 4, and 5, respectively. The order of adj1,1,2
+remains 3 under the triangle-complete rank-2 support.
+Proof. For adj0,0,1, the receiver and sender are atoms (i)
+and (j), mediated by the rank-1 pair (i, j). Therefore,
+Ω= {i, j},
+q = 2.
+For adj1,1,0, two rank-1 paths share one atom. Writing
+them as σ = (i, j) and τ = (j, k), their shared rank-0 medi-
+ator is (j), and
+Ω= {i, j, k},
+q = 3.
+For adj1,1,2, the mediating path is υ = (i, j, k). By Ap-
+pendix B.2, every participating rank-1 path belongs to
+F△
+1 (υ) ⊆{(i, j), (j, k), (i, k)}.
+Hence, both canonical and triangle-completion instances are
+supported on the same three atoms:
+Ω= {i, j, k},
+q = 3.
+Conditional triangle completion changes the architectural
+connectivity but introduces neither an additional atom nor
+a higher primitive interaction order.
+For a proper adj2,2,1 instance, the participating rank-2
+paths can be written as
+σ = (i, j, k),
+τ = (j, k, l),
+with shared rank-1 path (j, k). Thus,
+Ω= {i, j, k, l},
+q = 4.
+For an improper instance, the paths can be written as
+σ = (k, i, j),
+τ = (l, i, j),
+where i is the common center and (i, j) is the shared bond.
+Its support is again
+Ω= {i, j, k, l},
+q = 4.
+
+
+For adj2,2,3, the common rank-3 coface is υ = (i, j, k, l),
+whose two endpoint-truncated rank-2 faces participate in the
+relation. Therefore,
+Ω= {i, j, k, l},
+q = 4.
+Finally, for adj3,3,2, the two rank-3 paths share a rank-2
+path ν = (j, k, l) and contribute distinct outside atoms i and
+m. Consequently,
+Ω= {i, j, k, l, m},
+q = 5.
+This argument applies to both the counter-oriented and co-
+oriented five-body subclasses.
+Corollary 5. The primitive interaction orders of
+inc0,1, inc1,0, inc1,2, inc2,1, inc2,3, inc3,2
+are 2, 2, 3, 3, 4, and 4, respectively. The triangle-completion
+instances of inc1,2 and inc2,1 remain three-body because the
+endpoint pair and its rank-2 mediator are supported on the
+same atom set {i, j, k}.
+Proof. The result follows by counting the union of the atomic
+supports of each incident path pair. The rank-0–rank-1 re-
+lations involve two atoms, the rank-1–rank-2 relations in-
+volve three atoms, and the rank-2–rank-3 relations involve
+four atoms. Under triangle completion, an endpoint pair
+and its rank-2 mediator remain supported on the same atom
+set {i, j, k}, so the corresponding interaction order remains
+3.
+The primitive interaction order is a relation-local struc-
+tural quantity. It characterizes the number of distinct atoms
+involved in one typed message instance and should not be
+interpreted as the effective body order or receptive field of
+the complete multi-layer network.
+B
+Detailed Model Architecture
+This section specifies the path lifting, relation instances,
+topological role resolution, rank-wise path initialization and
+execution order used by EPiC. It complements the definitions
+in Section 4.
+B.1
+Exact Path Lifting
+Let Gbond = (V, Ebond) be the covalent molecular graph and
+let
+Ecut =
+{︁
+{i, j} ⊆V : i̸ = j, dij ≤rcut
+}︁
+.
+The lifted path sets are
+P0 =
+{︁
+(i) : i ∈V
+}︁
+,
+P1 =
+{︁
+(i, j) : {i, j} ∈Ebond ∪Ecut
+}︁
+,
+Pr =
+{︃
+(i0, . . . , ir) : {is−1, is} ∈Ebond,
+s = 1, . . . , r,
+ia̸ = ib,
+a̸ = b
+}︃
+,
+r ∈{2, 3},
+where
+(i0, . . . , ir) ∼(ir, . . . , i0)
+identifies a path with its reversal. We then store only one de-
+terministic representative of each path-reversal class. Thus,
+non-bonded cutoff connections contribute pair cells but are
+not extended into angle or torsion paths. This preserves the
+covalent force field interpretation of P2 and P3 while avoid-
+ing path enumeration over the denser cutoff graph.
+For σ = (i0, . . . , ir), its two immediate faces are
+∂Lσ = (i1, . . . , ir),
+∂Rσ = (i0, . . . , ir−1).
+The stored complex therefore satisfies endpoint-truncation
+closure. Only one deterministic representative of each rever-
+sal class is stored; all path and relation encoders are con-
+structed to be independent of which representative is se-
+lected.
+B.2
+Typed Relation Inventory
+For each receiver path σ, a relation ρ ∈R specifies a sender
+set Sρ(σ). Same-rank relations are organized according to
+lower- and upper-adjacency semantics, whereas cross-rank
+relations propagate information between consecutive path
+ranks. For most relation types, these sender sets coincide
+with the canonical boundary, coboundary, and adjacency
+neighborhoods introduced in Section 3. Rank-2-mediated
+communication additionally uses the conditional triangle-
+completion construction defined below.
+Triangle-complete rank-2 support.
+Consider a rank-2
+path υ = (i, j, k) ∈P2. Its canonical rank-1 boundary is
+B(υ) = {(i, j), (j, k)}.
+(45)
+This boundary exposes the two consecutive pair paths defin-
+ing the ordered angle. However, when the endpoint pair (i, k)
+also belongs to P1, the same three atoms form a closed tri-
+angle in the local pair graph. Restricting communication to
+B(υ) would leave this already existing pair state outside the
+direct rank-2-mediated interaction.
+We therefore define the conditional triangle-completion
+set
+A△
+1 (υ) =
+{︃{(i, k)},
+(i, k) ∈P1,
+∅,
+(i, k) /∈P1,
+(46)
+and the triangle-complete rank-1 support
+F△
+1 (υ) = B(υ) ∪A△
+1 (υ).
+(47)
+Equivalently,
+F△
+1 (υ) =
+{︃{(i, j), (j, k)},
+(i, k) /∈P1,
+{(i, j), (j, k), (i, k)},
+(i, k) ∈P1.
+(48)
+The construction is conditional and introduces neither a new
+atom pair nor a dense clique closure: it only exposes an end-
+point pair that is already present in the lifted rank-1 domain.
+Moreover, B(υ) remains the canonical topological boundary
+of υ, whereas F△
+1 (υ) is an architectural support used by
+selected message-passing relations.
+The coface-conditioned relation adj1,1,2 connects distinct
+rank-1 paths in this support:
+Sadj1,1,2(σ) =
+{︁
+τ ∈P1 : ∃υ ∈P2 such that
+σ, τ ∈F△
+1 (υ), σ̸ = τ
+}︁
+.
+(49)
+
+
+All relation instances mediated by the same rank-2 path
+υ = (i, j, k) use its central angle γσ,τ|υ = θ(υ) = θijk as
+a shared coface-level descriptor. Thus, a message involving
+the endpoint pair (i, k) is conditioned on the angular context
+represented by υ. The quantity θijk should not be interpreted
+as the pair-specific angle directly formed by every receiver–
+sender pair. At the same-rank level, this construction exposes
+every existing pair state on the same three atoms to the shared
+coface-conditioned angular context represented by υ. Canon-
+ical and triangle-completion instances remain supported on
+{i, j, k} and therefore retain primitive interaction order 3.
+Triangle-complete
+cross-rank
+communication.
+The
+same architectural support is used for communication be-
+tween rank-1 and rank-2 paths. For a rank-1 receiver σ, the
+canonical and triangle-completion sender sets are
+Scan
+inc1,2(σ) = {υ ∈P2 : σ ∈B(υ)} ,
+(50)
+S△
+inc1,2(σ) =
+{︂
+υ ∈P2 : σ ∈A△
+1 (υ)
+}︂
+.
+(51)
+Their union gives the computational sender set
+Sinc1,2(σ) = Scan
+inc1,2(σ) ∪S△
+inc1,2(σ).
+(52)
+The reverse relation inc2,1 is defined analogously:
+Sinc2,1(υ) = F△
+1 (υ).
+(53)
+Only the canonical components are boundary or coboundary
+incidences in the strict path-complex sense. The triangle-
+completion components are architectural coface-mediated
+extensions grouped under the same direction-specific rela-
+tion keys. Accordingly, the boundary and coboundary de-
+scription in the main text specifies the canonical incidence
+backbone, while Equations (50)–(53) give the complete rank-
+2-specific computational support used in all reported exper-
+iments. Likewise, only pairs of canonical faces constitute
+strict upper adjacency; instances involving the endpoint pair
+are coface-mediated architectural extensions of adj1,1,2. To-
+gether with the triangle-complete same-rank relation, these
+cross-rank sender sets provide direct two-way communica-
+tion between the angle-path state and every existing pair state
+on the same three atoms. In particular, an endpoint-pair state
+may carry its own radial, chemical, bonded/non-bonded, and
+previously propagated context, which would otherwise reach
+the rank-2 path only through a longer sequence of messages.
+The full model uses this triangle-complete rank-2 support.
+Table 6 summarizes the complete relation inventory.
+Overlapping typed relations.
+A pair of paths may satisfy
+more than one relation type. For example, two rank-1 paths
+may be related through a shared rank-0 face and also through
+a common rank-2 coface. EPiC retains these instances as
+distinct typed messages rather than merging them, because
+they encode different topological and geometric contexts.
+B.3
+Canonical Topological Role Resolution
+A stored path orientation is used only as an indexing conven-
+tion. Before evaluating a geometric descriptor, EPiC recovers
+the semantic atom roles from path intersections, mediating
+paths, and endpoint incidences. These roles depend only on
+the lifted topology and are therefore precomputed once.
+adj0,0,1
+For receiver (i) and sender (j), the mediating rank-
+1 path is the unordered pair (i, j). The relation geometry is
+dij.
+adj1,1,0
+Let σ and τ be two rank-1 paths sharing ex-
+actly one atom. Their roles are resolved as {j} = V (σ) ∩
+V (τ),
+{i} = V (σ)\{j},
+{k} = V (τ)\{j}. Here,
+j is the shared center, while i and k are the receiver- and
+sender-exclusive atoms, respectively. The resulting ordered
+semantic tuple is (i, j, k), independently of the stored orien-
+tations of σ and τ.
+adj1,1,2
+The mediating coface υ = (i, j, k) ∈P2 uniquely
+identifies the central atom j and the two endpoints i, k. Re-
+versing υ exchanges i and k but leaves the encoded bond
+angle unchanged. For triangle-completion instances, the se-
+mantic roles are resolved from the mediating path υ, rather
+than from an atom shared by the receiver and sender pair
+paths.
+adj2,2,1
+Write the receiver and sender angle paths as
+σ = (a0, cA, a2),
+τ = (b0, cB, b2),
+where cA and cB are their respective middle atoms. The
+relation is classified topologically before any geometry is
+evaluated.
+If cA̸ = cB, the relation is proper. The two middle atoms
+form the shared bond, and the exclusive terminal atoms are
+j ∈V (σ) \ {cA, cB},
+l ∈V (τ) \ {cA, cB}.
+The canonical proper chain is therefore
+(j, cA, cB, l).
+Reversing either input path may reverse this chain, but does
+not change the unoriented proper-torsion encoding.
+If cA = cB = c, the relation is improper. Besides the
+common center, the two paths share one peripheral atom
+j ∈
+(︁
+V (σ) ∩V (τ)
+)︁
+\ {c}.
+The remaining receiver- and sender-exclusive atoms are
+k ∈V (σ) \ {c, j},
+l ∈V (τ) \ {c, j}.
+The canonical improper roles are (c, j, k, l): c is the central
+atom, j defines the out-of-plane bond (c, j), and k, l are the
+receiver- and sender-exclusive atoms defining the reference
+plane with c. The unsigned out-of-plane construction makes
+the result independent of interchanging the two participating
+paths.
+adj2,2,3
+The mediating rank-3 path υ = (i, j, k, l) supplies
+the complete torsion chain. Its two contiguous rank-2 faces
+are the participating angle paths. Reversing υ maps (i, j, k, l)
+to (l, k, j, i), under which the unoriented torsion descriptor
+is unchanged.
+adj3,3,2
+Let σ, τ ∈P3 share the rank-2 path υ, and define
+their outside atoms by
+oσ ∈V (σ) \ V (υ),
+oτ ∈V (τ) \ V (υ).
+The attachment atom aσ ∈V (υ) is the atom adjacent to oσ
+in σ, and aτ is defined analogously.
+
+
+Relation Receiver–sender Membership condition
+Interaction order Geometry
+Interpretation
+adj0,0,1
+0 ←0
+τ ∈N↑(σ)
+2
+dij
+pairwise
+adj1,1,0
+1 ←1
+τ ∈N↓(σ)
+3
+θijk
+shared-atom angle
+adj1,1,2
+1 ←1
+∃υ ∈P2 : σ, τ ∈F△
+1 (υ), σ̸ = τ
+3
+θijk
+coface-conditioned angle
+adj2,2,1
+2 ←2
+τ ∈N↓(σ)
+4
+ϕijkl or αijkl
+proper or improper
+adj2,2,3
+2 ←2
+τ ∈N↑(σ)
+4
+ϕijkl
+common torsion-path coface
+adj3,3,2
+3 ←3
+τ ∈N↓(σ)
+5
+ωijklm
+counter-/co-oriented five-body
+inc0,1
+0 ←1
+σ ∈B(τ)
+2
+none
+pair-to-atom incidence
+inc1,0
+1 ←0
+τ ∈B(σ)
+2
+none
+atom-to-pair incidence
+inc1,2
+1 ←2
+σ ∈F△
+1 (τ)
+3
+none
+angle-to-pair support
+inc2,1
+2 ←1
+τ ∈F△
+1 (σ)
+3
+none
+pair-to-angle support
+inc2,3
+2 ←3
+σ ∈B(τ)
+4
+none
+torsion-to-angle incidence
+inc3,2
+3 ←2
+τ ∈B(σ)
+4
+none
+angle-to-torsion incidence
+The first and second indices of incr,s denote the receiver and sender ranks, respectively. The complete incidence inventory is
+{inc0,1, inc1,0, inc1,2, inc2,1, inc2,3, inc3,2}. Geometric relation states are assigned only to same-rank relations; cross-rank messages
+are constructed directly from the receiver and sender path states. For rank-2-mediated communication, adj1,1,2, inc1,2, and inc2,1 use
+F △
+1 , which conditionally exposes an already existing endpoint pair. All remaining relations use canonical path faces and cofaces.
+Table 6: Complete typed relation inventory of EPiC. Same-rank relations encode pairwise, angular, proper- and improper-
+torsion, and selected five-body interactions. For rank-2-mediated communication, the architecture conditionally exposes an
+already existing endpoint pair, thereby providing triangle-complete communication without altering the canonical path-complex
+boundary.
+If aσ̸ = aτ, the paths extend from opposite sides of the
+shared angle and form the counter-oriented five-body rela-
+tion. For each path, EPiC selects the outer three-atom face
+containing its outside atom; the relation compares the two
+corresponding plane normals.
+If aσ = aτ = a, the paths extend from the same attach-
+ment atom and form the co-oriented five-body relation. EPiC
+compares the plane of the shared path υ with the extension
+plane
+(oσ, a, oτ).
+This construction uses all five atoms; comparing only two ter-
+minal faces would omit one atom of the shared path. Since
+plane normals enter through an absolute inner product, their
+signs and the stored path orientations do not affect the en-
+coded relation.
+All resolved indices, relation subclasses, and mediating-
+path indices are cached during preprocessing. Consequently,
+a forward pass performs only indexed coordinate gathers and
+geometric operations, rather than repeated path intersections
+or atom-role searches.
+B.4
+Rank-Wise Path Initialization
+For each path σ ∈Pr, EPiC constructs an initial invari-
+ant representation h(0)
+σ
+= Φr(σ; Z, R) using a rank-specific
+encoder. For a rank-0 path (i), the atomic type is mapped
+through a learnable embedding followed by an MLP,
+h(0)
+(i) = Φ0(zi) = f0(A(zi)) .
+(54)
+For a rank-1 path (i, j), the pair representation depends on the
+radial expansion and smooth cutoff envelope of its distance,
+h(0)
+(i,j) = Φ1(i, j) = f1(fcut(dij) RBF(dij)) ,
+dij = ∥ri −rj∥2.
+(55)
+For a rank-2 path (i, j, k), let dij and djk be the two consec-
+utive distances, dik the endpoint distance, and cθ = cos θijk.
+Its raw feature vector contains
+q(2)
+ijk = [dij + djk, |dij −djk|, dijdjk, dik, ¯dend,
+∆dend, dj,cen, cθ, c2
+θ, Aijk],
+(56)
+where ¯dend and ∆dend are, respectively, the mean and abso-
+lute difference of the endpoint-to-centroid distances, dj,cen
+is the central-atom distance to the triangle centroid, and Aijk
+is the triangle area. We then set h(0)
+(i,j,k) = f2(q(2)
+ijk).
+For a rank-3 path (i, j, k, l), the raw representation com-
+bines distance, angular, torsional, area, and volume descrip-
+tors:
+q(3)
+ijkl =
+[︁
+djk, dil, dij + dkl, |dij −dkl|, dik + djl,
+|dik −djl|, cθijk + cθjkl, |cθijk −cθjkl|, cθijkcθjkl,
+cϕ, |sϕ|, Vijkl, Aijk + Ajkl, |Aijk −Ajkl|, Aquad
+]︁
+,
+(57)
+where cϕ and |sϕ| describe the path torsion, Vijkl is the
+absolute tetrahedral volume, and Aquad is the area in-
+duced by the two path diagonals. The initial rank-3 state is
+h(0)
+(i,j,k,l) = f3(q(3)
+ijkl). All coordinates enter only through dis-
+tances, inner products, norms, absolute scalar triple products,
+and symmetrized endpoint statistics. Consequently, these ini-
+tial features are E(3)-invariant and unchanged under path
+reversal.
+B.5
+Execution Order of an EPiC Layer
+Let H(ℓ), E(ℓ), and R(ℓ) denote the path states, same-rank
+relation states, and atomic coordinates entering layer ℓ. One
+EPiC layer executes the following operations in order:
+
+
+1. Prepare relation geometry. For each same-rank relation,
+the invariant descriptor g(ℓ,ρ)
+σ,τ
+is obtained from the geom-
+etry associated with R(ℓ). In the fixed-coordinate force
+field mode, these descriptors are computed once from
+the input coordinates. Cross-rank incidences do not carry
+geometric relation states.
+2. Project relation states. Each same-rank relation state is
+mapped into the layer shared space:
+˜︁e(ℓ,ρ)
+σ,τ
+= χ(ℓ)
+ρ
+(︂
+e(ℓ,ρ)
+σ,τ
+)︂
+.
+3. Construct messages. For every receiver–sender instance,
+EPiC evaluates the corresponding relation-specific mes-
+sage. Same-rank messages use both path states and the
+projected relation state, whereas cross-rank incidence
+messages use only the two path states.
+4. Aggregate by relation. Gated messages are summed over
+the sender set separately for each relation:
+M(ℓ,ρ)
+σ
+=
+∑︂
+τ∈Sρ(σ)
+m(ℓ,ρ)
+σ,τ .
+The relation-wise aggregates are concatenated in a fixed
+order for each receiver rank.
+5. Update path states. Each path is updated using its pre-
+vious state and all incoming relation aggregates through
+the rank-specific update β(ℓ)
+rk(σ), producing H(ℓ+1).
+6. Refine relation states. At a non-final layer, same-rank
+relation states are optionally refined through the invariant
+residual gate. No relation-state refinement is applied af-
+ter the final message-passing layer. The refinement gate
+depends only on the projected relation state; receiver and
+sender path states enter the message function, but not the
+refinement gate itself.
+7. Update rank-0 coordinates. When coordinate updates
+are enabled, the atom-level messages produce the geomet-
+ric increment. EPiC then applies either the position-only
+update or the velocity-conditioned update. Higher-rank
+paths do not carry independent coordinates.
+8. Refresh dynamic relation geometry. In future position
+prediction mode, coordinate-dependent same-rank invari-
+ant descriptors and their encoded relation states are re-
+computed from R(ℓ+1) before the next layer. The up-
+dated path states are retained, while relation instances,
+mediating-path indices, relation subclasses, and semantic
+atom-role tensors remain unchanged. In force field mode,
+coordinates remain fixed and this refresh is omitted.
+The layer therefore separates static topological meta-
+data from dynamic geometry: path membership, relation in-
+stances, and semantic roles are constructed once, whereas
+only coordinate-dependent invariant quantities need to be
+refreshed when atomic positions evolve.
+C
+More Experimental Setup Descriptions
+This section provides the task-specific objectives, data pro-
+cessing, optimization settings, and evaluation protocols. Un-
+less otherwise stated, all hyperparameters are selected using
+the validation set and then fixed for test evaluation.
+C.1
+Data Description
+We evaluate EPiC on four settings covering molecular force
+field learning, generalization to chemically diverse systems,
+and direct molecular position prediction. For force field
+learning, the model predicts the molecular potential energy
+and the corresponding atomic forces. Energy errors are re-
+ported in kcal mol−1, while force errors are reported in
+kcal mol−1 Å
+−1. For position prediction, the model directly
+predicts future atomic coordinates from the current molec-
+ular state. The detailed dataset compositions and data splits
+are described below. Malonaldehyde and malondialdehyde
+are alternative names for the same molecular system. For
+consistency with the main text, we use Malondialdehyde
+throughout the supplementary.
+MD17 force field prediction.
+MD17 (Chmiela et al. 2017)
+is a molecular-dynamics benchmark containing density-
+functional-theory trajectories for small organic molecules.
+We evaluate seven systems: Aspirin, Ethanol, Malondi-
+aldehyde, Naphthalene, Salicylic acid, Toluene, and Uracil.
+Each molecular configuration is associated with a po-
+tential energy and per-atom force labels. Following the
+SO3KRATES (Frank, Unke, and Müller 2022) evaluation
+protocol, we randomly select 1,000 configurations for train-
+ing and 1,000 configurations for validation for each molecule,
+while all remaining configurations are used for testing. Ta-
+ble 7 reports the resulting molecule-specific split sizes. Be-
+cause the original trajectories differ substantially in length,
+the MD17 test sets range from 131,770 configurations for
+Uracil to 991,237 configurations for Malondialdehyde.
+Molecule
+Total
+Train
+Validation
+Test
+Aspirin
+211,762
+1,000
+1,000
+209,762
+Ethanol
+555,092
+1,000
+1,000
+553,092
+Malondialdehyde
+993,237
+1,000
+1,000
+991,237
+Naphthalene
+326,250
+1,000
+1,000
+324,250
+Salicylic acid
+320,231
+1,000
+1,000
+318,231
+Toluene
+442,790
+1,000
+1,000
+440,790
+Uracil
+133,770
+1,000
+1,000
+131,770
+Table 7: Statistics and data splits for MD17 force field pre-
+diction. For each molecule, 1,000 configurations are used for
+training, 1,000 for validation, and all remaining configura-
+tions for testing.
+Revised MD17 force field prediction.
+The revised MD17
+benchmark, rMD17 (Christensen and von Lilienfeld 2020),
+was introduced to address numerical noise in the energy
+labels of the original MD17 trajectories. The reference ener-
+gies and forces were recomputed at the PBE/def2-SVP level
+of theory using tight self-consistent-field convergence cri-
+teria and a dense density-functional-theory integration grid.
+We evaluate ten molecules: Aspirin, Azobenzene, Benzene,
+Ethanol, Malondialdehyde, Naphthalene, Paracetamol, Sal-
+icylic acid, Toluene, and Uracil. Following the evaluation
+protocol used by QuinNet (Wang et al. 2023), we select 950
+configurations for training, 50 for validation, and 1,000 for
+testing for each molecular system.
+
+
+RNA-Diverse,
+Non-Capped-Peptides,
+and
+Radical-
+Dipeptides.
+To evaluate generalization beyond conven-
+tional small-molecule trajectories, we additionally con-
+sider RNA-Diverse, Non-Capped-Peptides, and Radical-
+Dipeptides, following the Grappa (Seute et al. 2024) eval-
+uation protocol. RNA-Diverse originates from the Espaloma
+benchmark and contains 64 RNA trinucleotide systems with
+3,703 conformations, whose reference quantum-mechanical
+states were computed using the B3LYP-D3BJ density func-
+tional. Its identity-disjoint training, validation, and test parti-
+tions contain 52/6/6 systems and 2,849/497/357 confor-
+mations, respectively. Non-Capped-Peptides and Radical-
+Dipeptides were introduced in the Grappa-1.3 benchmark
+to assess force field transfer to less-explored regions of
+chemical space. Non-Capped-Peptides contains 120 sys-
+tems and 6,000 conformations sampled at 300 K and
+1000 K using molecular-dynamics simulations driven by
+Amber ff99SB-ILDN; its splits contain 92/18/10 systems
+and 4,600/900/500 conformations. Radical-Dipeptides con-
+tains 262 hydrogen-atom-transfer radical systems and 2,640
+conformations, formed by removing one hydrogen atom
+from a peptide; its splits contain 208/26/28 systems and
+2,102/266/272 conformations. Reference energies and gra-
+dients for the latter two datasets were computed using
+density-functional theory in Psi4. The benchmark partitions
+molecular identities by unique isomeric SMILES, preventing
+conformations of the same system from appearing in multiple
+subsets. Complete split statistics are reported in Table 8.
+MD17 future position prediction.
+We also evaluate EPiC
+on direct molecular position prediction using the protocol
+of HEGNN (Cen et al. 2024). We consider seven MD17
+molecules: Aspirin, Ethanol, Malondialdehyde, Naphtha-
+lene, Salicylic acid, Toluene, and Uracil. In contrast to force
+field prediction, the model does not first estimate an energy or
+force field. Instead, it receives the current atomic coordinates,
+velocities, and atom types and directly predicts the future
+atomic positions after a fixed interval, following Cen et al.
+(2024). Each molecular trajectory is transformed into tempo-
+rally ordered input–target frame pairs. For every molecule,
+500 frame pairs are used for training, 2,000 for validation,
+and 2,000 for testing, yielding 4,500 frame pairs per system.
+C.2
+Baseline Models
+We compare EPiC against representative invariant, equiv-
+ariant, and higher-order geometric learning models for each
+task.
+MD17 force field prediction.
+For the original MD17
+benchmark,
+we
+follow
+the
+experimental
+protocol
+of
+SO3KRATES (Frank, Unke, and Müller 2022), which uses
+1,000 training configurations and 1,000 validation configu-
+rations for each molecule, with the remaining structures used
+for testing. We compare EPiC with NequIP (Batzner et al.
+2022), SpookyNet (Unke et al. 2021), GemNet (Klicpera,
+Becker, and Günnemann 2021), DimeNet (Gasteiger, Yesh-
+wanth, and Günnemann 2021), PaiNN (Schütt, Unke, and
+Gastegger 2021), NewtonNet (Haghighatlari et al. 2022),
+and SO3KRATES (Frank, Unke, and Müller 2022). These
+baselines cover distance-based invariant models, directional
+architectures using angular or torsional information, and
+equivariant models with vector or higher-degree geomet-
+ric representations. The baseline results are taken from the
+SO3KRATES comparison under the same 1K-training pro-
+tocol. For EPiC, the reported results are averaged over three
+random splits.
+rMD17 force field prediction.
+For rMD17, we follow the
+QuinNet evaluation protocol (Wang et al. 2023), using 950
+training configurations, 50 validation configurations, and
+1,000 test configurations per molecule. The compared meth-
+ods are UNiTE (Qiao et al. 2022), GemNet-T/Q (Klicpera,
+Becker, and Günnemann 2021), NequIP (Batzner et al. 2022),
+MACE (Batatia et al. 2022), Allegro (Musaelian et al. 2023),
+BOTNet (Batatia et al. 2025), ViSNet (Wang et al. 2024),
+and QuinNet (Wang et al. 2023). This comparison includes
+both invariant directional models and equivariant interatomic
+potentials, together with architectures designed to capture
+higher-body interactions explicitly. All baseline values are
+taken from the QuinNet and ViSNet papers under their re-
+ported rMD17 split and evaluation setting. For EPiC, the
+reported results are averaged over five predefined splits.
+RNA-Diverse,
+Non-Capped-Peptides,
+and
+Radical-
+Dipeptides.
+For the chemically diverse systems, we fol-
+low the evaluation setting of Grappa (Seute et al. 2024).
+We compare EPiC with Grappa, Espaloma (Takaba et al.
+2024), GAFF-2.11 (He et al. 2020), ff14SB (Maier et al.
+2015)/RNA.OL3 (Zgarbová et al. 2011), Amber ff99SB-
+ILDN (Lindorff-Larsen et al. 2010), and the mean predic-
+tor. These baselines span learned molecular mechanics pa-
+rameterization methods and conventional transferable force
+fields. The energy and force errors for RNA-Diverse, Non-
+Capped-Peptides, and Radical-Dipeptides are taken directly
+from the corresponding Grappa evaluation tables, which use
+these datasets to assess transfer to RNA systems, uncapped
+peptide termini, and radical peptide conformations, respec-
+tively. For EPiC, the reported results are averaged over three
+runs.
+MD17 molecular future position prediction.
+For direct
+position prediction, we follow the HEGNN protocol (Cen
+et al. 2024), which uses 500 training, 2,000 validation,
+and 2,000 test frame pairs for each molecule. We com-
+pare EPiC with RF, EGNN (Satorras, Hoogeboom, and
+Welling 2021), EGNNReg, GMN (Huang et al. 2022), Ten-
+sor Field Networks (TFN) (Thomas et al. 2018), the SE(3)-
+Transformer (Fuchs et al. 2020), and HEGNN (Cen et al.
+2024). For HEGNN, we report variants with maximum rep-
+resentation degree lmax ∈{1, 2, 3, 6} in Table 13, while the
+main-text table summarizes the best molecule-wise HEGNN
+result to reduce redundancy. Because this merged result can
+combine different lmax values across molecules, it is explic-
+itly labeled as “HEGNN (best)” and should not be inter-
+preted as one fixed model configuration. All baseline errors
+are taken from the HEGNN paper under its reported data
+split and prediction horizon. For EPiC, the reported results
+are averaged over three runs.
+
+
+Total
+Train
+Validation
+Test
+Dataset
+Mol.
+Conf.
+Mol.
+Conf.
+Mol.
+Conf.
+Mol.
+Conf.
+RNA-Diverse
+64
+3,703
+52
+2,849
+6
+497
+6
+357
+Non-Capped-Peptides
+120
+6,000
+92
+4,600
+18
+900
+10
+500
+Radical-Dipeptides
+262
+2,640
+208
+2,102
+26
+266
+28
+272
+Table 8: Molecule and conformation statistics for the chemically diverse molecular benchmarks and their identity-disjoint splits.
+C.3
+Energy–Force Prediction
+For each molecular configuration with atomic types Z, co-
+ordinates R, reference energy E, and forces F = {Fi}N
+i=1,
+EPiC predicts an invariant energy ˆ︁Eθ(Z, R). Atomic forces
+are obtained by automatic differentiation:
+ˆ︁Fi = −∇ri ˆ︁Eθ.
+The model is trained with
+LEF = λE
+(︂
+ˆ︁Eθ −E
+)︂2
++ λF
+3N
+N
+∑︂
+i=1⃦⃦⃦
+ˆ︁Fi −Fi⃦⃦⃦
+2
+2 ,
+(58)
+where λE and λF control the relative contributions of the
+energy and force terms. The factor 3N normalizes the force
+loss by the number of Cartesian force components.
+The force field experiments use fixed atomic coordinates
+throughout the EPiC backbone. Consequently, path geometry
+and same-rank geometric relation features are constructed
+once per input configuration, while learned relation states
+may still be refined across interaction layers. All force deriva-
+tives are computed through the complete energy-prediction
+graph; no direct force head is used.
+C.4
+Molecular Future Position Prediction
+For direct position prediction, each sample consists of the
+current atomic state
+(︁
+Z, Rt, Vt)︁
+and target coordinates Rt+∆after the prediction interval ∆.
+EPiC initializes the path complex from Rt and updates
+only rank-0 coordinates through its equivariant coordinate
+mechanism. The output is the final coordinate state
+ˆ︁Rt+∆= R(L).
+The loss objective is
+Ltraj = 1
+N
+N
+∑︂
+i=1⃦⃦
+ˆ︁r t+∆
+i
+−r t+∆
+i⃦⃦
+2
+2 .
+(59)
+Only the final coordinates are supervised; intermediate
+velocity-type outputs are not assigned an auxiliary loss. Af-
+ter each coordinate update, only coordinate-dependent same-
+rank invariant descriptors and their encoded relation states
+are recomputed from the updated coordinates before the next
+interaction layer. The updated path states are carried forward
+from the message-passing update and are not reinitialized
+from the new coordinates. Path membership, relation in-
+stances, incidence structure, mediating-path indices, relation
+subclasses, and semantic atom-role tensors remain fixed.
+C.5
+Model Configuration
+The hyperparameter settings used for each experimental
+regime are summarized in Table 9. Unless otherwise stated,
+MD17, rMD17, and the chemically diverse benchmarks share
+the same architecture family and optimizer, while molecular
+future position prediction uses coordinate updates, velocity
+inputs, a larger cutoff, and task-specific choices of learning
+rate and depth. All experiments are run on NVIDIA A40
+GPUs with 46 GB memory.
+C.6
+Computational Analysis
+Path lifting and all coordinate-independent topological meta-
+data are precomputed before training. Covalent bonds are
+identified using OpenBabel, and the cached data include
+rank-wise path-to-atom mappings, batch assignments, inci-
+dence and adjacency indices, mediating face or coface in-
+dices, proper/improper and counter-/co-oriented five-body
+labels, and canonical semantic atom roles. We evaluate com-
+putational efficiency on the Aspirin system for both rMD17
+force field prediction and MD17 future position prediction,
+reporting parameter count, peak accelerator memory, one-
+time preprocessing cost, training time per epoch, and infer-
+ence time per sample. For future position prediction, we ad-
+ditionally quantify the overhead of recomputing coordinate-
+dependent geometry after each coordinate update.
+D
+More Experimental Results
+Complete results for rMD17 force field prediction, the RNA-
+Diverse,
+Non-Capped-Peptides,
+and
+Radical-Dipeptides
+benchmarks, and MD17 future position prediction are re-
+ported in Tables 11, 12, and 13, respectively.
+D.1
+Effect of Triangle-Complete Rank-2 Support
+We isolate the effect of triangle-complete rank-2 support
+by replacing F△
+1 (υ) with the canonical boundary B(υ) in
+adj1,1,2, inc1,2, and inc2,1, while leaving the lifted path sets,
+all remaining relation types, model dimensions, optimiza-
+tion settings, data splits, and random seeds unchanged. The
+canonical variant therefore communicates with only the two
+consecutive pair paths (i, j) and (j, k), whereas the triangle-
+complete variant additionally exposes (i, k) whenever that
+pair is already present in P1.
+Table 14 shows that triangle-complete rank-2 support re-
+duces both energy and force MAE on Aspirin and Benzene.
+For Aspirin, the energy and force errors decrease from 0.0837
+and 0.2237 to 0.0718 and 0.2075, respectively; for Benzene,
+they decrease from 0.0050 and 0.0107 to 0.0012 and 0.0099.
+These improvements are obtained without adding new pair
+
+
+Hyperparameter
+MD17
+rMD17
+Diverse chemistry
+Position prediction
+Optimization
+Optimizer
+AdamW
+AdamW
+AdamW
+AdamW
+Scheduler
+Linear warmup followed by reduction on plateau
+Learning rate
+2.5×10−4
+2.5×10−4
+2.5×10−4
+{2×10−4, 5×10−4, 10−3}
+Minimum learning rate
+10−7
+10−7
+10−7
+10−7
+Warmup steps
+1,000
+1,000
+1,000
+1,000
+Gradient-clipping norm
+100
+100
+100
+100
+Batch size
+4
+4
+4
+100
+Maximum epochs
+3,000
+3,000
+1,000
+1,000
+Weight decay
+0
+0
+0
+0
+Early-stopping patience
+600
+600
+600
+300
+Architecture
+Message-passing layers L
+8
+8
+4
+{4, 5}
+Rank-wise path dimensions (d0, d1, d2, d3) (192, 192, 128, 64) (192, 192, 128, 64) (192, 192, 128, 64)
+(192, 192, 128, 64)
+Relation dimension de
+48
+48
+48
+48
+Cutoff radius rcut (Å)
+5.0
+5.0
+5.0
+8.0
+Number of radial basis functions
+32
+32
+32
+32
+Circular Chebyshev order K
+7
+7
+7
+7
+Relation-state refinement
+Yes
+Yes
+Yes
+No
+Coordinate updates
+No
+No
+No
+Yes
+Velocity conditioning
+No
+No
+No
+Yes
+Training objective
+Energy loss
+MSE
+MSE
+MSE
+–
+Force loss
+MSE
+MSE
+MSE
+–
+Energy-loss weight λE
+0.05
+0.01
+0.01
+–
+Force-loss weight λF
+0.95
+0.99
+0.99
+–
+Position loss
+–
+–
+–
+MSE
+Table 9: Hyperparameters of EPiC across the four experimental settings. Diverse chemistry comprises RNA-Diverse, Non-
+Capped-Peptides, and Radical-Dipeptides. Braced entries denote values selected separately for individual datasets or configu-
+rations.
+Efficiency metric
+rMD17 force field prediction
+MD17 future position prediction
+Model and runtime cost
+Parameter count
+12.3M
+5.9M / 7.3M
+Peak accelerator memory
+3.8 GB
+4.7 GB
+One-time preprocessing time
+26 s
+30 s
+Training time per epoch
+120 s
+4 s
+Inference time per sample
+0.040 s
+0.0025 s
+Precomputation and dynamic geometry
+Path lifting and topology cached
+Yes
+Yes
+Coordinate-dependent geometry recomputed
+No
+Yes
+Geometry-recomputation time per epoch
+–
+0.23 s
+Fraction of training time
+–
+5.75%
+Table 10: Computational analysis of EPiC on Aspirin for rMD17 force field prediction and MD17 future position prediction. Path
+lifting and all coordinate-independent metadata are cached once before training. Runtime measurements exclude data loading
+and one-time preprocessing unless stated otherwise. For future position prediction, coordinate-dependent relation geometry is
+recomputed after each coordinate update. The parameter counts 5.9M and 7.3M correspond to L = 4 and L = 5, respectively.
+paths, changing the cutoff, or increasing the primitive in-
+teraction order. The results therefore support the proposed
+communication design: when an angle path’s atoms already
+form a triangle in the local pair graph, exposing all three
+existing pair states to direct rank-2-mediated communication
+can improve the representation of the three-atom motif.
+E
+Limitations
+EPiC explicitly models molecular many-body structure, but
+several limitations remain. First, the current path lifting is
+restricted to rank 3. Extending the hierarchy could capture
+richer interaction patterns, but would increase preprocessing,
+memory, and message-passing costs. Second, the relation in-
+ventory and geometric descriptors are motivated by classical
+
+
+Molecule
+Target UNiTE GemNet
+(T/Q)
+NequIP MACE Allegro BOTNet ViSNet QuinNet
+EPiC
+Aspirin
+E
+0.0550
+–
+0.0530 0.0507 0.0530
+0.0530 0.0445 0.0486 0.0718±0.0293
+F
+0.1750 0.2191 0.1891 0.1522 0.1683
+0.1960 0.1520 0.1429 0.2075±0.0179
+Azobenzene
+E
+0.0250
+–
+0.0161 0.0277 0.0277
+0.0161 0.0156 0.0394 0.0464±0.0007
+F
+0.0970
+–
+0.0669 0.0692 0.0600
+0.0761 0.0585 0.0513 0.1327±0.0058
+Benzene
+E
+0.0020
+–
+0.0009 0.0092 0.0069
+0.0007 0.0007 0.0096 0.0012±0.0006
+F
+0.0170 0.0115 0.0069 0.0069 0.0046
+0.0069 0.0056 0.0047 0.0099±0.0007
+Ethanol
+E
+0.0140
+–
+0.0092 0.0092 0.0092
+0.0092 0.0078 0.0096 0.0112±0.0069
+F
+0.0850 0.0830 0.0646 0.0484 0.0484
+0.0738 0.0522 0.0516 0.0646±0.0015
+Malondialdehyde
+E
+0.0250
+–
+0.0184 0.0184 0.0138
+0.0184 0.0132 0.0168 0.0173±0.0008
+F
+0.1520 0.1522 0.1176 0.0945 0.0830
+0.1338 0.0893 0.0875 0.1129±0.0045
+Naphthalene
+E
+0.0110
+–
+0.0046 0.0115 0.0046
+0.0046 0.0057 0.0174 0.0089±0.0014
+F
+0.0600 0.0438 0.0300 0.0369 0.0208
+0.0415 0.0291 0.0242 0.0415±0.0053
+Paracetamol
+E
+0.0440
+–
+0.0323 0.0300 0.0346
+0.0300 0.0258 0.0362 0.0467±0.0035
+F
+0.1640
+–
+0.1361 0.1107 0.1130
+0.1338 0.1029 0.0979 0.1530±0.0055
+Salicylic acid
+E
+0.0170
+–
+0.0161 0.0208 0.0208
+0.0184 0.0161 0.0330 0.0361±0.0034
+F
+0.0880 0.1222 0.0922 0.0715 0.0669
+0.0992 0.0795 0.0771 0.1277±0.0052
+Toluene
+E
+0.0100
+–
+0.0069 0.0115 0.0092
+0.0069 0.0059 0.0139 0.0087±0.0003
+F
+0.0580 0.0507 0.0369 0.0346 0.0415
+0.0438 0.0264 0.0244 0.0480±0.0010
+Uracil
+E
+0.0130
+–
+0.0092 0.0115 0.0138
+0.0092 0.0069 0.0149 0.0127±0.0011
+F
+0.0880 0.0876 0.0669 0.0484 0.0415
+0.0738 0.0495 0.0487 0.0816±0.0065
+Table 11: MAEs for energy (kcal mol−1) and forces (kcal mol−1 Å
+−1) on rMD17 with 950 training samples. Best and second-
+best results are bolded and underlined, respectively.
+Dataset
+Metric
+EPiC
+Grappa Espaloma GAFF-2.11 ff14SB,RNA.OL3 ff99SB-ILDN Mean Predictor
+Radical-Dipeptides
+E
+1.9 ± 0.1
+3.3
+–
+–
+–
+–
+8.7
+F
+1.2 ± 0.0
+6.8
+–
+–
+–
+–
+41.3
+Non-Capped-Peptides
+E
+2.1 ± 0.1
+2.2
+–
+4.2
+–
+4.0
+7.2
+F
+0.8 ± 0.1
+6.1
+–
+12.1
+–
+12.6
+45.8
+RNA-Diverse
+E
+1.1 ± 0.0
+3.3
+4.2
+6.5
+6.0
+–
+5.4
+F
+0.5 ± 0.1
+3.7
+4.4
+16.7
+19.4
+–
+17.1
+Table 12: RMSE for energy (kcal mol−1) and forces (kcal mol−1 Å
+−1) on RNA-Diverse, Non-Capped-Peptides, and Radical-
+Dipeptides datasets. The best and the second-best results are bolded and underlined, respectively.
+force field formulation and may not fully represent reactive
+regimes involving bond breaking or formation. Third, explicit
+path and relation construction incurs additional preprocess-
+ing and memory overhead compared with atom-only archi-
+tectures. Finally, our evaluation focuses on energy, force, and
+future position prediction; assessing scalability and general-
+ization on larger biomolecular systems remains an important
+direction for future work.
+F
+Broader Impact
+Accurate and efficient molecular force fields can accelerate
+molecular simulation and support applications in materials
+discovery, chemical design, and computational biology. By
+explicitly encoding physically meaningful many-body inter-
+actions, EPiC may improve the reliability and interpretability
+of learned interatomic models while reducing dependence on
+expensive quantum-mechanical calculations. These benefits
+could lower the computational cost of exploring molecular
+systems and enable wider use of high-fidelity simulation.
+At the same time, the model inherits the limitations and
+biases of its training data and should not be treated as a sub-
+stitute for experimental or high-level quantum-mechanical
+validation. Predictions may be unreliable for chemical com-
+positions, charge states, conformations, or reaction regimes
+that are poorly represented during training. Errors in learned
+force fields can also accumulate in downstream simulations.
+Therefore, applications in safety-critical domains, including
+drug development and hazardous-material design, require
+uncertainty assessment, domain-specific validation, and ap-
+propriate expert oversight. More broadly, improved molec-
+ular modeling may be used for both beneficial and harmful
+chemical design; responsible use, access control where ap-
+
+
+Model
+Aspirin
+Ethanol
+Malondialdehyde Naphthalene
+Salicylic
+Toluene
+Uracil
+RF
+10.94±0.01 4.64±0.01
+13.93±0.03
+0.50±0.01
+1.23±0.01
+10.93±0.04
+0.64±0.01
+EGNN
+14.41±0.15 4.64±0.01
+13.64±0.01
+0.47±0.02
+1.02±0.02
+11.78±0.07
+0.64±0.01
+EGNNReg
+13.82±0.19 6.06±0.01
+13.49±0.06
+0.63±0.01
+1.68±0.01
+11.05±0.01
+0.66±0.01
+GMN
+10.14±0.03 4.83±0.01
+13.11±0.03
+0.40±0.01
+0.91±0.01 10.22±0.08 0.59±0.01
+TFN (lmax=2)
+12.37±0.18 4.81±0.04
+13.62±0.08
+0.49±0.01
+1.03±0.02
+10.89±0.01
+0.84±0.02
+SE(3)-Tr. (lmax=2) 11.12±0.06 4.74±0.13
+13.89±0.02
+0.52±0.01
+1.13±0.02
+10.88±0.06
+0.79±0.02
+HEGNN (lmax=1) 10.32±0.58 4.63±0.01
+12.85±0.01
+0.38±0.01
+0.90±0.05
+10.56±0.10
+0.56±0.02
+HEGNN (lmax=2) 10.04±0.45 4.63±0.01
+12.85±0.01
+0.39±0.01
+0.91±0.06
+10.56±0.05
+0.55±0.01
+HEGNN (lmax=3) 10.20±0.23 4.63±0.01
+12.85±0.02
+0.37±0.01
+0.94±0.10
+10.55±0.16
+0.52±0.01
+HEGNN (lmax=6)
+9.94±0.07 4.62±0.01
+12.85±0.01
+0.37±0.02
+0.88±0.02
+10.56±0.33
+0.54±0.01
+EPiC
+9.64±0.16 4.62±0.00
+12.81±0.01
+0.38±0.01
+0.84±0.02
+10.82±0.07
+0.53±0.01
+Table 13: MSE (×10−2) on MD17, including all HEGNN configurations with lmax ∈{1, 2, 3, 6}. Results are reported as mean
+error ± standard deviation over repeated runs, with lower values indicating better performance. Best and second-best results are
+bolded and underlined, respectively.
+Molecule
+Rank-2 support
+Energy ↓
+Force ↓
+Aspirin
+Canonical boundary
+0.0837
+0.2237
+Triangle-complete
+0.0718
+0.2075
+Benzene
+Canonical boundary
+0.0050
+0.0107
+Triangle-complete
+0.0012
+0.0099
+Table 14: Effect of triangle-complete rank-2 support on
+rMD17 Aspirin and Benzene. Energy and force MAEs are
+reported in kcal mol−1 and (kcal mol−1 Å
+−1), respectively.
+The two variants differ only in whether an already exist-
+ing endpoint pair participates in rank-2-mediated same- and
+cross-rank communication.
+propriate, and transparent reporting of model coverage and
+failure modes are therefore important.
+References
+Aykent, S.; and Xia, T. 2025. GotenNet: Rethinking Efficient
+3D Equivariant Graph Neural Networks. In The Thirteenth
+International Conference on Learning Representations.
+Batatia, I.; Batzner, S.; Kovács, D. P.; Musaelian, A.; Simm,
+G. N. C.; Drautz, R.; Ortner, C.; Kozinsky, B.; and Csányi,
+G. 2025. The design space of E(3)-equivariant atom-centred
+interatomic potentials. Nature Machine Intelligence, 7(1):
+56–67.
+Batatia, I.; Kovacs, D. P.; Simm, G.; Ortner, C.; and Csanyi,
+G. 2022. MACE: Higher Order Equivariant Message Pass-
+ing Neural Networks for Fast and Accurate Force Fields.
+In Advances in Neural Information Processing Systems 35,
+NeurIPS 2022, 11423–11436. Neural Information Process-
+ing Systems Foundation, Inc. (NeurIPS).
+Battiloro, C.; Karaismailoglu, E.; Tec, M.; Dasoulas, G.;
+Audirac, M.; and Dominici, F. 2025. E(n) Equivariant Topo-
+logical Neural Networks. In The Thirteenth International
+Conference on Learning Representations.
+Batzner, S.; Musaelian, A.; Sun, L.; Geiger, M.; Mailoa,
+J. P.; Kornbluth, M.; Molinari, N.; Smidt, T. E.; and Kozin-
+sky, B. 2022. E(3)-equivariant graph neural networks for
+data-efficient and accurate interatomic potentials.
+Nature
+Communications, 13(1).
+Bodnar, C.; Frasca, F.; Wang, Y.; Otter, N.; Montufar, G. F.;
+Lió, P.; and Bronstein, M. 2021. Weisfeiler and Lehman
+Go Topological: Message Passing Simplicial Networks. In
+Meila, M.; and Zhang, T., eds., Proceedings of the 38th In-
+ternational Conference on Machine Learning, volume 139
+of Proceedings of Machine Learning Research, 1026–1037.
+PMLR.
+Cen, J.; Li, A.; Lin, N.; Ren, Y.; Wang, Z.; and Huang, W.
+2024. Are High-Degree Representations Really Unnecessary
+in Equivariant Graph Neural Networks? In The Thirty-eighth
+Annual Conference on Neural Information Processing Sys-
+tems.
+Chmiela, S.; Tkatchenko, A.; Sauceda, H. E.; Poltavsky, I.;
+Schütt, K. T.; and Müller, K.-R. 2017. Machine learning of
+accurate energy-conserving molecular force fields. Science
+Advances, 3(5).
+Christensen, A. S.; and von Lilienfeld, O. A. 2020. On the
+role of gradients for machine learning of molecular energies
+and forces.
+Machine Learning: Science and Technology,
+1(4): 045018.
+Cornell, W. D.; Cieplak, P.; Bayly, C. I.; Gould, I. R.; Merz,
+K. M.; Ferguson, D. M.; Spellmeyer, D. C.; Fox, T.; Cald-
+well, J. W.; and Kollman, P. A. 1995. A Second Generation
+Force Field for the Simulation of Proteins, Nucleic Acids,
+and Organic Molecules. Journal of the American Chemical
+Society, 117(19): 5179–5197.
+Eijkelboom, F.; Hesselink, R.; and Bekkers, E. J. 2023.
+E(n) Equivariant Message Passing Simplicial Networks. In
+Krause, A.; Brunskill, E.; Cho, K.; Engelhardt, B.; Sabato, S.;
+and Scarlett, J., eds., Proceedings of the 40th International
+Conference on Machine Learning, volume 202 of Proceed-
+ings of Machine Learning Research, 9071–9081. PMLR.
+Frank, T.; Unke, O.; and Müller, K.-R. 2022. So3krates:
+Equivariant attention for interactions on arbitrary length-
+scales in molecular systems. Advances in Neural Information
+Processing Systems, 35: 29400–29413.
+
+
+Fuchs, F.; Worrall, D.; Fischer, V.; and Welling, M. 2020.
+SE(3)-transformers: 3d roto-translation equivariant attention
+networks. Advances in Neural Information Processing Sys-
+tems, 33: 1970–1981.
+Gasteiger, J.; Giri, S.; Margraf, J. T.; and Günnemann, S.
+2020. Fast and Uncertainty-Aware Directional Message Pass-
+ing for Non-Equilibrium Molecules. In Machine Learning
+for Molecules Workshop, NeurIPS.
+Gasteiger, J.; Groß, J.; and Günnemann, S. 2020. Directional
+Message Passing for Molecular Graphs.
+In International
+Conference on Learning Representations (ICLR).
+Gasteiger, J.; Yeshwanth, C.; and Günnemann, S. 2021. Di-
+rectional Message Passing on Molecular Graphs via Syn-
+thetic Coordinates.
+In Ranzato, M.; Beygelzimer, A.;
+Dauphin, Y.; Liang, P.; and Vaughan, J. W., eds., Advances in
+Neural Information Processing Systems, volume 34, 15421–
+15433. Curran Associates, Inc.
+Grigor’yan, A.; Lin, Y.; Muranov, Y.; and Yau, S.-T. 2012.
+Homologies of path complexes and digraphs. arXiv preprint
+arXiv:1207.2834.
+Haghighatlari, M.; Li, J.; Guan, X.; Zhang, O.; Das, A.; Stein,
+C. J.; Heidar-Zadeh, F.; Liu, M.; Head-Gordon, M.; Bertels,
+L.; Hao, H.; Leven, I.; and Head-Gordon, T. 2022. Newton-
+Net: a Newtonian message passing network for deep learning
+of interatomic potentials and forces. Digital Discovery, 1(3):
+333–343.
+He, X.; Man, V. H.; Yang, W.; Lee, T.-S.; and Wang, J. 2020.
+A fast and high-quality charge model for the next genera-
+tion general AMBER force field. The Journal of Chemical
+Physics, 153(11).
+Huang, W.; Han, J.; Rong, Y.; Xu, T.; Sun, F.; and Huang,
+J. 2022. Equivariant Graph Mechanics Networks with Con-
+straints. In International Conference on Learning Represen-
+tations.
+Klicpera, J.; Becker, F.; and Günnemann, S. 2021. GemNet:
+Universal Directional Graph Neural Networks for Molecules.
+In Beygelzimer, A.; Dauphin, Y.; Liang, P.; and Vaughan,
+J. W., eds., Advances in Neural Information Processing Sys-
+tems.
+Kova˘c, V.; Bekkers, E.; Lió, P.; and Eijkelboom, F. 2024.
+E(n) Equivariant Message Passing Cellular Networks. In
+Vadgama, S.; Bekkers, E.; Pouplin, A.; Kaba, S.-O.; Walters,
+R.; Lawrence, H.; Emerson, T.; Kvinge, H.; Tomczak, J.;
+and Jegelka, S., eds., Proceedings of the Geometry-grounded
+Representation Learning and Generative Modeling Work-
+shop (GRaM), volume 251 of Proceedings of Machine Learn-
+ing Research, 173–186. PMLR.
+Li, L.; Liu, X.; Wang, G.; Wang, Y. G.; and Xia, K. 2024.
+Path Complex Neural Network for Molecular Property Pre-
+diction. In ICML 2024 Workshop on Geometry-grounded
+Representation Learning and Generative Modeling.
+Lindorff-Larsen, K.; Piana, S.; Palmo, K.; Maragakis, P.;
+Klepeis, J. L.; Dror, R. O.; and Shaw, D. E. 2010. Improved
+side-chain torsion potentials for the Amber ff99SB protein
+force field. Proteins: Structure, Function, and Bioinformat-
+ics, 78(8): 1950–1958.
+Liu, Y.; Wang, L.; Liu, M.; Lin, Y.; Zhang, X.; Oztekin, B.;
+and Ji, S. 2022. Spherical Message Passing for 3D Molecular
+Graphs. In International Conference on Learning Represen-
+tations.
+Maier, J. A.; Martinez, C.; Kasavajhala, K.; Wickstrom, L.;
+Hauser, K. E.; and Simmerling, C. 2015. ff14SB: Improving
+the Accuracy of Protein Side Chain and Backbone Parame-
+ters from ff99SB. Journal of Chemical Theory and Compu-
+tation, 11(8): 3696–3713.
+Musaelian, A.; Batzner, S.; Johansson, A.; Sun, L.; Owen,
+C. J.; Kornbluth, M.; and Kozinsky, B. 2023. Learning local
+equivariant representations for large-scale atomistic dynam-
+ics. Nature Communications, 14(1).
+Qiao, Z.; Christensen, A. S.; Welborn, M.; Manby, F. R.;
+Anandkumar, A.; and Miller, T. F. 2022. Informing geomet-
+ric deep learning with electronic interactions to accelerate
+quantum chemistry. Proceedings of the National Academy
+of Sciences, 119(31).
+Satorras, V. G.; Hoogeboom, E.; and Welling, M. 2021. E(n)
+Equivariant Graph Neural Networks. In International Con-
+ference on Machine Learning.
+Schütt, K.; Kindermans, P.-J.; Sauceda Felix, H. E.; Chmiela,
+S.; Tkatchenko, A.; and Müller, K.-R. 2017.
+SchNet: A
+continuous-filter convolutional neural network for modeling
+quantum interactions. Advances in Neural Information Pro-
+cessing Systems, 30.
+Schütt, K.; Unke, O.; and Gastegger, M. 2021. Equivariant
+message passing for the prediction of tensorial properties and
+molecular spectra. In International Conference on Machine
+Learning, 9377–9388. PMLR.
+Seute, L.; Hartmann, E.; Stuehmer, J.; and Gräter, F. 2024.
+Grappa - A Machine Learned Molecular Mechanics Force
+Field. In ICML 2024 AI for Science Workshop.
+Takaba, K.; Friedman, A. J.; Cavender, C. E.; Behara,
+P. K.; Pulido, I.; Henry, M. M.; MacDermott-Opeskin,
+H.; Iacovella, C. R.; Nagle, A. M.; Payne, A. M.; Shirts,
+M. R.; Mobley, D. L.; Chodera, J. D.; and Wang, Y.
+2024.
+Machine-learned molecular mechanics force fields
+from large-scale quantum chemical data. Chemical Science,
+15(32): 12861–12878.
+Thomas, N.; Smidt, T.; Kearnes, S.; Yang, L.; Li, L.;
+Kohlhoff, K.; and Riley, P. 2018.
+Tensor field networks:
+Rotation-and translation-equivariant neural networks for 3d
+point clouds. arXiv preprint arXiv:1802.08219.
+Truong, Q.; and Chin, P. 2024. Weisfeiler and Lehman Go
+Paths: Learning Topological Features via Path Complexes.
+In Proceedings of the AAAI Conference on Artificial Intelli-
+gence, volume 38, 15382–15391.
+Unke, O. T.; Chmiela, S.; Gastegger, M.; Schütt, K. T.;
+Sauceda, H. E.; and Müller, K.-R. 2021. SpookyNet: Learn-
+ing force fields with electronic degrees of freedom and non-
+local effects. Nature Communications, 12(1).
+Wang, Y.; Wang, T.; Li, S.; He, X.; Li, M.; Wang, Z.; Zheng,
+N.; Shao, B.; and Liu, T.-Y. 2024.
+Enhancing geometric
+representations for molecules with equivariant vector-scalar
+interactive message passing. Nature Communications, 15(1).
+
+
+Wang, Z.; Liu, G.; Zhou, Y.; Wang, T.; and Shao, B. 2023.
+Efficiently incorporating quintuple interactions into geomet-
+ric deep learning force fields. In Thirty-seventh Conference
+on Neural Information Processing Systems.
+Wu, H.; Wu, L.; Liu, G.; Liu, Z.; Shao, B.; and Wang, Z.
+2025. SE3Set: Harnessing Equivariant Hypergraph Neural
+Networks for Molecular Representation Learning. Transac-
+tions on Machine Learning Research.
+Zgarbová, M.; Otyepka, M.; Šponer, J.; Mládek, A.; Banáš,
+P.; Cheatham, T. E.; and Jurečka, P. 2011. Refinement of the
+Cornell et al. Nucleic Acids Force Field Based on Reference
+Quantum Chemical Calculations of Glycosidic Torsion Pro-
+files. Journal of Chemical Theory and Computation, 7(9):
+2886–2902.
