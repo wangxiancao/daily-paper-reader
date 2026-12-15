@@ -365,6 +365,14 @@ def build_command(workflow_key: str, workflow_file: str, inputs: dict[str, str])
             cmd.append("--force-full-window")
         return cmd
 
+    if workflow_file == "maintain-chemrxiv.yml" or workflow_key == "maintain-chemrxiv":
+        cmd = [python, "src/maintain/chemrxiv.py"]
+        if inputs.get("fetch_days"):
+            cmd.extend(["--fetch-days", str(inputs["fetch_days"])])
+        if as_bool(inputs.get("force_full_window"), False):
+            cmd.append("--force-full-window")
+        return cmd
+
     if workflow_file == "sync.yml" or workflow_key == "sync":
         return ["git", "status", "--short"]
 

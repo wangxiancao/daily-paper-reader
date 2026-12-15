@@ -54,6 +54,8 @@ def main() -> None:
     parser.add_argument("--skip-fetch", action="store_true")
     parser.add_argument("--ignore-seen", action="store_true", default=False)
     parser.add_argument("--use-seen", dest="ignore_seen", action="store_false")
+    parser.add_argument("--mailto", type=str, default="")
+    parser.add_argument("--max-pages", type=int, default=50)
     parser.add_argument("--embed-model", type=str, default="")
     parser.add_argument("--embed-device", type=str, default="")
     parser.add_argument("--embed-devices", type=str, default="")
@@ -109,6 +111,10 @@ def main() -> None:
         ]
         if args.ignore_seen:
             fetch_cmd.append("--ignore-seen")
+        if str(args.mailto or "").strip():
+            fetch_cmd += ["--mailto", str(args.mailto).strip()]
+        if int(args.max_pages or 0) > 0:
+            fetch_cmd += ["--max-pages", str(int(args.max_pages))]
         run_step("Step 1 - fetch ChemRxiv", fetch_cmd)
     else:
         print(f"[INFO] Step 1 已跳过，复用原始文件：{raw_path}", flush=True)
@@ -120,6 +126,12 @@ def main() -> None:
     if fetch_count <= 0:
         print("[INFO] 本次 ChemRxiv 抓取无新增论文，已跳过 Supabase 同步。", flush=True)
         return
+    if not str(os.getenv("SUPABASE_SERVICE_KEY") or "").strip():
+        raise RuntimeError(
+            f"已抓取 {fetch_count} 篇 ChemRxiv 论文，但缺少 SUPABASE_SERVICE_KEY / "
+            "DPR_CHEMRXIV_SUPABASE_SERVICE_KEY / DPR_OPENALEX_SUPABASE_SERVICE_KEY，拒绝静默跳过同步。"
+            "请先运行 scripts/setup_chemrxiv_supabase.sh 完成个人库初始化。"
+        )
 
     sync_cmd = [
         python,

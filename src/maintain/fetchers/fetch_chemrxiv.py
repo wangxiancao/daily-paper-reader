@@ -3,50 +3,52 @@
 from __future__ import annotations
 
 import argparse
-import bz2
+import html
 import json
 import os
 import re
 import sys
 import time
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List
 
 import requests
-from bs4 import BeautifulSoup
 
 SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 try:
-    from source_config import load_config_with_source_migration
+    from local_env import load_local_env
 except Exception:  # pragma: no cover
-    from src.source_config import load_config_with_source_migration
+    try:
+        from src.local_env import load_local_env
+    except Exception:  # pragma: no cover
+        load_local_env = None  # type: ignore[assignment]
+
+if load_local_env is not None:
+    load_local_env()
 
 
-SCRIPT_DIR = os.path.dirname(__file__)
-ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
-CONFIG_FILE = os.path.join(ROOT_DIR, "config.yaml")
-CRAWL_STATE_FILE = os.path.join(ROOT_DIR, "archive", "chemrxiv_crawl_state.json")
+ROOT_DIR = os.path.abspath(os.path.join(SRC_DIR, ".."))
+DEFAULT_CONFIG_FILE = os.path.join(ROOT_DIR, "config.yaml")
 SEEN_IDS_FILE = os.path.join(ROOT_DIR, "archive", "chemrxiv_seen.json")
+CROSSREF_WORKS_URL = "https://api.crossref.org/prefixes/10.26434/works"
+USER_AGENT = "daily-paper-reader-chemrxiv/1.0"
+MAX_SEEN_IDS = 50000
+DEFAULT_MAX_PAGES = 50
+DEFAULT_PER_PAGE = 100
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DATE_TOKEN_RE = re.compile(r"^\d{8}$")
 RANGE_TOKEN_RE = re.compile(r"^\d{8}-\d{8}$")
-CHEMRXIV_DASHBOARD_DATA_URL = (
-    "https://raw.githubusercontent.com/chemrxiv-dashboard/"
-    "chemrxiv-dashboard.github.io/master/data/allchemrxiv_data.json.bz2"
+WORK_SELECT_FIELDS = (
+    "DOI,title,abstract,author,posted,created,published,link,URL,subject,type"
 )
 
 
 def log(message: str) -> None:
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        print(f"[{ts}] {message}", flush=True)
-    except BrokenPipeError:
-        try:
-            sys.stdout.close()
-        except Exception:
-            pass
+    print(f"[{ts}] {message}", flush=True)
 
 
 def group_start(title: str) -> None:
@@ -61,33 +63,6 @@ def _norm(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _strip_html(value: Any) -> str:
-    text = _norm(value)
-    if not text:
-        return ""
-    if "<" not in text and ">" not in text:
-        return text
-    return BeautifulSoup(text, "html.parser").get_text(" ", strip=True)
-
-
-def load_config() -> dict:
-    try:
-        return load_config_with_source_migration(CONFIG_FILE, write_back=False)
-    except Exception as exc:
-        log(f"[WARN] 读取 config.yaml 失败：{exc}")
-        return {}
-
-
-def resolve_days_window(default_days: int) -> int:
-    config = load_config()
-    paper_setting = (config or {}).get("arxiv_paper_setting") or {}
-    try:
-        days = int(paper_setting.get("days_window") or default_days)
-    except Exception:
-        days = default_days
-    return max(days, 1)
-
-
 def get_run_date_token(end_date: datetime) -> str:
     token = str(os.getenv("DPR_RUN_DATE") or "").strip()
     if DATE_TOKEN_RE.match(token) or RANGE_TOKEN_RE.match(token):
@@ -95,87 +70,57 @@ def get_run_date_token(end_date: datetime) -> str:
     return end_date.strftime("%Y%m%d")
 
 
-def load_last_crawl_at() -> datetime | None:
-    if not os.path.exists(CRAWL_STATE_FILE):
-        return None
+def load_chemrxiv_config(config_file: str | None = None) -> Dict[str, Any]:
+    path = _norm(config_file) or os.getenv("DPR_CONFIG_FILE") or DEFAULT_CONFIG_FILE
+    if not os.path.exists(path):
+        return {}
     try:
-        with open(CRAWL_STATE_FILE, "r", encoding="utf-8") as f:
-            payload = json.load(f) or {}
-    except Exception:
-        return None
-    raw = _norm(payload.get("last_crawl_at"))
-    if not raw:
-        return None
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except Exception:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        import yaml  # type: ignore
+
+        with open(path, "r", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception as exc:
+        log(f"[WARN] 读取 ChemRxiv 配置失败：{exc}")
+        return {}
 
 
-def save_last_crawl_at(at_time: datetime) -> None:
-    os.makedirs(os.path.dirname(CRAWL_STATE_FILE), exist_ok=True)
-    payload = {"last_crawl_at": at_time.astimezone(timezone.utc).isoformat()}
-    with open(CRAWL_STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+def resolve_mailto(config: Dict[str, Any], mailto: str = "") -> str:
+    section = config.get("chemrxiv") if isinstance(config.get("chemrxiv"), dict) else {}
+    oa_section = config.get("openalex") if isinstance(config.get("openalex"), dict) else {}
+    return (
+        _norm(mailto)
+        or _norm(os.getenv("CHEMRXIV_MAILTO"))
+        or _norm(os.getenv("OPENALEX_MAILTO"))
+        or _norm(section.get("mailto"))
+        or _norm(oa_section.get("mailto"))
+    )
 
 
-def load_seen_state() -> tuple[set[str], datetime | None]:
-    if not os.path.exists(SEEN_IDS_FILE):
-        return set(), None
-    try:
-        with open(SEEN_IDS_FILE, "r", encoding="utf-8") as f:
-            payload = json.load(f) or {}
-    except Exception:
-        return set(), None
-    raw_ids = payload.get("ids") or []
-    if not isinstance(raw_ids, list):
-        raw_ids = []
-    seen_ids = {str(item).strip() for item in raw_ids if str(item).strip()}
-    raw_latest = _norm(payload.get("latest_published_at"))
-    latest_dt = None
-    if raw_latest:
-        try:
-            latest_dt = datetime.fromisoformat(raw_latest.replace("Z", "+00:00"))
-            if latest_dt.tzinfo is None:
-                latest_dt = latest_dt.replace(tzinfo=timezone.utc)
-            latest_dt = latest_dt.astimezone(timezone.utc)
-        except Exception:
-            latest_dt = None
-    return seen_ids, latest_dt
-
-
-def save_seen_state(seen_ids: set[str], latest_published_at: datetime | None) -> None:
-    os.makedirs(os.path.dirname(SEEN_IDS_FILE), exist_ok=True)
-    payload = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "latest_published_at": latest_published_at.astimezone(timezone.utc).isoformat()
-        if latest_published_at
-        else "",
-        "ids": sorted(seen_ids),
-    }
-    with open(SEEN_IDS_FILE, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-
-
-def _parse_iso_datetime(value: Any) -> datetime | None:
+def strip_jats_abstract(value: Any) -> str:
+    """清洗 Crossref 的 JATS XML 摘要（去除 <jats:title>、<jats:p>、内联格式标签）。"""
     text = _norm(value)
     if not text:
-        return None
-    for candidate in (text.replace("Z", "+00:00"), text):
-        try:
-            dt = datetime.fromisoformat(candidate)
-        except Exception:
-            continue
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
-    return None
+        return ""
+    text = re.sub(
+        r"<(?:jats:)?title\b[^>]*>.*?</(?:jats:)?title\s*>",
+        " ",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    text = re.sub(r"</(?:jats:)?p\s*>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
-def parse_authors(raw_authors: Any) -> List[str]:
+def normalize_doi(raw_doi: Any) -> str:
+    text = _norm(raw_doi)
+    text = re.sub(r"^https?://(dx\.)?doi\.org/", "", text, flags=re.IGNORECASE)
+    return text.strip().lower()
+
+
+def parse_crossref_authors(raw_authors: Any) -> List[str]:
     if not isinstance(raw_authors, list):
         return []
     out: List[str] = []
@@ -183,9 +128,9 @@ def parse_authors(raw_authors: Any) -> List[str]:
     for item in raw_authors:
         if not isinstance(item, dict):
             continue
-        name = " ".join(
-            part for part in (_norm(item.get("firstName")), _norm(item.get("lastName"))) if part
-        ).strip()
+        given = _norm(item.get("given"))
+        family = _norm(item.get("family"))
+        name = " ".join(part for part in (given, family) if part).strip() or _norm(item.get("name"))
         if not name or name in seen:
             continue
         seen.add(name)
@@ -193,185 +138,321 @@ def parse_authors(raw_authors: Any) -> List[str]:
     return out
 
 
-def parse_categories(raw_categories: Any, raw_subject: Any) -> List[str]:
-    out: List[str] = []
-    seen = set()
-    if isinstance(raw_categories, list):
-        for item in raw_categories:
-            if isinstance(item, dict):
-                name = _norm(item.get("name"))
-            else:
-                name = _norm(item)
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            out.append(name)
-    subject = _norm(raw_subject)
-    if subject and subject not in seen:
-        out.append(subject)
-    return out
+def parse_date_parts(raw: Any) -> str | None:
+    if not isinstance(raw, dict):
+        return None
+    parts = raw.get("date-parts")
+    if not isinstance(parts, list) or not parts or not isinstance(parts[0], list) or not parts[0]:
+        return None
+    try:
+        year = int(parts[0][0])
+        month = int(parts[0][1]) if len(parts[0]) > 1 else 1
+        day = int(parts[0][2]) if len(parts[0]) > 2 else 1
+        return date(year, month, day).isoformat()
+    except Exception:
+        return None
 
 
-def _strip_version_from_doi(doi: str) -> str:
-    return re.sub(r"\.v\d+$", "", _norm(doi), flags=re.IGNORECASE)
+def parse_iso_datetime(value: Any) -> datetime | None:
+    text = _norm(value)
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def normalize_chemrxiv_record(raw: Dict[str, Any]) -> Dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    item_id = _norm(raw.get("id"))
-    doi = _norm(raw.get("doi"))
-    if not item_id or not doi:
+    doi = normalize_doi(raw.get("DOI") or raw.get("doi"))
+    if not doi.startswith("10.26434/"):
         return None
-    title = _norm(raw.get("title"))
+
+    raw_title = raw.get("title")
+    if isinstance(raw_title, list):
+        title = _norm(raw_title[0]) if raw_title else ""
+    else:
+        title = _norm(raw_title)
     if not title:
         return None
-    categories = parse_categories(raw.get("categories"), raw.get("subject"))
-    published_dt = _parse_iso_datetime(raw.get("publishedDate")) or _parse_iso_datetime(raw.get("approvedDate"))
-    published = published_dt.isoformat() if published_dt else None
-    version = _norm(raw.get("version"))
-    article_url = f"https://chemrxiv.org/engage/chemrxiv/article-details/{item_id}"
-    asset = raw.get("asset") if isinstance(raw.get("asset"), dict) else {}
-    original_asset = asset.get("original") if isinstance(asset.get("original"), dict) else {}
-    pdf_url = _norm(original_asset.get("url"))
+
+    posted_day = (
+        parse_date_parts(raw.get("posted"))
+        or parse_date_parts(raw.get("published"))
+        or parse_date_parts(raw.get("created"))
+    )
+    if not posted_day:
+        return None
+
+    tail = doi.split("/", 1)[1]
+    tail = re.sub(r"^chemrxiv[.-]?", "", tail, flags=re.IGNORECASE)
+    source_paper_id = re.sub(r"[^a-z0-9]+", "-", tail.lower()).strip("-")
+    if not source_paper_id:
+        return None
+
+    version_match = re.search(r"/v(\d+)$", doi, flags=re.IGNORECASE)
+    version = f"v{version_match.group(1)}" if version_match else "v1"
+    base_doi = re.sub(r"/v\d+$", "", doi, flags=re.IGNORECASE)
+
+    categories: List[str] = []
+    for item in raw.get("subject") or []:
+        name = _norm(item)
+        if name and name not in categories:
+            categories.append(name)
+    if "ChemRxiv" not in categories:
+        categories.insert(0, "ChemRxiv")
+
+    pdf_url = ""
+    for link in raw.get("link") or []:
+        if not isinstance(link, dict):
+            continue
+        url = _norm(link.get("URL"))
+        if not url:
+            continue
+        if "/doi/pdf/" in url or _norm(link.get("content-type")).lower() == "application/pdf":
+            pdf_url = url
+            break
+        if not pdf_url:
+            pdf_url = url
+
+    created_dt = parse_iso_datetime((raw.get("created") or {}).get("date-time"))
+
     return {
-        "id": f"chemrxiv-{item_id}",
+        "id": f"chemrxiv-{source_paper_id}",
         "source": "chemrxiv",
-        "source_paper_id": item_id,
+        "source_paper_id": source_paper_id,
         "doi": doi,
-        "version": version or None,
+        "base_doi": base_doi,
+        "version": version,
         "title": title,
-        "abstract": _strip_html(raw.get("abstract")),
-        "authors": parse_authors(raw.get("authors")),
-        "primary_category": categories[0] if categories else (_norm(raw.get("subject")) or None),
+        "abstract": strip_jats_abstract(raw.get("abstract")),
+        "authors": parse_crossref_authors(raw.get("author")),
+        "primary_category": "ChemRxiv",
         "categories": categories,
-        "published": published,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "link": article_url,
+        "published": f"{posted_day}T00:00:00+00:00",
+        "publication_date": posted_day,
+        "publication_date_precision": "day",
+        "publication_date_source": "crossref_posted",
+        "link": f"https://doi.org/{doi}",
         "pdf_url": pdf_url or None,
-        "abs_url": article_url,
-        "chemrxiv_status": _norm(raw.get("status")),
-        "is_latest_version": bool(raw.get("isLatestVersion", False)),
-        "base_doi": _strip_version_from_doi(doi),
+        "abs_url": f"https://doi.org/{doi}",
+        "crossref_created_at": created_dt.isoformat() if created_dt else None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
-def fetch_chemrxiv_dataset(*, timeout: int = 120, retries: int = 3) -> Dict[str, Dict[str, Any]]:
-    last_error: Exception | None = None
-    for attempt in range(1, max(int(retries or 1), 1) + 1):
-        try:
-            resp = requests.get(CHEMRXIV_DASHBOARD_DATA_URL, timeout=max(int(timeout or 1), 1))
-            resp.raise_for_status()
-            payload = json.loads(bz2.decompress(resp.content))
-            if not isinstance(payload, dict):
-                raise RuntimeError("ChemRxiv dashboard payload 不是 dict")
-            return payload
-        except Exception as exc:
-            last_error = exc
-            if attempt >= max(int(retries or 1), 1):
+def load_seen_state(path: str = SEEN_IDS_FILE) -> tuple[set[str], datetime | None]:
+    if not os.path.exists(path):
+        return set(), None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f) or {}
+    except Exception:
+        return set(), None
+    raw_ids = payload.get("ids") or []
+    seen_ids = {str(item).strip() for item in raw_ids if str(item).strip()} if isinstance(raw_ids, list) else set()
+    latest_created = parse_iso_datetime(payload.get("latest_created_at"))
+    return seen_ids, latest_created
+
+
+def save_seen_state(seen_ids: set[str], latest_created_at: datetime | None, path: str = SEEN_IDS_FILE) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    trimmed_ids = sorted(seen_ids)[-MAX_SEEN_IDS:]
+    payload = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "latest_created_at": latest_created_at.astimezone(timezone.utc).isoformat() if latest_created_at else "",
+        "ids": trimmed_ids,
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def iter_crossref_works(
+    *,
+    start_day: date,
+    end_day: date,
+    mailto: str = "",
+    per_page: int = DEFAULT_PER_PAGE,
+    max_pages: int = DEFAULT_MAX_PAGES,
+    timeout: int = 60,
+    retries: int = 4,
+) -> Iterable[Dict[str, Any]]:
+    filters = [
+        f"from-created-date:{start_day.isoformat()}",
+        f"until-created-date:{end_day.isoformat()}",
+        "type:posted-content",
+    ]
+    cursor = "*"
+    page = 0
+    headers = {"User-Agent": USER_AGENT}
+    max_retry = max(int(retries or 1), 1)
+
+    while cursor and page < max(int(max_pages or 1), 1):
+        params: Dict[str, Any] = {
+            "filter": ",".join(filters),
+            "rows": max(1, min(int(per_page or DEFAULT_PER_PAGE), 1000)),
+            "cursor": cursor,
+            "sort": "created",
+            "order": "asc",
+            "select": WORK_SELECT_FIELDS,
+        }
+        if _norm(mailto):
+            params["mailto"] = _norm(mailto)
+
+        payload: Dict[str, Any] | None = None
+        last_error: Exception | None = None
+        for attempt in range(1, max_retry + 1):
+            try:
+                resp = requests.get(
+                    CROSSREF_WORKS_URL,
+                    params=params,
+                    headers=headers,
+                    timeout=max(int(timeout or 1), 1),
+                )
+            except Exception as exc:
+                last_error = exc
+            else:
+                if 400 <= resp.status_code < 500 and resp.status_code != 429:
+                    raise RuntimeError(f"Crossref 请求参数错误：HTTP {resp.status_code} {resp.text[:200]}")
+                if resp.status_code == 429 or resp.status_code in (500, 502, 503, 504):
+                    retry_after = _norm(resp.headers.get("Retry-After"))
+                    wait_s = (
+                        float(retry_after)
+                        if retry_after.replace(".", "", 1).isdigit()
+                        else min(2.0 * attempt, 20.0)
+                    )
+                    last_error = RuntimeError(f"HTTP {resp.status_code} {resp.text[:160]}")
+                    if attempt < max_retry:
+                        log(f"[Crossref] HTTP {resp.status_code}，{wait_s:.1f}s 后重试 ({attempt}/{max_retry})")
+                        time.sleep(wait_s)
+                    continue
+                try:
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if not isinstance(data, dict) or not isinstance(data.get("message"), dict):
+                        raise RuntimeError("Crossref 返回格式不是预期的 JSON 对象")
+                    payload = data
+                    break
+                except Exception as exc:
+                    last_error = exc
+            if attempt >= max_retry:
                 break
-            log(f"[ChemRxiv] dataset retry {attempt}/{retries} error={exc}")
-            time.sleep(float(attempt))
-    if last_error is not None:
-        raise last_error
-    raise RuntimeError("ChemRxiv dataset 下载失败")
+            wait_s = min(2.0 * attempt, 20.0)
+            log(f"[Crossref] 请求失败，{wait_s:.1f}s 后重试 ({attempt}/{max_retry}): {last_error}")
+            time.sleep(wait_s)
+
+        if payload is None:
+            raise RuntimeError(f"Crossref 请求失败：{last_error}")
+
+        page += 1
+        message = payload["message"]
+        items = message.get("items") or []
+        log(f"[Crossref] 第 {page} 页返回 {len(items)} 条（累计总量 {message.get('total-results')}）")
+        for item in items:
+            if isinstance(item, dict):
+                yield item
+
+        next_cursor = _norm(message.get("next-cursor") or message.get("next_cursor"))
+        if not items or not next_cursor or next_cursor == cursor:
+            break
+        cursor = next_cursor
+        time.sleep(0.1)
 
 
 def fetch_chemrxiv_metadata(
     *,
-    days: int | None = None,
+    days: int = 9,
     output_file: str | None = None,
     ignore_seen: bool = False,
-) -> None:
+    config_file: str | None = None,
+    mailto: str = "",
+    max_pages: int = DEFAULT_MAX_PAGES,
+    state_file: str = SEEN_IDS_FILE,
+) -> int:
+    config = load_chemrxiv_config(config_file)
+    resolved_mailto = resolve_mailto(config, mailto=mailto)
+
+    safe_days = max(int(days or 1), 1)
     end_date = datetime.now(timezone.utc)
-    if days is None:
-        days = resolve_days_window(1)
-    days = max(int(days or 1), 1)
+    end_day = end_date.date()
+    earliest_day = end_day - timedelta(days=safe_days)
 
-    if ignore_seen:
-        seen_ids, latest_published_at = set(), None
-        start_date = end_date - timedelta(days=days)
-        source_desc = f"days_window={days} (ignore_seen)"
+    seen_ids, latest_created_at = (set(), None) if ignore_seen else load_seen_state(state_file)
+    if not ignore_seen and latest_created_at is not None:
+        # Crossref 注册时间可能晚于 ChemRxiv 实际发布日期（含时区差与新版本 /v2），
+        # 从上次最新注册日期回看 1 天，并用 seen_ids 去重，确保不漏新入库 DOI。
+        start_day = max(latest_created_at.date() - timedelta(days=1), earliest_day)
+        source_desc = f"latest_created_at={latest_created_at.isoformat()}"
     else:
-        seen_ids, latest_published_at = load_seen_state()
-        if latest_published_at:
-            start_date = latest_published_at
-            source_desc = "latest_published_at"
-        else:
-            last_crawl_at = load_last_crawl_at()
-            if last_crawl_at:
-                start_date = last_crawl_at
-                source_desc = "last_crawl_at"
-            else:
-                start_date = end_date - timedelta(days=days)
-                source_desc = f"days_window={days}"
+        start_day = earliest_day
+        source_desc = f"days_window={safe_days}"
 
-    start_date = max(start_date, end_date - timedelta(days=days))
-    if start_date >= end_date:
-        start_date = end_date - timedelta(minutes=1)
-
-    group_start("Step 1 - fetch ChemRxiv")
+    group_start("Step 1 - fetch ChemRxiv (Crossref)")
     log(
-        "🌍 [ChemRxiv Ingest] Window: "
-        f"{start_date.strftime('%Y%m%d%H%M')} TO {end_date.strftime('%Y%m%d%H%M')} "
-        f"({source_desc})"
+        f"🧪 [ChemRxiv Ingest] Crossref created window: {start_day.isoformat()} TO {end_day.isoformat()} "
+        f"({source_desc}, mailto={'set' if resolved_mailto else 'none'})"
     )
-    dataset = fetch_chemrxiv_dataset()
 
     unique_papers: Dict[str, Dict[str, Any]] = {}
-    max_published_new: datetime | None = None
-    for raw in dataset.values():
+    max_created_at = latest_created_at
+    for raw in iter_crossref_works(
+        start_day=start_day,
+        end_day=end_day,
+        mailto=resolved_mailto,
+        max_pages=max_pages,
+    ):
         normalized = normalize_chemrxiv_record(raw)
         if not normalized:
             continue
-        published_dt = _parse_iso_datetime(normalized.get("published"))
-        if not published_dt:
-            continue
-        if published_dt < start_date or published_dt >= end_date:
-            continue
+        created_dt = parse_iso_datetime(normalized.get("crossref_created_at"))
+        if created_dt is not None:
+            if created_dt.date() < start_day or created_dt.date() > end_day:
+                continue
+            if max_created_at is None or created_dt > max_created_at:
+                max_created_at = created_dt
         pid = _norm(normalized.get("id"))
         if not pid or pid in seen_ids:
             continue
         seen_ids.add(pid)
-        if pid not in unique_papers:
-            unique_papers[pid] = normalized
-        if max_published_new is None or published_dt > max_published_new:
-            max_published_new = published_dt
+        unique_papers[pid] = normalized
 
     total_count = len(unique_papers)
-    log(f"✅ All Done. Total unique ChemRxiv papers fetched: {total_count}")
+    log(f"✅ ChemRxiv 抓取完成，新增论文 {total_count} 篇。")
 
-    # 抓取结果一律落盘（0 篇时写空数组）：下游 sync 走「空跑」分支即可，
-    # 不能因为缺文件而让整条维护流水线崩掉。
+    # 抓取结果一律落盘（0 篇时写空数组），下游按空跑处理。
     if not output_file:
         run_token = get_run_date_token(end_date)
-        archive_dir = os.path.join(ROOT_DIR, "archive", run_token)
-        raw_dir = os.path.join(archive_dir, "raw")
-        output_file = os.path.join(raw_dir, f"chemrxiv_papers_{run_token}.json")
+        output_file = os.path.join(ROOT_DIR, "archive", run_token, "raw", f"chemrxiv_papers_{run_token}.json")
     os.makedirs(os.path.dirname(output_file) if os.path.dirname(output_file) else ".", exist_ok=True)
     with open(output_file, "w", encoding="utf-8") as f:
         json.dump(list(unique_papers.values()), f, ensure_ascii=False, indent=2)
     log(f"💾 File saved to: {output_file}")
-    if total_count <= 0:
-        log("⚠️ No ChemRxiv papers found. Check your date range or upstream dataset.")
 
-    if max_published_new:
-        save_seen_state(seen_ids, max_published_new)
-    else:
-        save_seen_state(seen_ids, latest_published_at)
-    save_last_crawl_at(end_date)
+    save_seen_state(seen_ids, max_created_at, path=state_file)
     group_end()
+    return total_count
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="抓取 ChemRxiv 论文元数据（基于公开 dashboard 数据镜像）。")
-    parser.add_argument("--days", type=int, default=None, help="抓取窗口天数。")
+    parser = argparse.ArgumentParser(description="通过 Crossref 官方注册数据抓取最新 ChemRxiv 预印本元数据。")
+    parser.add_argument("--days", type=int, default=9, help="首次或强制回溯的窗口天数。")
     parser.add_argument("--output", type=str, default=None, help="输出 JSON 文件路径。")
-    parser.add_argument("--ignore-seen", action="store_true", help="忽略已见状态，严格按 days_window 回溯。")
+    parser.add_argument("--ignore-seen", action="store_true", help="忽略已见状态，按 days 全量回溯。")
+    parser.add_argument("--config", type=str, default=None, help="config.yaml 路径。")
+    parser.add_argument("--mailto", type=str, default="", help="可选：Crossref polite pool 联系邮箱。")
+    parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES, help="单次最多翻页数（每页 100 条）。")
     args = parser.parse_args()
 
     fetch_chemrxiv_metadata(
         days=args.days,
         output_file=args.output,
         ignore_seen=bool(args.ignore_seen),
+        config_file=args.config,
+        mailto=args.mailto,
+        max_pages=args.max_pages,
     )

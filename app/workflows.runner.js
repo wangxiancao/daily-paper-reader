@@ -48,6 +48,16 @@ window.DPRWorkflowRunner = (function () {
         force_full_window: 'false',
       },
     },
+    {
+      key: 'maintain-chemrxiv',
+      id: 'maintain-chemrxiv.yml',
+      name: '同步 ChemRxiv 预印本库',
+      desc: '通过 Crossref 官方注册数据实时抓取 ChemRxiv 最新预印本（含摘要、版本与 PDF 链接），并同步到你自己的 Supabase（需先运行 scripts/setup_chemrxiv_supabase.sh 建表）。',
+      dispatchInputs: {
+        fetch_days: '9',
+        force_full_window: 'false',
+      },
+    },
   ];
 
   const QUICK_FETCH_PRESETS = {
