@@ -35,7 +35,7 @@
 
 ## 📰 News
 
-- **2026-12-14** 🧪 新增 **ChemRxiv 订阅源与 OpenAlex 期刊追踪**（`9dd9fb9`）：日常订阅论文源开放 ChemRxiv 与 OpenAlex（`all` 覆盖 arXiv / bioRxiv / ChemRxiv / OpenAlex）；OpenAlex 默认按 ISSN 追踪 Nature、Science、JACS、JCTC 的标题、摘要与 DOI（支持免费 `OPENALEX_API_KEY`、字段裁剪与限流退避），数据写入用户个人 Supabase（含 HNSW 向量索引、BM25 RPC 与最小权限 RLS），配套 `scripts/setup_openalex_supabase.sh` 交互式配置向导与 `maintain-openalex.yml` 每日定时同步工作流。
+- **2026-12-14** 🧪 新增 **ChemRxiv 订阅源与 OpenAlex 期刊追踪**（`9dd9fb9`）：日常订阅论文源开放 ChemRxiv 与 OpenAlex（`all` 覆盖 arXiv / bioRxiv / ChemRxiv / OpenAlex）；OpenAlex 默认按 ISSN 追踪 Nature、Science、JACS、JCTC、JCIM、Nature Chemistry、Nature Communications、Nature Machine Intelligence、PCCP、JPCL、Chemical Science 共 11 本期刊的标题、摘要与 DOI（可在 `config.yaml` 的 `openalex.journals` 中通过 ISSN 自由增删期刊，支持免费 `OPENALEX_API_KEY`、字段裁剪与限流退避），数据写入用户个人 Supabase（含 HNSW 向量索引、BM25 RPC 与最小权限 RLS），配套 `scripts/setup_openalex_supabase.sh` 交互式配置向导与 `maintain-openalex.yml` 每日定时同步工作流。
 - **2026-12-01** 🛡️ 强化 Step 6 精读交付可靠性并拦截假绿发布（`971e8f1`）：`SUMMARY_*` 配置鉴权/模型/额度失效时自动告警并回退至 Step 4 可用的 `DEEPSEEK_*` 配置，对 402/单端点 404 快速止损；未产出精读正文或 PDF 不可达的论文真实降级至速读区，并在 `daily_report.json` 区分计划精读数与实际生成数，全批精读生成为 0 时直接报错阻断静默发布。
 - **2026-11-30** 💬 修复论文页 AI 对话思考折叠与底部遮挡（`0ec0210`）：支持实时流式与历史记录中的 `<think>`/`reasoning` 思考块真正折叠，正文输出时自动收起；动态同步底部输入栏高度（`--dpr-chat-dock-height`），彻底解决流式回复被输入框遮挡并优化自动跟随滚动与暗色样式。
 - **2026-11-27** 🧭 修复侧边栏「全部/未读」筛选并升级交互动效（`409077f` / `1a16d20` / `d9ca4cc`）：修复未读切换失灵与 Supabase 远端已读状态同步；日报/会议支持整行点击与平滑折叠动效，展开大礼包时「日报」行自动吸底常驻；论文条目新增可搜索的 `ArxivYYMM` / `ConfYY` 来源时间徽标。

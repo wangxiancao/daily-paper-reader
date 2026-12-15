@@ -6,8 +6,8 @@
   <div class="dpr-home-notice-entry">
     <time class="dpr-home-notice-date" datetime="2026-12-14">12.14</time>
     <div>
-      <strong class="dpr-home-notice-entry-title">论文源新增 ChemRxiv 与 OpenAlex 期刊追踪（Nature / Science / JACS / JCTC）</strong>
-      <span class="dpr-home-notice-entry-summary">日常订阅论文源新增 ChemRxiv 化学预印本与 OpenAlex 期刊源，all 现覆盖 arXiv、bioRxiv、ChemRxiv 与 OpenAlex。OpenAlex 默认追踪 Nature、Science、JACS、JCTC，仅抓取标题、摘要与 DOI 并存储至你的个人 Supabase，可运行 scripts/setup_openalex_supabase.sh 一键完成建库与密钥配置。</span>
+      <strong class="dpr-home-notice-entry-title">论文源新增 ChemRxiv 与 OpenAlex 期刊追踪（默认 11 本化学/综合期刊）</strong>
+      <span class="dpr-home-notice-entry-summary">日常订阅论文源新增 ChemRxiv 化学预印本与 OpenAlex 期刊源，all 现覆盖 arXiv、bioRxiv、ChemRxiv 与 OpenAlex。OpenAlex 默认追踪 Nature、Science、JACS、JCTC、JCIM、Nature Chemistry、Nature Communications、Nature Machine Intelligence、PCCP、JPCL、Chemical Science，仅抓取标题、摘要与 DOI 并存储至你的个人 Supabase，支持在 config.yaml 的 openalex.journals 中通过 ISSN 自由增删期刊，可运行 scripts/setup_openalex_supabase.sh 一键完成建库与密钥配置。</span>
     </div>
   </div>
   <div class="dpr-home-notice-entry">

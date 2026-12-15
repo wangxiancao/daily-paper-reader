@@ -100,6 +100,23 @@ class OpenAlexRetrievalRoutingTest(unittest.TestCase):
                 self.assertIsNone(self.bm25_mod.resolve_multi_source_bm25_backend(cfg, queries))
                 self.assertIsNone(self.vec_mod.resolve_multi_source_vector_backend(cfg, queries))
 
+    def test_openalex_ui_and_setup_wizard_describe_configurable_journals(self):
+        runner = (ROOT / "app" / "workflows.runner.js").read_text(encoding="utf-8")
+        wizard = (ROOT / "scripts" / "setup_openalex_supabase.sh").read_text(encoding="utf-8")
+        notice = (ROOT / "docs_init" / "_home_notice.md").read_text(encoding="utf-8")
+
+        self.assertIn("openalex.journals", runner)
+        self.assertIn("JCIM", runner)
+        self.assertIn("Nature Communications", runner)
+        self.assertNotIn("抓取 Nature / Science / JACS / JCTC 最新论文", runner)
+
+        self.assertIn("openalex.journals", notice)
+        self.assertIn("默认 11 本化学/综合期刊", notice)
+
+        self.assertIn("以下 11 本期刊", wizard)
+        self.assertIn("Journal of Chemical Information and Modeling (1549-9596, 1549-960X)", wizard)
+        self.assertNotIn("以下 4 本期刊", wizard)
+
 
 if __name__ == "__main__":
     unittest.main()

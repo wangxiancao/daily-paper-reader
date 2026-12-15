@@ -102,8 +102,15 @@ class FetchOpenAlexTest(unittest.TestCase):
 
     def test_resolve_journals_defaults_and_override(self):
         journals = self.mod.resolve_journals({})
-        self.assertEqual(len(journals), 4)
+        self.assertEqual(len(journals), 11)
         self.assertEqual(journals[0]["name"], "Nature")
+        by_name = {j["name"]: j["issns"] for j in journals}
+        self.assertEqual(
+            by_name["Journal of Chemical Information and Modeling"],
+            ["1549-9596", "1549-960X"],
+        )
+        self.assertEqual(by_name["Nature Communications"], ["2041-1723"])
+        self.assertEqual(by_name["Physical Chemistry Chemical Physics"], ["1463-9076", "1463-9084"])
 
         overridden = self.mod.resolve_journals({}, issns_override="0028-0836, 0002-7863")
         self.assertEqual(self.mod.collect_issns(overridden), ["0028-0836", "0002-7863"])

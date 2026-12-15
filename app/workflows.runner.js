@@ -42,7 +42,7 @@ window.DPRWorkflowRunner = (function () {
       key: 'maintain-openalex',
       id: 'maintain-openalex.yml',
       name: '同步 OpenAlex 期刊库',
-      desc: '抓取 Nature / Science / JACS / JCTC 最新论文并同步到你自己的 Supabase（需先运行 scripts/setup_openalex_supabase.sh）。',
+      desc: '按 config.yaml 中 openalex.journals 配置的期刊（默认追踪 Nature、Science、JACS、JCTC、JCIM、Nature Chemistry、Nature Communications、Nature Machine Intelligence、PCCP、JPCL、Chemical Science）抓取最新论文，并同步到你自己的 Supabase。',
       dispatchInputs: {
         fetch_days: '9',
         force_full_window: 'false',

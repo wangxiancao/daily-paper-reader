@@ -54,6 +54,8 @@ def test_home_notice_contains_latest_update():
         assert '<time class="dpr-home-notice-date" datetime="2026-12-01">12.01</time>' in content, path
         assert '<time class="dpr-home-notice-date" datetime="2026-11-30">11.30</time>' in content, path
         assert "论文源新增 ChemRxiv 与 OpenAlex 期刊追踪" in content, path
+        assert "openalex.journals" in content, path
+        assert "Nature Communications" in content, path
         assert "scripts/setup_openalex_supabase.sh" in content, path
         assert "精读生成容错升级，拦截「假绿」空壳发布" in content, path
         assert "自动回退" in content and "真实降级至速读区" in content, path
@@ -64,7 +66,7 @@ def test_home_notice_contains_latest_update():
         assert "90天/365天专题回溯与大礼包重构为标准流水线" not in content, path
         assert "阅读页、侧边栏与后台管理界面视觉升级" not in content, path
         titles = re.findall(r'<strong class="dpr-home-notice-entry-title">([^<]+)</strong>', content)
-        assert titles[0] == "论文源新增 ChemRxiv 与 OpenAlex 期刊追踪（Nature / Science / JACS / JCTC）", path
+        assert titles[0] == "论文源新增 ChemRxiv 与 OpenAlex 期刊追踪（默认 11 本化学/综合期刊）", path
         dates = re.findall(r'<time class="dpr-home-notice-date" datetime="([^"]+)">', content)
         assert dates == sorted(dates, reverse=True), path
         assert re.search(

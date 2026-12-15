@@ -48,6 +48,13 @@ DEFAULT_JOURNALS: List[Dict[str, Any]] = [
     {"name": "Science", "issns": ["0036-8075", "1095-9203"]},
     {"name": "Journal of the American Chemical Society", "issns": ["0002-7863", "1520-5126"]},
     {"name": "Journal of Chemical Theory and Computation", "issns": ["1549-9618", "1549-9626"]},
+    {"name": "Journal of Chemical Information and Modeling", "issns": ["1549-9596", "1549-960X"]},
+    {"name": "Nature Chemistry", "issns": ["1755-4330", "1755-4349"]},
+    {"name": "Nature Communications", "issns": ["2041-1723"]},
+    {"name": "Nature Machine Intelligence", "issns": ["2522-5839"]},
+    {"name": "Physical Chemistry Chemical Physics", "issns": ["1463-9076", "1463-9084"]},
+    {"name": "The Journal of Physical Chemistry Letters", "issns": ["1948-7185"]},
+    {"name": "Chemical Science", "issns": ["2041-6520", "2041-6539"]},
 ]
 
 
