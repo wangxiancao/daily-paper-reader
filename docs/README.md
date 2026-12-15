@@ -54,11 +54,11 @@
     <strong class="dpr-home-dashboard-count">共 8 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>4</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>4</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 04:09:18 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 04:13:37 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日 8 篇论文聚焦机器学习原子间势与物理模拟，精读 4 篇、速读 4 篇，主线是势函数加速与可泛化模拟。最值得看的是 9.0 分的《Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials》（稀疏专家混合加速 MLIP）和 8.0 分的《Generalizable Physics Simulation through Compositional Energy Minimization》（可泛化物理模拟思路）。普通读者建议先读这两篇精读摘要，再按兴趣速览光子系统分子动力学、固体表面热力学评估等 7.0 分速读文章。</p>
+<p>今日精选8篇，精读4篇、速读4篇，聚焦机器学习原子间势与物理模拟前沿。最值得看的是《Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials》（9.0/10），以及《Generalizable Physics Simulation through Compositional Energy Minimization》（8.0/10）；此外还有关于钙硅酸盐水合物缺陷误差、固态表面热力学基础势评估，以及在光子处理器上进行分子动力学的工作。普通读者可优先翻看这两篇精读的摘要与结论，关注“加速”和“泛化”两项主题，其余速读篇目按需检索。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -81,7 +81,7 @@
     <strong class="dpr-home-dashboard-count">4 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials">Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Generalizable Physics Simulation through Compositional Energy Minimization">Generalizable Physics Simulation through Compositional Energy Minimization</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning Potential-Only Hamiltonian Neural Networks from Position-Only Data">Learning Potential-Only Hamiltonian Neural Networks from Position-Only Data</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials">Sparse Mixture of Experts for Accelerating Machine-Learned Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Generalizable Physics Simulation through Compositional Energy Minimization">Generalizable Physics Simulation through Compositional Energy Minimization</span></li><li><span class="dpr-home-dashboard-paper-title" title="Hidden Freedom in Machine-Learned Charges: Subsystem Chemical Potential Fixes Charge Transfer">Hidden Freedom in Machine-Learned Charges: Subsystem Chemical Potential Fixes Charge Transfer</span></li></ul>
   </div>
   <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-potential <strong>4</strong></span></div>
 </section>
