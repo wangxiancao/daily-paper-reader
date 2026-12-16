@@ -10,11 +10,12 @@ GitHub Actions 原生 `schedule` 触发器是尽力而为（best-effort）机制
 
 | 北京时间 | 工作流 | 说明 |
 |---|---|---|
-| 每天 `03:15` | `daily-paper-reader.yml` | 生成每日论文推荐日报 |
 | 每天 `03:30` | `maintain-openalex.yml` | 同步个人 OpenAlex 期刊库 |
 | 每天 `03:45` | `maintain-chemrxiv.yml` | 同步个人 ChemRxiv 库 |
 
-> 未设置定时的任务：`maintain-supabase.yml`、`maintain-biorxiv.yml`、`maintain-medrxiv.yml` 的 job 带有上游仓库白名单（`if: github.repository == 'ziwenhahaha/daily-paper-reader' || ...`），在个人 Fork 上不会实际执行，因此不为其配置定时任务。
+> 未设置定时的任务：
+> - `daily-paper-reader.yml`（日报）：已关闭定时，仅在需要时手动触发。
+> - `maintain-supabase.yml`、`maintain-biorxiv.yml`、`maintain-medrxiv.yml`：job 带有上游仓库白名单（`if: github.repository == 'ziwenhahaha/daily-paper-reader' || ...`），在个人 Fork 上不会实际执行，因此不配置定时任务。
 
 > 注意：本机处于关机或休眠状态时 cron 不会执行；需保持机器在对应时间点开机且联网。
 
