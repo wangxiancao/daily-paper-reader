@@ -25,15 +25,17 @@ def test_chemrxiv_workflow_uses_personal_supabase_without_upstream_whitelist():
 
 
 def test_daily_workflows_use_external_cron_dispatch_without_native_schedule():
-    daily_workflows = (
+    scheduled_workflows = (
         "daily-paper-reader.yml",
+        "maintain-openalex.yml",
+        "maintain-chemrxiv.yml",
+    )
+    upstream_only_workflows = (
         "maintain-supabase.yml",
         "maintain-biorxiv.yml",
         "maintain-medrxiv.yml",
-        "maintain-chemrxiv.yml",
-        "maintain-openalex.yml",
     )
-    for name in daily_workflows:
+    for name in scheduled_workflows + upstream_only_workflows:
         data = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
         on_block = data.get("on") or data.get(True) or {}
         assert "schedule" not in on_block, f"{name} 不应保留 GitHub 原生 schedule，避免与外部调度重复触发"
@@ -41,8 +43,21 @@ def test_daily_workflows_use_external_cron_dispatch_without_native_schedule():
 
     scheduler_dir = ROOT / "scripts" / "external_scheduler"
     cron_template = (scheduler_dir / "dpr-daily.cron").read_text(encoding="utf-8")
-    for name in daily_workflows:
+    for name in scheduled_workflows:
         assert name in cron_template, f"外部定时模板缺少 {name}"
+    for name in upstream_only_workflows:
+        assert name not in cron_template, f"{name} 含上游白名单，个人 Fork 不执行，不应配置定时"
+
+    cron_lines = [
+        line.split()
+        for line in cron_template.splitlines()
+        if line.strip() and not line.startswith("#") and "__DPR_DISPATCH__" in line
+    ]
+    assert [(parts[0], parts[1], parts[6]) for parts in cron_lines] == [
+        ("15", "3", "daily-paper-reader.yml"),
+        ("30", "3", "maintain-openalex.yml"),
+        ("45", "3", "maintain-chemrxiv.yml"),
+    ]
 
     for script in ("dispatch_workflow.sh", "install_cron.sh", "uninstall_cron.sh"):
         path = scheduler_dir / script
