@@ -13,7 +13,7 @@ def test_chemrxiv_workflow_uses_personal_supabase_without_upstream_whitelist():
     data = yaml.safe_load(text)
     on_block = data.get("on") or data.get(True) or {}
 
-    assert on_block.get("schedule") == [{"cron": "23 19 * * *"}]
+    assert "schedule" not in on_block, "定时触发已迁移至外部 cron 调用 workflow_dispatch"
     assert "workflow_dispatch" in on_block
     assert "github.repository ==" not in text, "Fork 不应再被上游仓库白名单拦截"
     assert "lyucdwgefyfbmaiopjbk" not in text, "不应再硬编码上游公共 Supabase 地址"
@@ -24,17 +24,29 @@ def test_chemrxiv_workflow_uses_personal_supabase_without_upstream_whitelist():
     assert 'SUPABASE_PAPERS_TABLE: chemrxiv_papers' in text
 
 
-def test_maintain_workflows_sync_at_0323_beijing_and_daily_report_stays_manual():
-    for name in ("maintain-chemrxiv.yml", "maintain-openalex.yml"):
+def test_daily_workflows_use_external_cron_dispatch_without_native_schedule():
+    daily_workflows = (
+        "daily-paper-reader.yml",
+        "maintain-supabase.yml",
+        "maintain-biorxiv.yml",
+        "maintain-medrxiv.yml",
+        "maintain-chemrxiv.yml",
+        "maintain-openalex.yml",
+    )
+    for name in daily_workflows:
         data = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
         on_block = data.get("on") or data.get(True) or {}
-        assert on_block.get("schedule") == [{"cron": "23 19 * * *"}], name
+        assert "schedule" not in on_block, f"{name} 不应保留 GitHub 原生 schedule，避免与外部调度重复触发"
         assert "workflow_dispatch" in on_block, name
 
-    daily = yaml.safe_load((ROOT / ".github" / "workflows" / "daily-paper-reader.yml").read_text(encoding="utf-8"))
-    daily_on = daily.get("on") or daily.get(True) or {}
-    assert "schedule" not in daily_on
-    assert "workflow_dispatch" in daily_on
+    scheduler_dir = ROOT / "scripts" / "external_scheduler"
+    cron_template = (scheduler_dir / "dpr-daily.cron").read_text(encoding="utf-8")
+    for name in daily_workflows:
+        assert name in cron_template, f"外部定时模板缺少 {name}"
+
+    for script in ("dispatch_workflow.sh", "install_cron.sh", "uninstall_cron.sh"):
+        path = scheduler_dir / script
+        assert path.exists() and os.access(path, os.X_OK), f"缺少可执行脚本: {script}"
 
 
 def test_chemrxiv_fetcher_uses_crossref_not_stale_dashboard_mirror():
