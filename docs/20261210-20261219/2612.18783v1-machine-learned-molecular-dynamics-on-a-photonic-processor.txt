@@ -1,0 +1,2203 @@
+Machine-learned molecular dynamics on a photonic processor
+Pascal Friederich1,2,∗
+1Institute of Nanotechnology, Karlsruhe Institute of Technology, Kaiserstr. 12, 76131 Karlsruhe, Germany.
+2Institute for Anthropomatics and Robotics, Karlsruhe Institute of Technology, Kaiserstr. 12, 76131 Karlsruhe, Germany.
+∗e-mail: pascal.friederich@kit.edu
+Abstract
+Machine-learned interatomic potentials give near-quantum accuracy in molecular dynamics, but every fem-
+tosecond time step requires a full network evaluation, which limits the accessible timescales. Photonic
+processors promise fast and energy-efficient matrix products, yet it is unknown whether simulations, in
+which every output becomes the next input, tolerate their analog errors, and what speed-up can potentially
+be expected. Here we run molecular dynamics with neural-network potentials evaluated on one of the first
+commercially available photonic processors, for proton transfer in a water cluster, lithium diffusion in a solid
+electrolyte and a ring-closing reaction. Networks distilled from foundation models into the operations of
+the photonic processor reproduce the structure, dynamics and free energies of the same networks on a CPU,
+mostly within statistical noise. We show that the precision of current photonic hardware meets the error
+tolerance of molecular dynamics, for a global descriptor once the few products amplified by the chain rule
+stay on the CPU. The time per call of the photonic processor already meets the requirement for a speed-up,
+and we determine the throughput at which future photonic processors that evaluate the whole network would
+accelerate atomistic simulations, several-fold for single networks and by more than an order of magnitude
+for committees of networks.
+Molecular dynamics (MD) follows atoms in time steps of about one femtosecond. Machine-learned inter-
+atomic potentials (MLIPs) have made such simulations nearly as accurate as the electronic-structure methods
+they are trained on, at a fraction of the cost1–10. Thus, they have extended simulations of processes such as
+photoisomerization to nanoseconds11. Foundation models trained on large quantum-chemical data sets now
+cover much of the periodic table12–15. Each time step, however, still requires a full network evaluation, and on
+one current graphics processor an MLIP advances a system of about 1200 atoms by only 1–3 ns per day with
+1 fs steps16. Nucleation, slow ion transport, rare reactions and conformational changes often need 10–100 ns or
+more.
+Two complementary routes can close this gap.
+The first reduces the number of force evaluations per
+simulated time. Multiple time stepping17 and hydrogen mass repartitioning18 lengthen the time step of classical
+MD, and learned models predict the state after strides far longer than a conventional time step19,20. FlashMD,
+for example, predicts positions and momenta over strides one to two orders of magnitude longer20. The second
+route makes each evaluation cheaper on specialized hardware. Special-purpose machines21–23 and graphics
+processors24–26 accelerated MD with classical force fields, and optimized and compiled implementations on
+graphics processors and supercomputers now do the same for MLIPs27–30.
+Photonic processors compute matrix products with light and promise high throughput at low energy per
+operation31–36. Photonic and optoelectronic systems have run image classification37–40, spiking neural net-
+works41, in situ training42, language models43 and Ising problems44–46, and the first photonic processors are
+commercially available47. Their calculations are analog: each product carries an error of the order of one per
+cent, partly repeatable and partly random. In the benchmarks so far, each input passes through the network
+once, so errors do not accumulate. However, MD simulations are different: MD runs in a closed loop in
+which the forces from one evaluation move the atoms that form the input of the next, over 105 to 109 steps.
+1
+arXiv:2612.18783v1  [physics.comp-ph]  11 Dec 2026
+
+
+Random force errors heat the system, and systematic errors can bias the sampled ensemble or make the forces
+non-conservative. Photonic chips have predicted static molecular properties48, non-von Neumann and wafer-
+scale digital processors have run MD with learned and classical potentials49,50, and MD with noisy forces from
+stochastic electronic-structure methods is well understood51,52. To our knowledge, however, no MD simulation
+has been driven by a neural network evaluated on photonic or any other analog hardware. It is therefore open
+whether MD tolerates the error of such hardware, which potentials suit it, and what the hardware must deliver
+to make simulations faster.
+Here we answer these questions on one of the first commercially available, programmable photonic proces-
+sors (Q.ANT Native Processing Unit with one active multiply channel). For three systems that stress different
+aspects of MD, we distilled foundation-model teachers into hardware-native student potentials, i.e. cosine-
+activated feed-forward neural networks built from the two operations the photonic processor offers: matrix
+products and a periodic nonlinearity. With all matrix products of the network on the photonic processor, MD
+reproduced the structure, dynamics and free energies of the same student on a CPU, mostly within statistical
+noise, in runs of up to 8 hours and 5.8 × 104 steps.
+Results
+Hardware-native potentials for a photonic processor
+The photonic processor multiplies an input matrix of bfloat16 numbers by a weight matrix stored on it and
+returns the product in bfloat16 (Fig. 1a). A second operation applies a periodic nonlinearity elementwise. We
+characterized errors in both operations with random inputs. The error of one matrix product was about 1 % of
+the spread of the output, independent of the input length from 16 to 2048 (Fig. 1c,d). It consisted of a common
+gain, a systematic part and a random part. The common gain scaled all outputs of a product by the same factor
+1 + 𝑔, with 𝑔= −0.41 % (Fig. 1c). The systematic part (0.8 % after removing the gain) was repeatable but
+dependent on the input in a nonlinear way, and the random part was 0.4 %. Measured repeatedly during the MD
+runs, the gain lay between −0.31 and −0.39 %. The error behaved like low-precision floating point: it scaled
+with the norms of each input vector and each weight row, with no absolute noise floor (Supplementary Note 1).
+The periodic nonlinearity is not designed as an exact cosine. It deviated from a cosine by odd harmonics of
+a few per cent, a constant shape that could be included in the training of a network, but its shape changed at
+every automatic recalibration of the photonic processor (Fig. 1e). A call with few inputs took 0.25–1.0 ms,
+and the throughput for large products was 0.5 × 109 multiply–accumulate operations (MAC) per second, each a
+multiplication and an addition (Fig. 1f). The photonic processor used a power of 86–89 W almost independent
+of load.
+The operations outlined above define which potentials can run on the photonic processor. We used cosine
+networks in which a fixed linear projection maps a per-atom descriptor to the network input, and one or two
+layers of matrix products followed by cosine activation functions give the atomic or molecular energy (Fig. 1b).
+Such networks are random-feature models with trained weights53 and map directly onto the matrix product and
+the periodic nonlinearity. Forces require the transposed products in reverse order. We compared two offload
+schemes (Table 1). In network-only offload, the photonic processor computes the weight products of the network.
+In full matrix offload, it also computes the descriptor projection and its transpose, so every dense product runs
+on the photonic processor, while the descriptor, the cosines, a short-range repulsion and the integrator stay on
+the CPU. The projection keeps the leading principal components of the descriptor without rescaling them, which
+2
+
+
+Table 1 Names used in this work. The full list, including all error models, is in Supplementary Table 1.
+Name
+Meaning
+teacher
+foundation model (fine-tuned for the reaction) that labels the training data
+student
+cosine network distilled from the teacher (descriptor →projection →one or two
+cosine layers →energy)
+CPU reference
+the same student evaluated in exact arithmetic on a CPU
+network-only offload
+weight products of the network on the photonic processor, and the projection, the
+cosines and the rest on the CPU
+full matrix offload
+all dense products, including the descriptor projection and its transpose, on the
+photonic processor
+gain correction
+every product divided by 1 + 𝑔, with the common gain 𝑔of the photonic processor
+measured on the weight matrices every 15 minutes during each run
+short-pair split
+the rows and columns of the descriptor projection that belong to atom pairs shorter
+than 3.0 Å computed on the CPU
+photonic nonlinearity
+the periodic nonlinearity of the photonic processor as activation function instead of
+cosines on the CPU (Supplementary Note 5)
+added force error
+root-mean-square difference between the forces on the photonic processor and those
+of the CPU reference on held-out frames
+matters for full matrix offload: a whitened projection, which rescales all components to unit variance, stretches
+directions of small variance and raised the force error added by the photonic processor 6-fold (Supplementary
+Note 2). Full matrix offload is the scheme that would profit most from faster hardware, and we used it for all MD
+reported below unless stated otherwise. The CPU reference is the same student evaluated in exact arithmetic.
+We computed the cosines on the CPU, although the students were built for the periodic nonlinearity of
+the photonic processor. Its constant deviation from a cosine could be learned, but its shape changes at every
+recalibration (Fig. 1e). For the two-layer cluster student, it raised the added force error from 19.4 meV Å−1
+with CPU cosines to 93.3 meV Å−1, mostly systematic, and to 42.0 meV Å−1 when six phase-shifted copies
+were combined so that the harmonics cancel. An 8-hour MD run with the averaged photonic nonlinearity
+stayed within the statistics of the CPU reference, but its 21 ps allow only a weak test (Supplementary Note 5).
+Each photonic nonlinearity needs a call of its own, and a call that switched the photonic processor between
+products and the nonlinearity took 23–25 ms (Supplementary Note 1). A cluster step with the averaged photonic
+nonlinearity therefore took 0.56 s (16 calls) instead of 0.37 s (12 calls), whereas the entire step of this student
+takes 5.0 ms on one CPU core. The cosine architecture therefore keeps the option to compute the nonlinearity
+on the photonic processor once its shape is stable, and all results below use cosines computed on the CPU.
+Three test systems
+We chose three systems that stress different aspects of MD (Fig. 2a–c and Table 2). The protonated water
+cluster H+(H2O)21 (64 atoms) is a reactive system in which the excess proton hops between water molecules54.
+Its teacher is MACE-OMOL-014. The solid electrolyte Li6PS5Cl55 (52 atoms per cell) tests lithium diffusion
+in a four-element material at 600 and 900 K. Its teacher is MACE-MATPES-r2SCAN-015. Both students use a
+local descriptor, a per-atom power spectrum56. The third system is the thermal isomerization and ring-closing
+reaction of 1,1′-biphenalenylidene to dihydroperopyrene (C26H16, 42 atoms), described by a global descriptor,
+the 861 inverse distances of all atom pairs. Its teacher is MACE-OMOL-0 fine-tuned to density functional
+theory for the open-shell part of the reaction (see Methods). We computed free-energy profiles along the torsion
+3
+
+
+CPU
+photonic processor
+positions
+r(t)
+descriptor
+q(r)
+cosine
+activations
+forces
+−∂E/∂r
+integrator
+(BAOAB)
+projection
+Pq
+layer
+products
+W1, W2
+backward
+products
+W >
+2 , W >
+1 , P >
+next time step (0.5–1 fs), 104–105 steps per run
+bf16 in and out
+0.24 ms per call
+0.5 GMAC s−1
+a
+descriptor
+q̃
+x
+cos
+cos
+Ei
+P
+W1
+W2
+a
+Ei = a ¢ cos(W2cos(W1Pqi + b1) + b2) + a1 ¢ cos(W1Pqi + b1)
+b
+−2
+0
+2
+exact product (output s.d.)
+−3
+−2
+−1
+0
+1
+2
+3
+4
+error of photonic processor
+(% of output s.d.)
+common gain -0.41 %
+c
+16
+64
+256
+2048
+input length K
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+product error (% of output s.d.)
+d
+total
+systematic
+random
+−π
+0
+π
+argument u
+−7.5
+−5.0
+−2.5
+0.0
+2.5
+5.0
+7.5
+deviation from acosu (% of a)
+e
+100
+101
+102
+103
+rows per call (256 × 256 weights)
+10−1
+100
+101
+102
+time per call (ms)
+f
+measured
+throughput limit
+(0.5 GMAC s−1)
+Fig. 1 Machine-learned MD with the matrix products on a photonic processor. a, One MD step with full matrix
+offload: operations on the CPU (grey) and on the photonic processor (orange). b, The two-layer cosine network (student)
+with its energy expression. Orange connections mark the matrix products computed by the photonic processor. c, Error
+of one matrix product of the photonic processor (mean of 20 repeated calls) against the exact product, 𝐾= 𝑁= 256,
+64 random inputs, both in units of the standard deviation (s.d.) of the exact output. Open circles, mean error in bins of
+0.5 s.d. of the exact product. Line, slope of the fitted common gain 𝑔. d, Error of one product against the input length 𝐾
+(𝑁= 256): total (filled circles), systematic part without the common gain (open squares) and random part (open triangles),
+in per cent of the output s.d. The common gain of c makes up the rest of the total. e, Deviation of the periodic nonlinearity
+from 𝑎cos 𝑢in 8 calibration states recorded over 25 min (odd-harmonic fits, one line per state). f, Time per call against the
+number of input rows for a 256 × 256 weight matrix resident on the photonic processor (circles). Dashed line, throughput
+limit of 0.5 × 109 MAC s−1.
+4
+
+
+Table 2 Test systems, teachers and students. Descriptor length, number of descriptor components per atom (power
+spectrum) or per molecule (inverse distances). 𝐾, number of components after the fixed linear projection of the descriptor,
+which is the input length of the first cosine layer. Force errors are root-mean-square differences of the force components
+on held-out frames (101, 50 and 1000 frames).
+H+(H2O)21
+Li6PS5Cl
+C26H16
+process
+proton transfer
+lithium diffusion
+torsion and
+ring-closing reaction
+atoms
+64
+52 per cell
+42
+teacher
+MACE-OMOL-0
+MACE-MATPES-
+r2SCAN-0
+MACE-OMOL-0,
+fine-tuned
+descriptor
+power spectrum
+power spectrum
+inverse distances
+descriptor length
+402 per atom
+1524 per atom
+861 per molecule
+projected components 𝐾
+256
+512
+512
+cosine layers
+2
+2
+2
+cosines per layer
+1024
+1024
+1024
+sampling
+MD
+MD
+umbrella sampling
+temperature (K)
+300
+600 and 900
+500
+time step (fs)
+0.5
+1
+0.5
+force error of the student against the
+teacher (meV Å−1)
+53.4
+27.2
+22.7
+force error added by the photonic
+processor in the MD runs
+(meV Å−1)
+19.6
+18.7
+25.8a
+All MD with Langevin BAOAB. Photonic processor: full matrix offload with gain correction. aWith the short-pair split.
+and the forming C–C bond by umbrella sampling of 24 molecules in parallel, one row of each matrix product
+per molecule.
+The cluster and electrolyte students were distilled with active learning57, in which students run MD, the
+teacher labels configurations that they visit, and the students are retrained. The reaction students were trained
+on configurations from teacher umbrella sampling (Methods). The two-layer students reached force errors of
+53.4, 27.2 and 22.7 meV Å−1 against their teachers (Table 2). Multilayer perceptrons on the same descriptors
+were more accurate for the cluster (36–42 against 53–59 meV Å−1 on the validation sets), equally accurate for
+the electrolyte and less accurate for the reaction (Supplementary Note 2). In MD on the CPU the students
+reproduced the teachers’ O–O distance distribution of the cluster, the Li–S distribution and the lithium diffusion
+coefficient of the electrolyte, and the free-energy profiles of the reaction to within 7.8 meV (torsion) and 5.7 meV
+(ring closure) root mean square (Fig. 2d–g and Supplementary Note 2). Beyond a torsion angle of 160°, single
+runs of 15 ps stayed in either a twisted or a planar form of the E isomer, which differ in the length of the central
+carbon–carbon bond, so that the profile there differed by up to 152 meV between independent runs of the student
+and by up to 304 meV between runs of the teacher. All reaction profiles therefore pool independent runs per
+window, eight for the teacher and nine for the student (Methods). The cluster student hops protons at the rate of
+its teacher (1.19 against 1.12 hops per ps), because its training set contains a round of active learning targeted
+at configurations in which the proton is shared between two water molecules (Supplementary Note 2).
+5
+
+
+H +(H2O)21, proton transfer
+a
+Li6PS5Cl, lithium diffusion
+b
+twisted E
+Z
+cis product
+4
+6
+8
+O–O distance (Å)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+probability density (Å−1)
+d
+student (CPU)
+teacher
+2
+3
+4
+5
+Li–S distance (Å)
+0.0
+0.5
+1.0
+1.5
+2.0
+probability density (Å−1, offset)
+600 K
+900 K
+e
+student (CPU)
+teacher
+0
+60
+120
+180
+torsion angle (°)
+0.0
+0.1
+0.2
+0.3
+0.4
+free energy (eV)
+f
+student (CPU)
+teacher
+1.5
+2.0
+2.5
+forming C–C distance (Å)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+1.4
+free energy (eV)
+g
+student (CPU)
+teacher
+torsion
+ring closing (dCC)
+c
+C26H16, ring-closing reaction
+Fig. 2 Test systems and validation of the students against their teachers on the CPU. a, Protonated water cluster
+H+(H2O)21 (O red, H white). Solid lines, O–H bonds. Dashed lines, hydrogen bonds along which protons are transferred.
+b, Li6PS5Cl simulation cell (Li purple, P orange, S yellow, Cl green). Dotted lines, cell edges. c, C26H16: twisted E
+isomer, Z isomer and cis-dihydroperopyrene (C grey, H white), with the two reaction coordinates, the torsion and the
+forming C–C distance 𝑑CC. d, O–O distance distribution of the cluster at 300 K: student on the CPU (solid line, 16 runs
+of 50 ps) and teacher (dashed line, 8 runs of 50 ps). e, Li–S distance distribution at 600 and 900 K (offset): student on
+the CPU (solid) and teacher (dashed), 8 runs of 100 ps each. f, g, Free-energy profiles at 500 K along the torsion (f) and
+along the forming C–C distance of the ring-closing reaction to cis-dihydroperopyrene (g): student on the CPU (solid, nine
+independent runs per window pooled) and teacher (dashed, eight runs per torsion window and one run per window along
+the forming bond). Shading in d–g, ±1 standard error (over runs in d and e, from the spread between independent runs in
+f and g, block standard error for the single teacher run in g). In d and e, the shading is mostly narrower than the lines.
+6
+
+
+H +(H2O)21
+Li6PS5Cl
+C26H16
+0
+10
+20
+30
+40
+50
+60
+70
+force error (meV Å−1)
+a
+student vs teacher
+added: network-only offload
+added: full matrix offload
+added: full, short-pair split
+systematic part
+random part
+2.0
+2.5
+forming C–C distance (Å)
+0
+20
+40
+60
+80
+100
+120
+140
+160
+mean-force error (meV Å−1)
+b
+no correction
+gain-corrected
+1.6
+1.8
+forming C–C distance (Å)
+−60
+−40
+−20
+0
+20
+free-energy change (meV)
+c
+Fig. 3 Static accuracy on the photonic processor. a, Force error added by the photonic processor to each student
+(coloured bars) with its systematic part (open squares) and random part (open triangles), and the student’s own error
+against its teacher (grey bars). Light bars, network-only offload. Dark bars, full matrix offload. Hatched bars, full matrix
+offload with the short-pair split. b, Mean-force error along the forming C–C distance for an earlier two-layer reaction
+student (19 390 training configurations) with full matrix offload, without (filled circles) and with gain correction (open
+circles), from the stored forces of the umbrella sampling re-evaluated in exact arithmetic. c, Change of the free-energy
+profile of the ring-closing reaction on the photonic processor relative to the CPU reference for the same student (one run
+per window, same random numbers), without (solid line) and with gain correction (dashed line). Grey band, combined
+block standard error.
+Static accuracy on the hardware
+Before running MD, we measured the force error that the photonic processor adds to each student on
+held-out frames (Fig. 3a). With full matrix offload, the photonic processor added 19.6 meV Å−1 for the cluster
+and 18.7 meV Å−1 for the electrolyte, mostly from its systematic error. In addition to the students’ own errors
+against the teachers, this raises the total error by 7 and 21 % if the two errors are independent. For the reaction,
+the photonic processor added 62.0 meV Å−1, almost three times the student’s own error, and almost all of it
+came from the transposed descriptor projection. We return to this case below.
+The common gain 𝑔rescales every product of the photonic processor by the same factor 1 + 𝑔(Fig. 1c). It
+contributed little to the added force error, but it was the part that biased the reaction most, as we found with
+an earlier reaction student (trained on 19 390 configurations, one run per window). Because the gain scales
+all forces of the network together, it changed the mean force along the reaction coordinate smoothly, by up to
+152 meV Å−1 near the product (Fig. 3b). Uncorrected, it steepened the free-energy profile of the ring-closing
+reaction by up to 51 meV (root-mean-square (rms) difference 18 meV, 2.4 times the combined statistical error,
+Fig. 3c). Dividing every product by the gain measured at the start of each run removed the large bias near the
+product. A mean-force error of 17–43 meV Å−1 remained in every window, which we attribute to the systematic
+error of the transposed projection discussed below, and it integrates to a tilt of the profile of 29 meV instead
+of 52 meV. Within the block errors of single runs, the corrected profile agreed with the CPU reference (rms
+8.0 meV, 0.7 standard errors). We applied this gain correction in all subsequent runs.
+7
+
+
+Molecular dynamics on the photonic processor
+We then ran MD with full matrix offload and gain correction on the photonic processor, for 8 hours per run
+(cluster and electrolyte) or 2.4 hours per run (reaction), and compared each run with the CPU reference at equal
+sampling length (Fig. 4). With the currently available photonic processor, a cluster step took 0.37 s (12 calls
+on the photonic processor), an electrolyte step 0.51 s (24 calls), and a reaction step 0.19 s (6 calls), with the 24
+molecules of the umbrella-sampling windows evaluated together as one batch.
+For the water cluster, four independent 8-hour runs (28 ps each) reproduced the CPU reference within noise
+in all observables but one (Fig. 4a,b). The O–O distance distribution differed from that of the CPU reference
+by 0.008 (half the L1 distance), while CPU runs of the same length differ by 0.009 in the median (permutation
+test, 𝑝= 0.62). The proton hop rate was 1.24 per ps on the photonic processor and 1.19 on the CPU, the O–O
+coordination number 2.68 against 2.71 (𝑝= 0.40), and the temperature +1.2 ± 1.0 K higher, with no difference
+between hydrogen and oxygen. The coordination number of single runs ranged from 2.60 to 2.77, within the
+spread of CPU-reference windows of the same length (Fig. 4b). The exception among the nine observables we
+compared (Supplementary Note 2) was the radial position of the hydronium, the distance of its oxygen from
+the centre of the oxygen atoms relative to their mean distance: 0.65 ± 0.07 on the photonic processor against
+0.78 on the CPU and 0.80 for the teacher (𝑝= 0.001 against the means of four CPU windows of the same
+length, two runs below their 2.5th percentile). The excess proton thus resided closer to the centre of the cluster
+on the photonic processor, while it hopped at the rate of the CPU reference and was shared between two water
+molecules as often (Zundel fraction 0.082 against 0.084).
+For the electrolyte, two 8-hour runs at each temperature (37 ps each) gave Li–S distributions, lithium
+diffusion coefficients (from the same lag times, Methods) and temperatures, including those of lithium alone,
+inside the spread of CPU-reference windows of the same length (Fig. 4c,d,g). No observable of the four runs
+deviated by more than 1.0 standard deviations of a single window.
+For the reaction, we used the short-pair split described below in addition to the gain correction and ran
+every umbrella-sampling window nine times, each run with the same random numbers as one run of the CPU
+reference. The pooled free-energy profiles differed from those of the CPU reference by 1.5 meV rms along
+the forming C–C distance and 12 meV along the torsion, 0.5 and 1.6 combined standard errors of independent
+profiles (Fig. 4e,f). Because the paired runs shared their random numbers, they resolved a smooth deviation
+along the torsion, lower near 0° and higher near 140°, of at most 20 meV and with the same sign in every
+pair of runs (sign test 𝑝= 0.004). It is similar in size to the difference between student and teacher (24 meV,
+Fig. 2f). We attribute it to the systematic part of the hardware error (20.9 meV Å−1 with the short-pair split,
+Supplementary Note 4), which repeats for the same input and therefore biases the sampled ensemble, whereas
+random errors mainly heat it. The temperature under the thermostat was +1.4 ± 0.1 K above that of the CPU
+reference, as predicted by the energy drift in runs without thermostat (1.4 ± 0.2 K, Supplementary Note 4).
+No run on the photonic processor became unstable, and the mean temperature in consecutive 15-minute
+intervals showed no drift over 8 hours (Fig. 4h). In 239 hours of MD on the photonic processor with 22.5
+million calls, the photonic processor failed three calls and returned one non-finite result, and the affected parts
+of the runs were repeated from the last saved state (Methods).
+8
+
+
+4
+6
+8
+O–O distance (Å)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+probability density (Å−1)
+a
+teacher
+CPU reference
+photonic processor
+CPU
+photonic
+0.50
+0.75
+1.00
+1.25
+1.50
+1.75
+2.00
+2.25
+2.50
+proton hops (ps−1)
+b
+CPU
+photonic
+2.2
+2.3
+2.4
+2.5
+2.6
+2.7
+2.8
+2.9
+3.0
+3.1
+O–O coordination number
+2
+3
+4
+5
+Li–S distance (Å)
+0.0
+0.5
+1.0
+1.5
+2.0
+probability density (Å−1, offset)
+600 K
+900 K
+c
+600 K
+900 K
+0.3
+1
+3
+DLi (10−5 cm2 s−1)
+CPU
+photonic
+CPU
+photonic
+d
+0
+60
+120
+180
+torsion angle (°)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+0.40
+free energy (eV)
+e
+1.5
+2.0
+2.5
+forming C–C distance (Å)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+1.4
+free energy (eV)
+f
+−10
+0
+10
+Tphotonic −TCPU (K)
+C26H16
+Li6PS5Cl 900 K Li
+Li6PS5Cl 900 K
+Li6PS5Cl 600 K Li
+Li6PS5Cl 600 K
+H +(H2O)21 O
+H +(H2O)21 H
+H +(H2O)21
+g
+0
+2
+4
+6
+8
+time on photonic processor (h)
+270
+280
+290
+300
+310
+320
+330
+mean temperature per 15 min (K)
+h
+Fig. 4 Molecular dynamics with full matrix offload to the photonic processor. Orange, photonic processor. Black,
+CPU reference (same student, exact arithmetic). Grey dashed lines, teacher. a, O–O distance distribution of the cluster:
+four 8-hour runs on the photonic processor pooled, CPU reference (16 runs of 50 ps) and teacher. b, Proton hops per ps
+and O–O coordination number: windows of the CPU reference with the length of one run on the photonic processor (24 ps,
+grey dots, labelled CPU), with horizontal lines at their 2.5th and 97.5th percentiles, and the four runs on the photonic
+processor (diamonds, labelled photonic). Open circles, pooled mean of the runs on the photonic processor with standard
+error. Horizontal positions within each group only separate the points. c, Li–S distance distribution of Li6PS5Cl at 600
+and 900 K (offset), two 8-hour runs on the photonic processor pooled at each temperature. d, Li diffusion coefficient at
+600 and 900 K from the mean-squared displacement between 2 and 16 ps: CPU-reference windows with the length of one
+run on the photonic processor (grey dots, labelled CPU, with lines at the 2.5th and 97.5th percentiles) and the two runs on
+the photonic processor (diamonds, labelled photonic). e, f, Free-energy profiles of the reaction along the torsion (e) and
+the forming C–C distance (f), photonic processor with gain correction and short-pair split. Photonic processor and CPU
+reference pool nine runs per window with the same random numbers, teacher as in Fig. 2. Shading, ±1 standard error
+from the spread between independent runs (block standard error for the single teacher run in f). g, Temperature on the
+photonic processor (𝑇photonic) minus that of the CPU reference (𝑇CPU), for all atoms and per element. Error bars, standard
+error of the difference (cluster, reaction) or standard deviation of single CPU windows of the same length (Li6PS5Cl, one
+point per run). h, Mean temperature in consecutive 15-minute intervals of the four cluster runs on the photonic processor
+(orange lines). Black line and grey band, CPU-reference mean and the standard deviation of the 15-minute means.
+9
+
+
+Precision required for molecular dynamics
+To turn these observations into a requirement for analog hardware in general, we emulated four types of
+error on every matrix product of the students on the CPU and judged their effect by MD observables, with four
+50–100 ps runs per level (Fig. 5). Random noise, drawn anew in every call, heated the system, and the heating
+grew with the square of the noise level. Fixed weight errors, the same in every step but drawn independently for
+a matrix and its transpose, as on the photonic processor, left the temperature of the cluster and the electrolyte
+unchanged but distorted the structure.
+Fixed-point arithmetic combined both effects, and a common gain
+changed little up to 1–4 %. The two-layer students tolerated, without a change beyond the statistical noise,
+random noise of 0.5 % (cluster) and 4 % (electrolyte) per product, fixed weight errors of 1 and 1 %, fixed point
+down to 12 and 8 bits, and gains of 4 and 1 %. In terms of added force error, the limits lay between 12 and
+80 meV Å−1 (Supplementary Note 3).
+The runs on the photonic processor changed temperature and structure as much as emulated errors that add
+the same force error (Fig. 5a–d, stars). The random error of the photonic processor, 0.4 % per product, lies
+1.3–10 times below the tolerated noise, its systematic error of 0.80–0.81 % just below the tolerated fixed weight
+error of both students, and its gain, after correction, far below the limit (Fig. 5e). One-layer students tolerated
+lower levels of most error types (Supplementary Fig. 1). Random errors are therefore the easy part for MD,
+because a thermostat absorbs them, and systematic errors set the requirement.
+Descriptors can amplify hardware error
+The reaction simulation showed one effect of the hardware that systematically affected MD simulations.
+With full matrix offload, the system temperature increased by +9.7 ± 1.2 K under the thermostat. MD without
+thermostat confirmed that the forces were non-conservative: the energy drift corresponded to 11.9 ± 0.8 K of
+heating, against 0.9 ± 0.1 K with network-only offload (Supplementary Fig. 2). For the same static force error,
+with the heating scaled by the square of the force error, the photonic processor heated the system 1.7–3.3 times
+more than emulated random noise, fixed weight errors or fixed-point arithmetic. The free-energy profiles stayed
+within statistics, but the excess heating indicates a structural problem.
+The reason lies in the global descriptor: The transposed projection returns the derivative of the energy with
+respect to all 861 inverse distances, each with an error of similar absolute size, because the error of each output
+scales with the norms of the input vector and of the weight row, which are similar for all pairs. The chain rule
+then multiplies the error of each pair by 1/𝑟2, so the shortest pairs, i.e. the chemical bonds, receive the largest
+force errors. Because the forward and backward products carry independent errors, the resulting forces are not
+the gradient of any energy. Local descriptors do not have this weighting, and for the cluster and the electrolyte
+the energy drift on the photonic processor corresponded to at most 1.2 K.
+This mechanism can be addressed using the following mitigation strategy: Computing on the CPU only the
+rows and columns of the projection that belong to the 180 pairs shorter than 3.0 Å, about 5 % of all products,
+reduced the added force error from 58.7 to 25.8 meV Å−1, close to network-only offload (20.1 meV Å−1), and
+the heating from the energy drift from 11.9 to 1.4 K (Supplementary Fig. 2c). Averaging over permuted or
+rotated inputs removed little, because the systematic error of the photonic processor survives such reordering
+(Supplementary Note 4). The general rule is to keep on the CPU the few products whose errors the chain rule
+amplifies.
+10
+
+
+−50
+−5
+0
+5
+50
+temperature shift (K)
+H +(H2O)21
+a
+−50
+−5
+0
+5
+50
+temperature shift (K)
+Li6PS5Cl, 600 K
+b
+101
+102
+added force error (meV Å−1)
+−0.6
+−0.4
+−0.2
+0.0
+0.2
+change of O–O coordination number
+c
+random noise
+fixed weight error
+fixed point
+common gain
+photonic processor
+101
+102
+added force error (meV Å−1)
+10−3
+10−2
+10−1
+Li–S distribution change (half L1)
+d
+random noise
+fixed weight
+error
+common gain
+0.1
+0.3
+1
+3
+10
+relative error per matrix product (%)
+fixed point: ≥ 12 bits (cluster),
+≥ 8 bits (Li6PS5Cl)
+e
+photonic processor
+tolerated, H +(H2O)21
+tolerated, Li6PS5Cl
+Fig. 5 Precision required for molecular dynamics. Errors emulated on every matrix product of the two-layer students
+with full matrix offload: random noise (circles), fixed weight error (squares), fixed-point arithmetic (triangles) and common
+gain (open diamonds), plotted against the force error each level adds on held-out frames. Four runs per level (cluster 50 ps,
+Li6PS5Cl 100 ps at 600 K). Stars, runs on the photonic processor at their measured added force error. Dotted vertical lines,
+the student’s error against its teacher. a, b, Temperature shift relative to the CPU reference on a symmetric logarithmic
+axis, with standard errors as error bars. Grey band, ±3 K. c, Change of the O–O coordination number of the cluster. Grey
+band, ±2 standard errors of four CPU-reference runs. d, Change of the Li–S distance distribution (half L1 distance). Grey
+band, up to the largest value of a single CPU-reference run against the mean of all eight. Vertical grey bar at the star, mean
+±2 s.d. of CPU windows of the length of a run on the photonic processor. e, Largest tolerated level per error type for the
+cluster (blue) and Li6PS5Cl (green), and the measured level of the photonic processor (stars). The star of the common gain
+marks the gain before correction. After correction, the gains of individual weight matrices, measured every 15 minutes,
+scatter around zero with a standard deviation of 0.03 %.
+Hardware requirements for speed-up
+The currently used photonic processor is far from a speed-up. A step with full matrix offload took 0.37–
+0.51 s, about 49–75 times longer than on one CPU core, and because the photonic processor draws about 89 W
+almost independent of load, energy grows with time: already for the one-layer cluster student with network-only
+offload, the photonic processor alone, without its host computer, used 6.3 J per step, 118 times the energy per
+trajectory step of a fully loaded CPU node that ran 76 trajectories in parallel (53 mJ). Both follow from the
+throughput of the single channel, not from photonics in general. The products of MD have few rows but large
+weight matrices: each call multiplies the atoms of one element (4–43 rows) or the 24 molecules of the umbrella
+windows by matrices of up to 1024 × 1024, so that a step needs 92–245 million MAC (Supplementary Table 3).
+At the throughput of one channel, this photonic computation took as long as the measured step, and the fixed
+time per call of 0.24 ms amounted to 0.7–1.1 % of a step (Fig. 1f and Supplementary Table 3). To specify
+what future hardware would need, we built a cost model from measured CPU times and matrix-product rates,
+with the photonic processor described by its throughput 𝑅and its time per call 𝑡𝑐(Fig. 6 and Methods). As a
+perspective, the model assumes a photonic processor that evaluates the whole network, including the periodic
+11
+
+
+10−1
+100
+101
+102
+103
+throughput R of photonic processor (GMAC s−1)
+10−3
+10−2
+10−1
+100
+101
+102
+time per call tc (ms)
+today (1 channel)
+8 channels
+one CPU core,
+float32
+photonic
+processor faster
+below the line
+a
+10−1
+100
+101
+102
+103
+throughput R of photonic processor (GMAC s−1)
+10−2
+10−1
+100
+101
+102
+speed-up over one CPU core
+today
+8 channels
+b
+0
+100
+200
+300
+400
+500
+600
+CPU time per atom and step on one core (µs)
+H +(H2O)21, 64 atoms
+Li6PS5Cl, 416 atoms
+H +(H2O)21, committee of 8
+Li6PS5Cl, 3328 atoms,
+committee of 8
+8.1× (5.8×)
+8.8× (6.5×)
+55× (13×)
+36× (9.5×)
+c
+descriptor, its derivative, chain rule, repulsion (CPU)
+matrix products (P, W1, W2 and transposes)
+cosines and sines
+elementwise product
+H +(H2O)21, 64 atoms
+H +(H2O)21, committee of 8
+Li6PS5Cl, 416 atoms
+Li6PS5Cl, 3328 atoms, committee of 8
+Fig. 6 Hardware requirements for speed-up. Perspective cost model for a photonic processor that evaluates the whole
+network of the two-layer students, including the periodic nonlinearity and the elementwise product (one call per pass and
+element), calibrated on measured CPU times, with one Xeon Platinum 8368 core in float32 as reference. The CPU keeps
+the neighbour list, the descriptor, its derivative and the repulsion. Supplementary Fig. 6 shows the same model for full
+matrix offload as run here, with the cosines on the CPU. a, Break-even lines in the plane of the throughput 𝑅of the photonic
+processor and time per call 𝑡𝑐: below its line, the photonic processor is faster than the CPU core for that system. Markers:
+today’s photonic processor with one channel (star) and a photonic processor with eight channels at today’s time per call
+(circle). Dotted line, matrix-product rate of the CPU core. b, Speed-up over the CPU core against 𝑅at today’s time per call
+(𝑡𝑐= 0.24 ms). Triangles at the right edge, speed-up ceilings for 𝑅→∞and 𝑡𝑐→0, in the colour of the system (upper
+triangle of each colour, committee of eight). The time of the calls keeps the lines below their ceilings. Dashed vertical
+lines, throughput of today’s photonic processor and of one with eight channels. Lines in a and b, H+(H2O)21 (blue) and
+Li6PS5Cl (green), single student (solid) and committee of eight (dashed). c, CPU time per atom and step on one core,
+split into the part that stays on the CPU (grey: descriptor, its derivative, chain rule and repulsion) and the parts that the
+photonic processor takes over in this perspective: matrix products (dark orange), cosines and sines (medium orange) and
+the elementwise product (light orange). Numbers, speed-up ceilings (total time divided by the grey part), in parentheses
+with the cosines, sines and elementwise product on the CPU as in our runs (Supplementary Fig. 6).
+12
+
+
+nonlinearity and the elementwise product of the backward pass, which the present photonic processor already
+offers as separate operations, in one call per pass and element. The CPU keeps the neighbour list, the descriptor,
+its derivative and the repulsion. At today’s time per call, such a photonic processor outperforms one CPU core
+in float32 when 𝑅reaches 43–69 GMAC s−1, about the matrix-product rate of the core itself (75 GMAC s−1)
+and 88–143 times the throughput of one channel (Fig. 6a,b). The time per call would have to stay below 1.1 ms
+for the cluster or 4.4 ms for the electrolyte with 416 atoms, which today’s photonic processor already meets.
+Beyond the break-even throughput, the descriptor part caps the speed-up (Fig. 6c) at 8.1 and 8.8 for single
+students, and at 55 and 36 for committees of eight students that share one descriptor. With the cosines and the
+elementwise product on the CPU, as in our runs, the ceilings are 5.8, 6.5, 13 and 9.5 (Supplementary Note 8),
+because on one CPU core the cosines and sines of a committee take 23 µs per atom, more than the descriptor
+(10 µs). A photonic processor with eight channels, which will be available soon and which the manufacturer
+specifies at an optical throughput of 4 giga operations per second, eight times that of one channel, would narrow
+the throughput gap to a factor of 11–18. The periodic nonlinearity of the photonic processor would also need a
+shape stable enough for MD (Supplementary Note 5).
+Long-stride integration combined with photonic acceleration
+Long-stride integrators reduce the number of network evaluations per simulated time, and photonic proces-
+sors could make each evaluation cheaper. The gains of these two routes to longer simulations (introduction)
+multiply if the long-stride model tolerates the error of the photonic processor. We tested FlashMD20, which
+predicts positions and momenta over 16 fs, on the electrolyte at 600 K with emulated errors on all 72 dense
+weight matrices of its network (Supplementary Note 6). With the error of the photonic processor (fixed 0.80 %
+and random 0.38 % of the weight scale, the random part redrawn before every stride, gain corrected) and a
+thermostat time constant of 25 fs, FlashMD changed the temperature by −1.7 ± 1.0 K, and the Li–S distribution
+and the lithium diffusion coefficient stayed within the spread of exact FlashMD runs. The tight thermostat itself
+did not change the diffusion coefficient of exact FlashMD beyond its statistical error. Random errors had no
+effect, as for our students. Systematic errors cool the system, because FlashMD predicts the momenta directly,
+and the cooling grows in proportion to the thermostat time constant: a common gain of −0.1 % changed the
+temperature by −4.9 K at 25 fs and by −22 K at 100 fs. With a time constant of 25 fs, a temperature shift below
+2 K requires a residual gain below 0.04 %. The gain correction of our runs determined the mean gain to 0.02 %,
+but the gains of individual matrices scattered around it by 0.03 %, so a correction per matrix would be needed
+to meet this requirement with margin. Weaker thermostats need smaller systematic errors, at 100 fs a residual
+gain below 0.01 % and fixed errors of about 0.1 %.
+Discussion
+We demonstrated machine-learned MD on a commercial photonic processor, with the matrix products of the
+networks computed on it. Over runs of up to 8 hours and 104–105 steps, the structure, dynamics and free energies
+on the photonic processor agreed with the same networks on a CPU for a reactive cluster, a multi-element solid
+and a reaction described by a global descriptor. Two observables deviated beyond statistical noise, the radial
+position of the hydronium in the cluster and the shape of the torsion profile, the latter by as much as the student
+differs from its teacher. The runs on the photonic processor changed temperature and structure as much as
+emulated errors of the same size did on a CPU. Emulation with a measured error model therefore predicts how
+other analog hardware will perform in MD.
+13
+
+
+The tolerance curves give design rules for analog accelerators of MD. A matrix product needs a systematic
+error of at most about 1 % and a random error of at most 0.5–4 %, equivalent to fixed point with 8–12 bits
+relative to the row maximum, and a calibrated gain. Random error matters least because the thermostat absorbs
+it, as in MD with noisy electronic-structure forces51. Classification and language models on analog in-memory
+hardware are, in contrast, mainly limited by noise at inputs and outputs58. Forward and backward products
+should be consistent, or their errors produce non-conservative forces.
+Long-stride integrators that predict
+momenta tolerate the error of today’s photonic processor with a tight thermostat and need systematic errors
+more than ten times smaller with a weak one.
+The choice of descriptor decides how hardware error propagates into forces.
+Local descriptors with
+principal-component projections kept the added error below the students’ own errors, whereas a whitened
+projection amplified the error of the photonic processor 6 times and the global inverse-distance descriptor
+turned it into non-conservative forces (Supplementary Notes 2 and 4). Where amplification is unavoidable, a
+small part of the computation on the CPU, chosen by the chain rule, restores the accuracy.
+The cost model turns these results into targets for the hardware. The present photonic processor is limited
+by the throughput of its single channel. Its time per call of 0.24 ms already lies below the 1.1–4.4 ms that a
+speed-up requires for single students, whereas the single channel and the static power make a step slower and
+more energy-consuming than on a CPU core. A speed-up requires a throughput at the matrix-product rate of
+a CPU core, which is a property of the parallelism of the photonic processor rather than a limit of photonic
+computing36,59. For a photonic processor that evaluates the whole network, the descriptor, which remains on
+the CPU, then caps the speed-up at 8.8–55 for the students and committees studied here (6.5–13 with the cosines
+on the CPU). A long-stride integrator reduces the number of network evaluations by the ratio of its stride to
+the conventional time step, 16–32 for the stride we tested, and would add this factor if its network ran on the
+photonic processor as well as our emulation of errors in its weights suggests.
+These results establish a route to photonics-accelerated molecular simulation. The precision of today’s
+photonic processor already suffices, although it has a single active channel and is, according to the manufacturer,
+a prototype below series quality. What remains is throughput, for which the cost model gives concrete targets,
+together with descriptors and offload schemes that keep the hardware error within the tolerance of MD. Error-
+aware training could widen this margin. The cluster student, trained on more data than an earlier version,
+was more accurate but amplified the error of the photonic processor more (Supplementary Note 2), which we
+attribute to its larger readout weights. Training with the error model of the photonic processor, as in hardware-
+aware training for analog in-memory computing58, would counteract this amplification, so that students become
+more accurate without becoming more sensitive to the hardware. A photonic processor with more channels,
+error-aware training and the periodic nonlinearity of the photonic processor (Supplementary Note 5) are the
+next steps along this route.
+Methods
+Photonic processor and software stack
+We used a Q.ANT Native Processing Server with one photonic Native Processing Unit (FPGA 3.0.275-6,
+firmware 2.0.1), accessed remotely. The MD runs and the characterization of the errors used driver and toolkit
+2.4.0, and all call and step times in this paper were measured with the later driver 2.4.3 (toolkit 2.4.1), whose
+calls were shorter but which gave the same errors (correlation of the product error patterns 0.98, added force
+14
+
+
+errors on held-out frames within 3 %). The run durations in hours refer to driver 2.4.0, with which MD steps
+took 1.2–1.5 times as long as with driver 2.4.3. The photonic processor had one active multiply channel and
+one nonlinear channel at 1 GHz. The toolkit provides a matrix product with weights resident on the photonic
+processor, an elementwise product and a scaled periodic nonlinearity, all with bfloat16 inputs and outputs. We
+wrote a thin backend that rounds inputs to bfloat16, calls these functions and converts the results to float64. It
+records the sensors and versions of the photonic processor with every run. Early runs stopped at three failed
+calls and one non-finite result and were continued from the last saved state. Afterwards, the backend repeated
+such calls up to three times, which was not needed in the remaining 9.2 million calls. We characterized the
+photonic processor with random inputs (input lengths 16–2048, outputs 64–1024, 20 repeated calls), scaling and
+superposition tests, sweeps of the nonlinearity, a 25-minute drift run and timing measurements (Supplementary
+Note 1). An emulator with a common gain, an input-dependent frozen error and fresh noise (gain −0.41 %,
+systematic 0.80 %, random 0.38 % of ∥x∥∥w∥/
+√
+𝐾) reproduced 94 % of 139 error statistics of the hardware
+benchmarks within 10 %.
+Students and offload schemes
+The students compute the energy as a sum of atomic energies. For each atom, a descriptor q𝑖is centred and
+projected by a fixed matrix 𝑃onto 𝐾components, ˜x𝑖= 𝑃(q𝑖−¯q), and 𝐸𝑖= a · cos(𝑊2 cos(𝑊1˜x𝑖+ b1) + b2) +
+a1 · cos(𝑊1˜x𝑖+ b1) + 𝑒𝑍𝑖, with element-specific weights, plus a learned short-range pair repulsion. One-layer
+students omit the second layer. 𝑃holds the leading principal components of the training descriptors without
+whitening. A whitened projection amplified the photonic processor’s error into forces 6 times (Supplementary
+Note 2). The power spectrum used 𝑛max = 6, 𝑙max = 4 and cutoffs of 6 Å (cluster) and 5 Å (electrolyte). Forces
+follow from the analytic backward pass. With network-only offload, the photonic processor computes 𝑊1, 𝑊2
+and their transposes. With full matrix offload, it also computes 𝑃and 𝑃⊤, in six calls per element (forward 𝑃, 𝑊1
+and 𝑊2, backward 𝑊⊤
+2 , 𝑊⊤
+1 and 𝑃⊤), while the CPU forms the cosines and sines, the elementwise product of the
+back-propagated gradient with sin(𝑊1˜x + b1), the descriptor and its Jacobian, the repulsion and the integrator.
+Gain correction divides every product by 1 + 𝑔. The common gain 𝑔is the mean of the gains of 𝑊1 and 𝑊2 of
+all elements, each measured with 64 random inputs at the start of every 15-minute segment of a run, and 𝑃, 𝑃⊤
+and the transposed weights were assumed to share it. Added force errors were measured in several sessions on
+the photonic processor. Repeated measurements of the same scheme differed by up to 6 % (for example 62.0
+and 58.7 meV Å−1 for full matrix offload of the reaction), and comparisons between schemes use values from
+one session.
+Teachers, data and distillation
+The cluster teacher was MACE-OMOL-0 (extra large)14 for charge +1 and a singlet state. The electrolyte
+teacher was MACE-MATPES-r2SCAN-015. Training data came from teacher MD at several temperatures and
+from active-learning rounds, in which students ran MD, the teacher labelled selected configurations and the
+students were retrained. In a committee round, eight one-layer students each ran four MD runs at several
+temperatures, some with added force noise. From each run, the teacher labelled the 15 configurations with
+the largest spread of committee forces and five random ones, and configurations with atoms closer than 0.6 Å
+or teacher forces above 15 eV Å−1 were discarded. In a single-student round, configurations were drawn from
+the trajectories of one student. In the round targeted at proton sharing, a committee of six two-layer students
+also selected the configurations with the largest spread of committee forces among those with a shared proton
+(Supplementary Note 2). The electrolyte training set contains labels from 12 committee rounds, the cluster
+15
+
+
+training set from two single-student rounds, seven committee rounds and the round targeted at proton sharing.
+The final training sets held 7 741 (cluster), 12 969 (electrolyte) and 47 790 (reaction) configurations. Students
+were trained on energies and forces with Adam, a per-layer scaling of the learning rate and a skip readout for
+the second layer (Supplementary Note 2).
+For the reaction, MACE-OMOL-0 described the closed-shell parts well but overestimated the torsion barrier
+through the open-shell twisted region (0.30 eV). We therefore fine-tuned it on broken-symmetry unrestricted
+Kohn–Sham energies and forces at the 𝜔B97M-V/def2-TZVPD level60,61, without spin projection, computed
+for 1410 configurations from umbrella sampling with the foundation model and, in a second round, with the
+first fine-tuned model. Relative to the twisted E isomer, the fine-tuned teacher reproduces the density-functional
+torsion barrier (0.020 against 0.014 eV), the barrier of the ring-closing reaction (0.552 against 0.541 eV) and the
+energies of the isomers and the product within 0.034 eV. Approximate spin projection62 of the density-functional
+energies would raise the two barriers to 0.18 and 0.72 eV. This concerns the teacher’s level of theory, not the
+comparison between photonic processor and CPU. The students were trained on 47 790 configurations from
+teacher umbrella sampling at 500 and 600 K.
+Molecular dynamics and statistics
+All MD used a Langevin BAOAB integrator63 with a friction of 0.01 fs−1 (time constant 100 fs). An earlier
+set of runs with the Langevin integrator of the atomic simulation environment64 and its centre-of-mass option
+increased the lithium temperature on the photonic processor by about +15.5 K. This artefact disappeared with
+BAOAB and is described in Supplementary Note 7. Runs on the photonic processor lasted 8 hours (cluster,
+electrolyte) or 2.4 hours (reaction). Observables were computed after 2 ps (cluster) or 5 ps (electrolyte) of
+equilibration. For the cluster, we pooled the four runs on the photonic processor in blocks of 6 and 12 ps and
+compared them with 128 blocks from 16 CPU runs by permutation tests. O–O distributions were compared
+by half the L1 distance of the normalized histograms (0.05 Å bins), and proton hops were counted when the
+hydronium oxygen changed and persisted for five frames (10 fs apart). For the electrolyte, we cut the CPU runs
+into windows of the length of a run on the photonic processor and compared temperatures, Li–S distributions and
+diffusion coefficients with the distribution of the windows. The diffusion coefficients are slopes of the lithium
+mean-squared displacement between 2 ps and half the window (16 ps). Over these lag times the mean-squared
+displacement at 600 K is not yet linear, so the window values (mean 6.7×10−6 cm2 s−1) exceed the diffusion
+coefficient fitted to the full 100-ps CPU runs (3.0×10−6 cm2 s−1, Supplementary Note 2), but they compare
+photonic processor and CPU at equal lag times. For the reaction, 24 windows (13 along the torsion, the others
+along the forming bond) were run in parallel for 15 ps each with harmonic biases. Each window was run several
+times with independent random numbers (teacher: eight runs of the torsion windows and one run of the windows
+along the forming bond, CPU reference: nine runs, photonic processor: nine runs), and the runs were pooled
+in the weighted histogram analysis method65,66. Errors are the standard errors from the spread between the
+profiles of single runs, or block errors for the single teacher run along the forming bond. Runs on the photonic
+processor used the same random numbers as the CPU runs with the same seed. The temperature difference of
+the reaction is the mean over these pairs of runs, with the standard error of that mean. Profiles were compared
+by the rms difference of their shapes (mean offset removed) over the bins below 0.8 eV, in units of the combined
+standard error. Energy drifts were measured in runs without thermostat (24 molecules, 1.4 ps) and converted
+into the excess temperature that the thermostat would hold.
+16
+
+
+Emulated errors
+Errors were applied to every matrix product of the student on the CPU: random noise 𝜎∥x∥∥w𝑗∥/
+√
+𝐾
+drawn anew in every call, a fixed perturbation of every weight of the same scale, drawn independently for
+each uploaded matrix so that a matrix and its transpose carry independent errors as on the photonic processor,
+fixed-point quantization of inputs, weights and outputs with per-row scales, and a common gain. For each level
+we measured the added force error on the held-out frames and ran four MD runs. A level was tolerated if the
+temperature changed by at most 3 K and the structure (O–O coordination number within two combined standard
+errors, Li–S distribution closer to the CPU reference than the most distant single CPU run) stayed within the
+spread of the CPU reference, and the tolerance limit is the level below the onset of persistent failure. FlashMD
+(pet-omatpes-v2, 16 fs stride) was tested with the same error models applied to its 72 dense weight matrices
+(47.6 million weights), with noise redrawn before every stride (Supplementary Note 6).
+Cost model
+For one MD step of 𝑁atoms, the CPU time is 𝑇CPU = 𝑇rest +𝑇cos +𝑇dense, with the measured rest of the step
+(neighbour list, descriptor, its derivative and the repulsion, optimized C code), the measured time of the cosines
+and sines, and the dense products at the measured float32 rate of one Xeon Platinum 8368 core. For a photonic
+processor that evaluates the whole network (Fig. 6),𝑇= 𝑇rest+𝑛calls𝑡𝑐+𝑛MAC/𝑅, with one call for the forward pass
+(𝑃, 𝑊1, nonlinearity, 𝑊2, nonlinearity, with the derivatives from phase-shifted copies) and one for the backward
+pass (𝑊⊤
+2 , elementwise product, 𝑊⊤
+1 , 𝑃⊤) per element, intermediate results kept on the photonic processor,
+and each evaluation of the nonlinearity and each elementwise product counted as one multiply–accumulate
+operation. For full matrix offload as run here (Supplementary Fig. 6), 𝑇= 𝑇rest +𝑇cos +𝑛calls𝑡𝑐+𝑛MAC/𝑅, where
+𝑇cos also includes the elementwise products and 𝑛calls counts six calls per element. The break-even throughput
+follows from 𝑇= 𝑇CPU at the measured time per call (𝑡𝑐= 0.24 ms), the largest admissible time per call from
+𝑇= 𝑇CPU for 𝑅→∞, and the ceilings from 𝑅→∞and 𝑡𝑐→0. Energy per step on the photonic processor is
+its power times the step time.
+Use of Claude Code
+The software of this study, including the student training, the backend for the photonic processor, the
+emulator, the MD and analysis scripts, the job scripts for the computing clusters and the photonic processor,
+and the figure scripts, was written and run with Claude Code. The author defined the research questions and
+the study design, directed the work, made the scientific decisions, reviewed the results and the manuscript, and
+takes full responsibility for the content of this paper.
+Data availability
+The student potentials, the training data of all systems, the reference and teacher trajectories, all molecular
+dynamics on the photonic processor with their per-step logs, the static force errors, the analysis results, and
+every input of the numbers and figures of this paper are available on Zenodo under a CC-BY-4.0 licence
+(https://doi.org/10.5281/zenodo.24792432). The fine-tuned MACE-OMOL-0 teacher of the reaction
+is available under the Academic Software Licence (https://doi.org/10.5281/zenodo.24793568). The
+raw characterization data of the photonic processor are part of the same record.
+17
+
+
+Code availability
+The code of this study, including the students, the distillation and active learning, the inference engines for the
+photonic processor and its emulator, molecular dynamics and umbrella sampling, the analyses, the cost model,
+and the scripts that compute every number and draw every figure of this paper from the Zenodo data, is available
+at https://github.com/aimat-lab/photonic-mlip under the MIT licence and archived on Zenodo as
+version 1.0.1 (https://doi.org/10.5281/zenodo.25096983).
+Acknowledgements
+P.F. thanks Q.ANT GmbH for remote access to their Native Processing Server, for technical support and
+for information on the photonic processor. P.F. acknowledges the Deutsche Forschungsgemeinschaft (DFG,
+German Research Foundation) under Germany’s Excellence Strategy for funding via the Excellence Cluster
+“3D Matter Made to Order” (EXC-2082/2-390761711). P.F. gratefully acknowledges the computing time made
+available on the high-performance computer HoreKa 2 at the National High-Performance Computing Center
+NHR@KIT. This center is jointly supported by the Federal Ministry of Research, Technology and Space and
+the state governments participating in the National High-Performance Computing (NHR) joint funding program
+(https://go-nhr.de/our-partners).
+Author contributions
+P.F. conceived and designed the study, developed the methodology and the software, carried out the investigation,
+the formal analysis and the validation, curated the data, prepared the figures, provided the resources, acquired
+the funding, supervised and administered the project, and wrote the manuscript.
+Competing interests
+P.F. declares no competing interests.
+References
+[1] Jörg Behler and Michele Parrinello.
+Generalized neural-network representation of high-dimensional
+potential-energy surfaces. Physical Review Letters, 98(14):146401, 2007. doi: 10.1103/physrevlett.98.1
+46401.
+[2] Albert P. Bartók, Mike C. Payne, Risi Kondor, and Gábor Csányi. Gaussian approximation potentials: The
+accuracy of quantum mechanics, without the electrons. Physical Review Letters, 104(13):136403, 2010.
+doi: 10.1103/physrevlett.104.136403.
+[3] J. S. Smith, O. Isayev, and A. E. Roitberg. ANI-1: an extensible neural network potential with DFT accuracy
+at force field computational cost. Chemical Science, 8(4):3192–3203, 2017. doi: 10.1039/c6sc05720a.
+18
+
+
+[4] Stefan Chmiela, Alexandre Tkatchenko, Huziel E. Sauceda, Igor Poltavsky, Kristof T. Schütt, and Klaus-
+Robert Müller. Machine learning of accurate energy-conserving molecular force fields. Science Advances,
+3(5):e1603015, 2017. doi: 10.1126/sciadv.1603015.
+[5] K. T. Schütt, H. E. Sauceda, P.-J. Kindermans, A. Tkatchenko, and K.-R. Müller. SchNet – a deep learning
+architecture for molecules and materials. The Journal of Chemical Physics, 148(24):241722, 2018. doi:
+10.1063/1.5019779.
+[6] Linfeng Zhang, Jiequn Han, Han Wang, Roberto Car, and Weinan E. Deep Potential molecular dynamics:
+A scalable model with the accuracy of quantum mechanics. Physical Review Letters, 120(14):143001,
+2018. doi: 10.1103/physrevlett.120.143001.
+[7] Simon Batzner, Albert Musaelian, Lixin Sun, Mario Geiger, Jonathan P. Mailoa, Mordechai Kornbluth,
+Nicola Molinari, Tess E. Smidt, and Boris Kozinsky. E(3)-equivariant graph neural networks for data-
+efficient and accurate interatomic potentials. Nature Communications, 13(1):2453, 2022. doi: 10.1038/s4
+1467-022-29939-5.
+[8] Ilyes Batatia, David P Kovacs, Gregor Simm, Christoph Ortner, and Gabor Csanyi. MACE: Higher order
+equivariant message passing neural networks for fast and accurate force fields. In Advances in Neural
+Information Processing Systems 35, pages 11423–11436, 2022. doi: 10.52202/068431-0830.
+[9] Oliver T. Unke, Stefan Chmiela, Huziel E. Sauceda, Michael Gastegger, Igor Poltavsky, Kristof T. Schütt,
+Alexandre Tkatchenko, and Klaus-Robert Müller. Machine learning force fields. Chemical Reviews, 121
+(16):10142–10186, 2021. doi: 10.1021/acs.chemrev.0c01111.
+[10] Pascal Friederich, Florian Häse, Jonny Proppe, and Alán Aspuru-Guzik. Machine-learned potentials for
+next-generation matter simulations. Nature Materials, 20(6):750–761, 2021. doi: 10.1038/s41563-020-0
+777-6.
+[11] Jingbai Li, Patrick Reiser, Benjamin R. Boswell, André Eberhard, Noah Z. Burns, Pascal Friederich,
+and Steven A. Lopez. Automatic discovery of photoisomerization mechanisms with nanosecond machine
+learning photodynamics simulations. Chemical Science, 12(14):5302–5314, 2021. doi: 10.1039/d0sc05
+610c.
+[12] Chi Chen and Shyue Ping Ong. A universal graph deep learning interatomic potential for the periodic
+table. Nature Computational Science, 2(11):718–728, 2022. doi: 10.1038/s43588-022-00349-3.
+[13] Ilyes Batatia, Philipp Benner, Yuan Chiang, Alin M. Elena, Dávid P. Kovács, Janosh Riebesell, Xavier R.
+Advincula, Mark Asta, Matthew Avaylon, William J. Baldwin, Fabian Berger, Noam Bernstein, Arghya
+Bhowmik, Filippo Bigi, Samuel M. Blau, Vlad Cărare, Michele Ceriotti, Sanggyu Chong, James P.
+Darby, Sandip De, Flaviano Della Pia, Volker L. Deringer, Rokas Elijošius, Zakariya El-Machachi,
+Edvin Fako, Fabio Falcioni, Andrea C. Ferrari, John L. A. Gardner, Mikołaj J. Gawkowski, Annalena
+Genreith-Schriever, Janine George, Rhys E. A. Goodall, Jonas Grandel, Clare P. Grey, Petr Grigorev,
+Shuang Han, Will Handley, Hendrik H. Heenen, Kersti Hermansson, Cheuk Hin Ho, Stephan Hofmann,
+Christian Holm, Jad Jaafar, Konstantin S. Jakob, Hyunwook Jung, Venkat Kapil, Aaron D. Kaplan, Nima
+Karimitari, James R. Kermode, Panagiotis Kourtis, Namu Kroupa, Jolla Kullgren, Matthew C. Kuner,
+Domantas Kuryla, Guoda Liepuoniute, Chen Lin, Johannes T. Margraf, Ioan-Bogdan Magdău, Angelos
+19
+
+
+Michaelides, J. Harry Moore, Aakash A. Naik, Samuel P. Niblett, Sam Walton Norwood, Niamh O’Neill,
+Christoph Ortner, Kristin A. Persson, Karsten Reuter, Andrew S. Rosen, Louise A. M. Rosset, Lars L.
+Schaaf, Christoph Schran, Benjamin X. Shi, Eric Sivonxay, Tamás K. Stenczel, Christopher Sutton, Viktor
+Svahn, Thomas D. Swinburne, Jules Tilly, Cas van der Oord, Santiago Vargas, Eszter Varga-Umbrich,
+Tejs Vegge, Martin Vondrák, Yangshuai Wang, William C. Witt, Thomas Wolf, Fabian Zills, and Gábor
+Csányi. A foundation model for atomistic materials chemistry. The Journal of Chemical Physics, 163(18):
+184110, 2025. doi: 10.1063/5.0297006.
+[14] Daniel S. Levine, Muhammed Shuaibi, Evan Walter Clark Spotte-Smith, Michael G. Taylor, Muhammad R.
+Hasyim, Kyle Michel, Ilyes Batatia, Gábor Csányi, Misko Dzamba, Peter Eastman, Nathan C. Frey,
+Xiang Fu, Vahe Gharakhanyan, Aditi S. Krishnapriyan, Joshua A. Rackers, Sanjeev Raja, Ammar Rizvi,
+Andrew S. Rosen, Zachary Ulissi, Santiago Vargas, C. Lawrence Zitnick, Samuel M. Blau, and Brandon M.
+Wood. The open molecules 2025 (OMol25) dataset, evaluations, and models. arXiv:2505.08762, 2025.
+[15] Aaron D. Kaplan, Runze Liu, Ji Qi, Tsz Wai Ko, Bowen Deng, Janosh Riebesell, Gerbrand Ceder,
+Kristin A. Persson, and Shyue Ping Ong. A foundational potential energy surface dataset for materials.
+arXiv:2503.04070, 2025.
+[16] Christoph Brunken, Olivier Peltre, Heloise Chomet, Lucien Walewski, Manus McAuliffe, Valentin
+Heyraud, Solal Attias, Martin Maarand, Yessine Khanfir, Edan Toledo, Fabio Falcioni, Marie Bluntzer,
+Silvia Acosta-Gutiérrez, and Jules Tilly. Machine learning interatomic potentials: library for efficient
+training, model development and simulation of molecular systems. arXiv:2505.22397, 2025.
+[17] M. Tuckerman, B. J. Berne, and G. J. Martyna. Reversible multiple time scale molecular dynamics. The
+Journal of Chemical Physics, 97(3):1990–2001, 1992. doi: 10.1063/1.463137.
+[18] K. Anton Feenstra, Berk Hess, and Herman J. C. Berendsen. Improving efficiency of large time-scale
+molecular dynamics simulations of hydrogen-rich systems. Journal of Computational Chemistry, 20(8):
+786–798, 1999. doi: 10.1002/(sici)1096-987x(199906)20:8<786::aid-jcc5>3.0.co;2-b.
+[19] Leon Klein, Andrew Y. K. Foong, Tor Erlend Fjelde, Bruno Mlodozeniec, Marc Brockschmidt, Sebastian
+Nowozin, Frank Noé, and Ryota Tomioka. Timewarp: Transferable acceleration of molecular dynamics
+by learning time-coarsened dynamics. In Advances in Neural Information Processing Systems 36, pages
+52863–52883, 2023. doi: 10.52202/075280-2300.
+[20] Filippo Bigi, Sanggyu Chong, Agustinus Kristiadi, and Michele Ceriotti. FlashMD: long-stride, universal
+prediction of molecular dynamics. In Advances in Neural Information Processing Systems 38, pages
+98379–98416, 2025. doi: 10.52202/085713-2961.
+[21] David E. Shaw, Martin M. Deneroff, Ron O. Dror, Jeffrey S. Kuskin, Richard H. Larson, John K. Salmon,
+Cliff Young, Brannon Batson, Kevin J. Bowers, Jack C. Chao, Michael P. Eastwood, Joseph Gagliardo,
+J. P. Grossman, C. Richard Ho, Douglas J. Ierardi, István Kolossváry, John L. Klepeis, Timothy Layman,
+Christine McLeavey, Mark A. Moraes, Rolf Mueller, Edward C. Priest, Yibing Shan, Jochen Spengler,
+Michael Theobald, Brian Towles, and Stanley C. Wang. Anton, a special-purpose machine for molecular
+dynamics simulation. Communications of the ACM, 51(7):91–97, 2008. doi: 10.1145/1364782.1364802.
+[22] Itta Ohmura, Gentaro Morimoto, Yousuke Ohno, Aki Hasegawa, and Makoto Taiji. MDGRAPE-4: a
+special-purpose computer system for molecular dynamics simulations. Philosophical Transactions of the
+20
+
+
+Royal Society A: Mathematical, Physical and Engineering Sciences, 372(2021):20130387, 2014. doi:
+10.1098/rsta.2013.0387.
+[23] David E. Shaw, Peter J. Adams, Asaph Azaria, Joseph A. Bank, Brannon Batson, Alistair Bell, Michael
+Bergdorf, Jhanvi Bhatt, J. Adam Butts, Timothy Correia, Robert M. Dirks, Ron O. Dror, Michael P. East-
+wood, Bruce Edwards, Amos Even, Peter Feldmann, Michael Fenn, Christopher H. Fenton, Anthony Forte,
+Joseph Gagliardo, Gennette Gill, Maria Gorlatova, Brian Greskamp, J.P. Grossman, Justin Gullingsrud,
+Anissa Harper, William Hasenplaugh, Mark Heily, Benjamin Colin Heshmat, Jeremy Hunt, Douglas J.
+Ierardi, Lev Iserovich, Bryan L. Jackson, Nick P. Johnson, Mollie M. Kirk, John L. Klepeis, Jeffrey S.
+Kuskin, Kenneth M. Mackenzie, Roy J. Mader, Richard McGowen, Adam McLaughlin, Mark A. Moraes,
+Mohamed H. Nasr, Lawrence J. Nociolo, Lief O’Donnell, Andrew Parker, Jon L. Peticolas, Goran Pocina,
+Cristian Predescu, Terry Quan, John K. Salmon, Carl Schwink, Keun Sup Shim, Naseer Siddique, Jochen
+Spengler, Tamas Szalay, Raymond Tabladillo, Reinhard Tartler, Andrew G. Taube, Michael Theobald,
+Brian Towles, William Vick, Stanley C. Wang, Michael Wazlowski, Madeleine J. Weingarten, John M.
+Williams, and Kevin A. Yuh. Anton 3: twenty microseconds of molecular dynamics simulation before
+lunch. In Proceedings of the International Conference for High Performance Computing, Networking,
+Storage and Analysis, pages 1–11, 2021. doi: 10.1145/3458817.3487397.
+[24] John E. Stone, James C. Phillips, Lydia Freddolino, David J. Hardy, Leonardo G. Trabuco, and Klaus Schul-
+ten. Accelerating molecular modeling applications with graphics processors. Journal of Computational
+Chemistry, 28(16):2618–2640, 2007. doi: 10.1002/jcc.20829.
+[25] Joshua A. Anderson, Chris D. Lorenz, and A. Travesset. General purpose molecular dynamics simulations
+fully implemented on graphics processing units. Journal of Computational Physics, 227(10):5342–5359,
+2008. doi: 10.1016/j.jcp.2008.01.047.
+[26] Mark S. Friedrichs, Peter Eastman, Vishal Vaidyanathan, Mike Houston, Scott Legrand, Adam L. Beberg,
+Daniel L. Ensign, Christopher M. Bruns, and Vijay S. Pande. Accelerating molecular dynamic simulation
+on graphics processing units. Journal of Computational Chemistry, 30(6):864–872, 2009. doi: 10.1002/
+jcc.21209.
+[27] Weile Jia, Han Wang, Mohan Chen, Denghui Lu, Lin Lin, Roberto Car, Weinan E, and Linfeng Zhang.
+Pushing the limit of molecular dynamics with Ab Initio accuracy to 100 million atoms with machine
+learning. In SC20: International Conference for High Performance Computing, Networking, Storage and
+Analysis, pages 1–14, 2020. doi: 10.1109/sc41405.2020.00009.
+[28] Albert Musaelian, Simon Batzner, Anders Johansson, Lixin Sun, Cameron J. Owen, Mordechai Kornbluth,
+and Boris Kozinsky. Learning local equivariant representations for large-scale atomistic dynamics. Nature
+Communications, 14(1):579, 2023. doi: 10.1038/s41467-023-36329-y.
+[29] Boris Kozinsky, Albert Musaelian, Anders Johansson, and Simon Batzner. Scaling the leading accuracy of
+deep equivariant models to biomolecular simulations of realistic size. In Proceedings of the International
+Conference for High Performance Computing, Networking, Storage and Analysis, pages 1–12, 2023. doi:
+10.1145/3581784.3627041.
+[30] Raul P. Pelaez, Guillem Simeon, Raimondas Galvelis, Antonio Mirarchi, Peter Eastman, Stefan Doerr,
+Philipp Thölke, Thomas E. Markland, and Gianni De Fabritiis. TorchMD-Net 2.0: Fast neural network
+21
+
+
+potentials for molecular simulations. Journal of Chemical Theory and Computation, 20(10):4076–4087,
+2024. doi: 10.1021/acs.jctc.4c00253.
+[31] Yichen Shen, Nicholas C. Harris, Scott Skirlo, Mihika Prabhu, Tom Baehr-Jones, Michael Hochberg,
+Xin Sun, Shijie Zhao, Hugo Larochelle, Dirk Englund, and Marin Soljačić. Deep learning with coherent
+nanophotonic circuits. Nature Photonics, 11(7):441–446, 2017. doi: 10.1038/nphoton.2017.93.
+[32] J. Feldmann, N. Youngblood, M. Karpov, H. Gehring, X. Li, M. Stappers, M. Le Gallo, X. Fu,
+A. Lukashchuk, A. S. Raja, J. Liu, C. D. Wright, A. Sebastian, T. J. Kippenberg, W. H. P. Pernice,
+and H. Bhaskaran. Parallel convolutional processing using an integrated photonic tensor core. Nature,
+589(7840):52–58, 2021. doi: 10.1038/s41586-020-03070-1.
+[33] Xingyuan Xu, Mengxi Tan, Bill Corcoran, Jiayang Wu, Andreas Boes, Thach G. Nguyen, Sai T. Chu,
+Brent E. Little, Damien G. Hicks, Roberto Morandotti, Arnan Mitchell, and David J. Moss. 11 TOPS
+photonic convolutional accelerator for optical neural networks. Nature, 589(7840):44–51, 2021. doi:
+10.1038/s41586-020-03063-0.
+[34] Gordon Wetzstein, Aydogan Ozcan, Sylvain Gigan, Shanhui Fan, Dirk Englund, Marin Soljačić, Cornelia
+Denz, David A. B. Miller, and Demetri Psaltis. Inference in artificial intelligence with deep optics and
+photonics. Nature, 588(7836):39–47, 2020. doi: 10.1038/s41586-020-2973-6.
+[35] Bhavin J. Shastri, Alexander N. Tait, T. Ferreira de Lima, Wolfram H. P. Pernice, Harish Bhaskaran, C. D.
+Wright, and Paul R. Prucnal. Photonics for artificial intelligence and neuromorphic computing. Nature
+Photonics, 15(2):102–114, 2021. doi: 10.1038/s41566-020-00754-y.
+[36] Peter L. McMahon. The physics of optical computing. Nature Reviews Physics, 5(12):717–734, 2023.
+doi: 10.1038/s42254-023-00645-5.
+[37] Xing Lin, Yair Rivenson, Nezih T. Yardimci, Muhammed Veli, Yi Luo, Mona Jarrahi, and Aydogan Ozcan.
+All-optical machine learning using diffractive deep neural networks. Science, 361(6406):1004–1008, 2018.
+doi: 10.1126/science.aat8084.
+[38] Farshid Ashtiani, Alexander J. Geers, and Firooz Aflatouni. An on-chip photonic deep neural network for
+image classification. Nature, 606(7914):501–506, 2022. doi: 10.1038/s41586-022-04714-0.
+[39] Yitong Chen, Maimaiti Nazhamaiti, Han Xu, Yao Meng, Tiankuang Zhou, Guangpu Li, Jingtao Fan,
+Qi Wei, Jiamin Wu, Fei Qiao, Lu Fang, and Qionghai Dai. All-analog photoelectronic chip for high-speed
+vision tasks. Nature, 623(7985):48–57, 2023. doi: 10.1038/s41586-023-06558-8.
+[40] Zhihao Xu, Tiankuang Zhou, Muzhou Ma, ChenChen Deng, Qionghai Dai, and Lu Fang. Large-scale
+photonic chiplet Taichi empowers 160-TOPS/W artificial general intelligence. Science, 384(6692):202–
+209, 2024. doi: 10.1126/science.adl1203.
+[41] J. Feldmann, N. Youngblood, C. D. Wright, H. Bhaskaran, and W. H. P. Pernice. All-optical spiking
+neurosynaptic networks with self-learning capabilities. Nature, 569(7755):208–214, 2019. doi: 10.1038/
+s41586-019-1157-8.
+[42] Sunil Pai, Zhanghao Sun, Tyler W. Hughes, Taewon Park, Ben Bartlett, Ian A. D. Williamson, Momchil
+Minkov, Maziyar Milanizadeh, Nathnael Abebe, Francesco Morichetti, Andrea Melloni, Shanhui Fan,
+22
+
+
+Olav Solgaard, and David A. B. Miller. Experimentally realized in situ backpropagation for deep learning
+in photonic neural networks. Science, 380(6643):398–404, 2023. doi: 10.1126/science.ade8450.
+[43] Sufi R. Ahmed, Reza Baghdadi, Mikhail Bernadskiy, Nate Bowman, Ryan Braid, Jim Carr, Chen Chen,
+Pietro Ciccarella, Matthew Cole, John Cooke, Kishor Desai, Carlos Dorta, Jonathan Elmhurst, Bryce
+Gardiner, Elliot Greenwald, Shashank Gupta, Parry Husbands, Brian Jones, Anthony Kopa, Ho John Lee,
+Arulselvan Madhavan, Adam Mendrela, Nicholas Moore, Lakshmi Nair, Aditya Om, Subie Patel, Rutayan
+Patro, Rob Pellowski, Esha Radhakrishnani, Sandeep Sane, Nicholas Sarkis, Joe Stadolnik, Mykhailo
+Tymchenko, Gongyu Wang, Kurt Winikka, Alexandra Wleklinski, Josh Zelman, Richard Ho, Ritesh Jain,
+Ayon Basumallik, Darius Bunandar, and Nicholas C. Harris. Universal photonic artificial intelligence
+acceleration. Nature, 640(8058):368–374, 2025. doi: 10.1038/s41586-025-08854-x.
+[44] Peter L. McMahon, Alireza Marandi, Yoshitaka Haribara, Ryan Hamerly, Carsten Langrock, Shuhei
+Tamate, Takahiro Inagaki, Hiroki Takesue, Shoko Utsunomiya, Kazuyuki Aihara, Robert L. Byer, M. M.
+Fejer, Hideo Mabuchi, and Yoshihisa Yamamoto. A fully programmable 100-spin coherent Ising machine
+with all-to-all connections. Science, 354(6312):614–617, 2016. doi: 10.1126/science.aah5178.
+[45] Takahiro Inagaki, Yoshitaka Haribara, Koji Igarashi, Tomohiro Sonobe, Shuhei Tamate, Toshimori Honjo,
+Alireza Marandi, Peter L. McMahon, Takeshi Umeki, Koji Enbutsu, Osamu Tadanaga, Hirokazu Take-
+nouchi, Kazuyuki Aihara, Ken-ichi Kawarabayashi, Kyo Inoue, Shoko Utsunomiya, and Hiroki Takesue.
+A coherent Ising machine for 2000-node optimization problems. Science, 354(6312):603–606, 2016. doi:
+10.1126/science.aah4243.
+[46] Shiyue Hua, Erwan Divita, Shanshan Yu, Bo Peng, Charles Roques-Carmes, Zhan Su, Zhang Chen, Yanfei
+Bai, Jinghui Zou, Yunpeng Zhu, Yelong Xu, Cheng-kuan Lu, Yuemiao Di, Hui Chen, Lushan Jiang, Lijie
+Wang, Longwu Ou, Chaohong Zhang, Junjie Chen, Wen Zhang, Hongyan Zhu, Weijun Kuang, Long
+Wang, Huaiyu Meng, Maurice Steinman, and Yichen Shen. An integrated large-scale photonic accelerator
+with ultralow latency. Nature, 640(8058):361–367, 2025. doi: 10.1038/s41586-025-08786-6.
+[47] Q.ANT GmbH.
+Q.ANT launches first commercial photonic processor – for energy-efficient high-
+performance computing and real-time AI applications.
+Press release, 19 November 2024, https:
+//qant.com/press-releases/q-ant-launches-first-commercial-photonic-processor-f
+or-energy-efficient-high-performance-computing-and-real-time-ai-applications/,
+2024. Accessed 15 November 2026.
+[48] Hui Zhang, Jonathan Wei Zhong Lau, Lingxiao Wan, Liang Shi, Yuzhi Shi, Hong Cai, Xianshu Luo,
+Guo-Qiang Lo, Chee-Kong Lee, Leong Chuan Kwek, and Ai Qun Liu. Molecular property prediction
+with photonic chip-based machine learning. Laser & Photonics Reviews, 17(3):2200698, 2022. doi:
+10.1002/lpor.202200698.
+[49] Pinghui Mo, Chang Li, Dan Zhao, Yujia Zhang, Mengchao Shi, Junhua Li, and Jie Liu.
+Accurate
+and efficient molecular dynamics based on machine learning and non von neumann architecture. npj
+Computational Materials, 8(1):107, 2022. doi: 10.1038/s41524-022-00773-z.
+[50] Kylee Santos, Stan Moore, Tomas Oppelstrup, Amirali Sharifian, Ilya Sharapov, Aidan Thompson,
+Delyan Z. Kalchev, Danny Perez, Robert Schreiber, Scott Pakin, Edgar A. Leon, James H. Laros, Michael
+James, and Sivasankaran Rajamanickam. Breaking the molecular dynamics timescale barrier using a
+23
+
+
+wafer-scale system. In SC24: International Conference for High Performance Computing, Networking,
+Storage and Analysis, pages 1–13, 2024. doi: 10.1109/sc41406.2024.00014.
+[51] Florian R. Krajewski and Michele Parrinello. Linear scaling electronic structure calculations and accurate
+statistical mechanics sampling with noisy forces. Physical Review B, 73(4):041105, 2006. doi: 10.1103/
+physrevb.73.041105.
+[52] Claudio Attaccalite and Sandro Sorella. Stable liquid hydrogen at high pressure by a novel Ab Initio
+molecular-dynamics calculation. Physical Review Letters, 100(11):114501, 2008. doi: 10.1103/physrevl
+ett.100.114501.
+[53] Ali Rahimi and Benjamin Recht. Random features for large-scale kernel machines. In Advances in Neural
+Information Processing Systems 20, 2007. URL https://proceedings.neurips.cc/paper_files
+/paper/2007/hash/013a006f03dbc5392effeb8f18fda755-Abstract.html.
+[54] Dominik Marx, Mark E. Tuckerman, Jürg Hutter, and Michele Parrinello. The nature of the hydrated
+excess proton in water. Nature, 397(6720):601–604, 1999. doi: 10.1038/17579.
+[55] Hans-Jörg Deiseroth, Shiao-Tong Kong, Hellmut Eckert, Julia Vannahme, Christof Reiner, Torsten Zaiß,
+and Marc Schlosser. Li6PS5X: A class of crystalline Li-rich solids with an unusually high Li+ mobility.
+Angewandte Chemie International Edition, 47(4):755–758, 2008. doi: 10.1002/anie.200703900.
+[56] Albert P. Bartók, Risi Kondor, and Gábor Csányi. On representing chemical environments. Physical
+Review B, 87(18):184115, 2013. doi: 10.1103/physrevb.87.184115.
+[57] Chen Zhou, Marlen Neubert, Yuri Koide, Yumeng Zhang, Van-Quan Vuong, Tobias Schlöder, Stefanie
+Dehnen, and Pascal Friederich. PAL – parallel active learning for machine-learned potentials. Digital
+Discovery, 4(7):1901–1911, 2025. doi: 10.1039/d5dd00073d.
+[58] Malte J. Rasch, Charles Mackin, Manuel Le Gallo, An Chen, Andrea Fasoli, Frédéric Odermatt, Ning
+Li, S. R. Nandakumar, Pritish Narayanan, Hsinyu Tsai, Geoffrey W. Burr, Abu Sebastian, and Vijay
+Narayanan. Hardware-aware training for large-scale and diverse deep learning inference workloads using
+in-memory computing-based accelerators. Nature Communications, 14(1):5282, 2023. doi: 10.1038/s4
+1467-023-40770-4.
+[59] Ryan Hamerly, Liane Bernstein, Alexander Sludds, Marin Soljačić, and Dirk Englund. Large-scale optical
+neural networks based on photoelectric multiplication. Physical Review X, 9(2):021032, 2019. doi:
+10.1103/physrevx.9.021032.
+[60] Narbe Mardirossian and Martin Head-Gordon. 𝜔b97m-v: A combinatorially optimized, range-separated
+hybrid, meta-GGA density functional with VV10 nonlocal correlation. The Journal of Chemical Physics,
+144(21):214110, 2016. doi: 10.1063/1.4952647.
+[61] Florian Weigend and Reinhart Ahlrichs. Balanced basis sets of split valence, triple zeta valence and
+quadruple zeta valence quality for H to Rn: Design and assessment of accuracy. Physical Chemistry
+Chemical Physics, 7(18):3297, 2005. doi: 10.1039/b508541a.
+[62] K. Yamaguchi, F. Jensen, A. Dorigo, and K.N. Houk. A spin correction procedure for unrestricted Hartree-
+Fock and Møller-Plesset wavefunctions for singlet diradicals and polyradicals. Chemical Physics Letters,
+149(5-6):537–542, 1988. doi: 10.1016/0009-2614(88)80378-6.
+24
+
+
+[63] Benedict Leimkuhler and Charles Matthews. Robust and efficient configurational molecular sampling via
+Langevin dynamics. The Journal of Chemical Physics, 138(17):174102, 2013. doi: 10.1063/1.4802990.
+[64] Ask Hjorth Larsen, Jens Jørgen Mortensen, Jakob Blomqvist, Ivano E Castelli, Rune Christensen, Marcin
+Dułak, Jesper Friis, Michael N Groves, Bjørk Hammer, Cory Hargus, Eric D Hermes, Paul C Jennings,
+Peter Bjerre Jensen, James Kermode, John R Kitchin, Esben Leonhard Kolsbjerg, Joseph Kubal, Kristen
+Kaasbjerg, Steen Lysgaard, Jón Bergmann Maronsson, Tristan Maxson, Thomas Olsen, Lars Pastewka,
+Andrew Peterson, Carsten Rostgaard, Jakob Schiøtz, Ole Schütt, Mikkel Strange, Kristian S Thygesen, Tejs
+Vegge, Lasse Vilhelmsen, Michael Walter, Zhenhua Zeng, and Karsten W Jacobsen. The atomic simulation
+environment—a Python library for working with atoms. Journal of Physics: Condensed Matter, 29(27):
+273002, 2017. doi: 10.1088/1361-648x/aa680e.
+[65] Shankar Kumar, John M. Rosenberg, Djamal Bouzida, Robert H. Swendsen, and Peter A. Kollman. The
+weighted histogram analysis method for free-energy calculations on biomolecules. I. the method. Journal
+of Computational Chemistry, 13(8):1011–1021, 1992. doi: 10.1002/jcc.540130812.
+[66] G.M. Torrie and J.P. Valleau. Nonphysical sampling distributions in Monte Carlo free-energy estimation:
+Umbrella sampling. Journal of Computational Physics, 23(2):187–199, 1977. doi: 10.1016/0021-999
+1(77)90121-8.
+25
+
+
+Supplementary Information
+Machine-learned molecular dynamics on a photonic processor
+Pascal Friederich
+Contents
+Supplementary Table 1: names used in this work
+1
+Supplementary Note 1: characterization of the photonic processor
+1
+Supplementary Note 2: students, distillation and validation
+2
+Supplementary Note 3: tolerance sweeps
+4
+Supplementary Note 4: non-conservative hardware error with a global descriptor
+4
+Supplementary Note 5: photonic nonlinearity
+5
+Supplementary Note 6: long-stride integration with emulated hardware error
+6
+Supplementary Note 7: integrator
+7
+Supplementary Note 8: speed, energy and cost model
+8
+Supplementary Table 1: names used in this work
+Supplementary Note 1: characterization of the photonic processor
+Device and access. Q.ANT Native Processing Server, FPGA 3.0.275-6, firmware 2.0.1, with one multiply and
+one nonlinear channel at 1 GHz. Driver and toolkit 2.4.0 for the error characterization, driver 2.4.3 with toolkit
+2.4.1 for the timing (Methods). All benchmarks used random inputs in bfloat16 and compared with the exact
+product of the bfloat16-rounded inputs.
+Matrix products. The rms error was 0.94–0.98 % of the output standard deviation for input lengths 𝐾= 16–
+2048 and 𝑁= 64–1024 outputs (6.7 effective bits relative to the standard deviation), split into the common
+gain (Fig. 1c of the main text), a systematic part of 0.80–0.81 % without the gain and a random part of 0.38 %
+(Fig. 1d of the main text). Relative to the full scale Í
+𝑘|𝑤𝑘𝑥𝑘|, the error falls as 1/
+√
+𝐾(0.31 % at 𝐾= 16,
+0.03 % at 𝐾= 2048), about 6 times the bfloat16 rounding floor. Scaling inputs or weights by 2−12 to 24 left
+the relative error and its pattern unchanged (correlation 0.98, the repeatability ceiling 0.98), and rows of very
+different scale in one call kept their own relative accuracy, so the error is normalized per input vector and per
+weight row. Outliers raised the error of the whole vector (one element of size 1 among elements of size 1/64:
+about 9 times), and sparse inputs with 10 % non-zero elements reached 6.15 bits.
+The systematic part is not a fixed error of the weights. Effective weights measured with one-hot inputs
+had a 0.78 % error but did not predict the error for random inputs. The result was nonlinear in the input
+(𝑦(x1 +x2) −𝑦(x1) −𝑦(x2) reached 0.093 % of full scale, against a systematic error of 0.080 %). The systematic
+1
+
+
+error changed when the summation order along 𝐾was permuted (correlation 0.62), but not with the output row
+(0.99) or the weight upload (0.99), and a per-output gain and offset removed only 12 % of it. Its level stayed at
+0.076–0.081 % of full scale over 25 minutes and 8 calibrations, with the same pattern. The common gain was
+−0.41 % in the benchmark of Fig. 1c and −0.31 to −0.39 % in the 258 gain measurements at the start of the
+run segments of MD on the photonic processor reported in the main text. These measurements used the weight
+matrices 𝑊1 and 𝑊2 of the students, and the gains of the individual matrices differed repeatably, with a standard
+deviation of 0.03 % (median over segments).
+Periodic nonlinearity. The nonlinearity is a cosine with odd harmonics: over 21 calibration states, the
+fundamental amplitude was 1.000 ± 0.010 and the third, fifth and seventh harmonics 2.6 ± 0.6, 2.2 ± 0.4 and
+0.9 ± 0.3 %, strongly correlated with each other. Its shape stayed constant between calibrations and changed at
+each one. Calibrations ran at the first call of a process and at the first call after 180 s (every 190 s in a continuous
+run). The noise was 1.6 % of the amplitude. Between successive calibration states of the 25-minute run, the
+curve rescaled to unit amplitude changed by 0.2–1.7 % rms and its derivative, which enters the forces, by 2–8 %
+of its rms value.
+Timing and power. A call with few inputs took 0.25–1.0 ms with weights resident on the photonic processor
+(0.55 ms for one row of a 256 × 256 product with the weights sent with the call). From the time against the
+number of rows, the fixed time of a product call was 0.24 ms (Fig. 1f of the main text). Transferring the inputs of
+a product with 16 rows of 256 from the CPU to the photonic processor took 0.08 ms, and transferring its outputs
+back took 0.08 ms. A call that switched the photonic processor between products and the periodic nonlinearity
+took 23–25 ms. Large products ran at 0.5 × 109 MAC s−1. The manufacturer gives an optical throughput of 4
+giga operations per second for a photonic processor with eight active channels, that is, 0.5 × 109 multiplications
+per second and channel as measured here. A calibration made one call take 0.4–0.7 s longer. The photonic
+processor drew 87 W idle and 89 W under load (sensor on its 12 V supply rail).
+Faults. In 239 hours of MD with 22.5 million calls, the toolkit reported three failed calls and returned one
+non-finite result, all before we added automatic repetition. The affected segments were continued from the last
+saved state. With repetition (up to three times), no fault occurred in the remaining 9.2 million calls.
+Emulator.
+𝑦= (1 + 𝑔) x𝑊⊤+ 𝑆(𝜎𝑠𝜉+ 𝜎𝑟𝜂) with 𝑆= ∥x∥∥w 𝑗∥/
+√
+𝐾, 𝑔= −0.41 %, 𝜎𝑠= 0.80 %,
+𝜎𝑟= 0.38 %, 𝜉a deterministic pseudo-random function of input vector and weight row and 𝜂fresh Gaussian
+noise. Rerunning the benchmarks with the emulator reproduced 94 % of 139 error statistics of the hardware
+within 10 %, including tests not used for fitting. It underestimates the error for sparse inputs (1.4 times) and the
+persistence of the error under permutation (correlation 0.23 against 0.62).
+Supplementary Note 2: students, distillation and validation
+Architecture and training. The students follow the energy expression of Fig. 1b, with element-specific weights,
+ℎ= 1024 cosines per layer, a skip readout a1 from the first layer, small initial second-layer weights and a learning
+rate scaled per layer. Without these, two-layer cosine networks diverged. Training sets held 7 741 (cluster),
+12 969 (electrolyte) and 47 790 (reaction) configurations, with validation sets of 100, 450 and 6120.
+Active learning. The committee loop (Methods) ran 7 rounds for the cluster and 12 for the electrolyte, each
+with 32 MD runs of 10 and 20 ps. It labelled 4 480 and 7 469 configurations. Over the rounds, the median
+spread of committee forces along the committee trajectories fell from 666 to 85 meV Å−1 (cluster) and from 194
+to 96 meV Å−1 (electrolyte), and the committee’s mean force error on held-out teacher MD from 122 to 67 and
+from 118 to 73 meV Å−1. Atoms closer than 0.6 Å occurred in 0 of 224 cluster runs and 4 of 384 electrolyte
+2
+
+
+runs. The training set of the cluster student contains all committee rounds and a further round targeted at proton
+sharing (see proton hopping below).
+Projection. Projections without whitening were essential for full matrix offload. On the photonic processor,
+a whitened projection raised the added force error of a one-layer cluster student from 16.1 meV Å−1 with network-
+only offload to 100.1 meV Å−1 with full matrix offload (6 times), because it stretches some directions by large
+factors. With plain principal components, the increase was 1.1–1.2 times (two-layer student 16.2 to 19.6,
+one-layer student 24.2 to 27.6 meV Å−1).
+Accuracy. Force errors against the teachers on held-out frames were 53.4 meV Å−1 (6.5 % of the teacher’s
+rms force) for the two-layer and 69.3 for the one-layer cluster student, 27.2 and 31.6 for the electrolyte students,
+and 22.7 and 32.9 for the reaction students. On the validation sets of training, a multilayer perceptron on the
+same descriptor reached 36–42 meV Å−1 for the cluster over two seeds (two-layer cosine students 53–59 over
+four seeds) and 33 meV Å−1 for the electrolyte (33). For the reaction, it was less accurate than the cosine student
+(64 against 42 meV Å−1 on an earlier data set).
+Accuracy and sensitivity to hardware error. A two-layer cluster student trained on all committee rounds
+and a round targeted at proton sharing was more accurate than a student trained on the first committee round
+only (force error against the teacher 53.4 and 67.2 meV Å−1), but the photonic processor added more error to
+its forces: 16.2 instead of 12.0 meV Å−1 with network-only offload and 19.6 instead of 16.7 meV Å−1 with full
+matrix offload. The emulated device gave the same ordering (50 and 30 meV Å−1). The norm of the readout
+weights of the more accurate student was 1.6 times larger for both elements, so the same relative error of the
+matrix products produces a larger error of energies and forces.
+Validation against the teachers (BAOAB). Cluster at 300 K: O–O distribution difference 0.008 (half L1),
+O–O coordination 2.71 (teacher 2.78), proton hops 1.19 per ps (teacher 1.12), temperature 297.6 and 296.8 K.
+Electrolyte at 600 K: Li–S distribution difference 0.003, below the differences between single runs and their
+mean (0.004–0.006), and 𝐷Li = (3.0 ± 0.1) × 10−6 against (3.2 ± 0.2) × 10−6 cm2 s−1. At 900 K: 0.003 and
+(9.8 ± 0.7) × 10−6 against (9.8 ± 0.9) × 10−6 cm2 s−1. These diffusion coefficients are slopes of the lithium
+mean-squared displacement between 2 and 48 ps of the 100-ps runs. At 600 K the mean-squared displacement
+is not yet linear over this range: fitted from 16 ps, the same runs give 1.7×10−6 cm2 s−1, and windows of
+the length of a run on the photonic processor, fitted between 2 and 16 ps as in Fig. 4d of the main text, give
+6.7×10−6 cm2 s−1 (at 900 K 8.8 and 14.1×10−6 cm2 s−1). Student and teacher, and photonic processor and
+CPU, are therefore compared at equal lag times. Reaction at 500 K: torsion profile 7.8 meV rms (0.6 combined
+standard errors), profile of the ring-closing reaction 5.7 meV rms (2.1). Both profiles pool independent runs per
+window (nine for the student, eight for the teacher along the torsion, Methods). Beyond 160°, single runs stayed
+in either a twisted or a planar form of the E isomer, and the profiles of single runs differed there by up to 152
+(student) and 304 meV (teacher).
+Proton hopping of the cluster student. An earlier cluster student, trained on the first committee round
+only, hopped protons faster than its teacher, on the CPU (1.51 against 1.12 per ps) and on the photonic processor
+alike (1.51 per ps). Teacher and student trajectories were stored and analysed in the same way (one frame every
+10 fs, hops counted after five frames). The earlier student spent more time in configurations in which the excess
+proton is shared between two oxygen atoms (sharing coordinate below 0.1 Å: fraction 0.103 against 0.083 for
+the teacher). This lowers the free energy of the shared configuration by about 7 meV (0.3 𝑘B𝑇), which raises the
+hop rate by a factor of exp(Δ𝐹/𝑘B𝑇) ≈1.33, as observed. A free-energy change of this size lies far below the
+student’s energy error on the same frames, and its force error on the shared proton (87–99 meV Å−1) was larger
+than the average (67 meV Å−1). Students trained with frames from teacher MD, with all 7 committee rounds,
+or with both, still hopped at 1.26–1.42 per ps. A round targeted at proton sharing therefore drew configurations
+3
+
+
+from 32 CPU runs of 50 ps of such students. From each run, a committee of six two-layer students selected the 10
+configurations with the largest spread of committee forces, the six with the largest spread among configurations
+with a shared proton and two random ones, which the teacher labelled (576 configurations). With these labels
+added to all committee rounds, students of four seeds hopped at 1.09–1.26 per ps (8 CPU runs of 50 ps each).
+The cluster student of the paper is the seed with the lowest validation error (53 meV Å−1). It hops at 1.19 ± 0.05
+per ps on the CPU and 1.24 ± 0.12 on the photonic processor, against 1.12 ± 0.08 for the teacher, and shares the
+proton as often as the teacher (fraction 0.084). A one-layer student trained on the first committee round hops
+at 1.23 per ps, but with a too compact solvation shell (O–O coordination 2.93), so the hop rate is a sensitive
+measure of small differences between students.
+Further observables of the cluster on the photonic processor.
+Besides the temperature, the O–O
+distribution, the O–O coordination number and the hop rate (main text), we compared the O–H distribution
+(difference 0.0056, permutation 𝑝= 0.62), the mean sharing coordinate of the excess proton (0.320 against
+0.320 Å), the Zundel fraction (0.082 against 0.084), the width of the distribution of the kinetic temperature (30.3
+against 30.4 K) and the radial position of the hydronium. Of these nine observables, only the radial position
+deviated. On the photonic processor, the four runs gave 0.56, 0.57, 0.84 and 0.64, against a mean of 0.78 and
+a 2.5th percentile of 0.61 for CPU windows of the same length (𝑝= 0.001 for the mean of the four runs, 0.01
+after multiplying by the number of observables). The teacher gave 0.80.
+Supplementary Note 3: tolerance sweeps
+Each level was run four times (cluster 50 ps at 300 K, electrolyte 100 ps at 600 K) and compared with 16 and
+8 CPU runs. A level counted as tolerated if the temperature changed by at most 3 K and the structure stayed
+within its statistical band (O–O coordination number within two combined standard errors, Li–S distribution
+difference below that of the most distant single CPU run). The tolerance limit is the largest level below the onset
+of persistent failure. Supplementary Table 2 lists the limits and the force errors they add. The one-layer students
+tolerate lower levels of most error types (Supplementary Fig. 1). The one-layer cluster student was trained on
+the first committee round only.
+Supplementary Note 4: non-conservative hardware error with a global descrip-
+tor
+With full matrix offload, the reaction increased the temperature by +9.7 ± 1.2 K under the thermostat, while
+network-only offload and the local descriptors did not (energy drifts of the cluster and the electrolyte on the
+photonic processor corresponded to at most 1.2 K). Energy-drift tests of 24 molecules (1.4 ps) gave 11.9 ± 0.8 K
+with full matrix offload and 0.9 ± 0.1 K with network-only offload (Supplementary Fig. 2a). Emulated errors
+of similar static size heated less: 1 % random noise (61 meV Å−1) 3.5 K, 1 % fixed weight error (56 meV Å−1)
+5.6 K, 9-bit fixed point (46 meV Å−1) 2.6 K.
+The 861 outputs of the transposed projection, the derivatives with respect to the inverse distances, carry errors
+of similar absolute size, and the chain rule weights them by 1/𝑟2
+𝑖𝑗. Splitting the 140 pairs below 2.6 Å to the CPU
+for 𝑃⊤reduced the photonic processor’s added error from 58.7 to 31.2 meV Å−1, splitting both 𝑃and 𝑃⊤to 29.5,
+and the 180 pairs below 3.0 Å to 25.8 meV Å−1 (systematic 20.9, random 15.2, Supplementary Fig. 2c). Input
+rotation (26.7 meV Å−1 with the 2.6 Å split) and permutation averaging over four calls (49.3 without the split)
+added little, because the systematic error persists under reordering (correlation 0.62 after permutation). Repeat
+4
+
+
+−50
+−5
+0
+5
+50
+temperature shift (K)
+H +(H2O)21
+a
+−50
+−5
+0
+5
+50
+temperature shift (K)
+Li6PS5Cl, 600 K
+b
+101
+102
+added force error (meV Å−1)
+−0.6
+−0.4
+−0.2
+0.0
+0.2
+change of O–O coordination number
+c
+random noise
+fixed weight error
+fixed point
+common gain
+101
+102
+added force error (meV Å−1)
+10−3
+10−2
+10−1
+Li–S distribution change (half L1)
+d
+Supplementary Fig. 1 Tolerance curves of the one-layer students (full matrix offload, BAOAB). Encodings as in
+Fig. 5a–d of the main text, without points of the photonic processor. Dotted vertical lines, the one-layer students’ errors
+against their teachers (69.3 and 31.6 meV Å−1).
+averaging removes only the random part (54.8). With the split, the energy drift corresponded to 1.4 ± 0.2 K and
+the thermostat excess to +1.4 ± 0.1 K, and the profiles differed from those of the CPU reference by 1.5 (forming
+C–C distance) and 12 meV rms (torsion), with nine runs per window on the photonic processor and on the CPU,
+paired by their random numbers.
+Supplementary Note 5: photonic nonlinearity
+Using the periodic nonlinearity of the photonic processor as activation function added 123–130 meV Å−1 to the
+one-layer cluster student (two sessions), almost all systematic, because the shape of the nonlinearity changes
+at each calibration. Combining 𝑀phase-shifted copies with fixed weights cancels the odd harmonics: with
+𝑀= 6, the added error fell to 50–51 meV Å−1 (systematic 40.7, random 30.2, Supplementary Fig. 3a). For the
+two-layer cluster student with full matrix offload, the photonic nonlinearity added 93.3 and the phase-averaged
+photonic nonlinearity 42.0 meV Å−1, against 19.4 with CPU cosines (Supplementary Fig. 3b).
+An 8-hour
+BAOAB run of the one-layer student with the phase-averaged photonic nonlinearity (network-only offload,
+70 ps, 165 ms per step) increased the temperature by +4.3 ± 1.3 K against 16 CPU runs of the same student,
+mostly in the hydrogen atoms (+7.3 K, oxygen −1.8 K). The O–O distribution (difference 0.012, permutation
+𝑝= 0.19), the hop rate (1.50 against 1.27 per ps, 𝑝= 0.27) and the O–O coordination number (2.77 against
+2.70, 𝑝= 0.06) stayed within statistics. An 8-hour BAOAB run of the two-layer student with full matrix offload
+and the phase-averaged photonic nonlinearity (21 ps, 558 ms per step) ran −0.9 ± 1.8 K against 16 CPU runs
+of the same student (hydrogen −0.9 K, oxygen −3.6 K). The O–O distribution (difference 0.014, 𝑝= 0.95), the
+hop rate (1.22 against 1.19 per ps, 𝑝= 0.99) and the O–O coordination number (2.80 against 2.71, 𝑝= 0.30)
+stayed within statistics, which for three blocks of 6 ps is a weak test. The residual shape error of the photonic
+nonlinearity therefore heated the light atoms of the one-layer student, whose added error was larger, and caused
+5
+
+
+0
+20
+40
+60
+added force error (meV Å−1)
+0
+2
+4
+6
+8
+10
+12
+14
+heating from energy drift (K)
+a
+random noise 1 %
+fixed weights 1 %
+fixed point 9 bits
+processor, network-only
+processor, full matrix
+processor, full + split
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+heating from energy drift (K)
+−4
+−2
+0
+2
+4
+6
+8
+10
+12
+14
+excess under the thermostat (K)
+b
+full
+matrix
+P > split
+2.6 Å
+both split
+2.6 Å
+both split
+3.0 Å
+network-
+only
+0
+10
+20
+30
+40
+50
+60
+added force error (meV Å−1)
+student vs teacher
+c
+Supplementary Fig. 2 Non-conservative hardware error in the reaction and its mitigation (two-layer student). a,
+Heating implied by the energy drift without thermostat (24 molecules, 1.4 ps), expressed as the excess temperature that
+a Langevin thermostat with 0.01 fs−1 friction would hold, against the static added force error: emulated random noise
+(circle), fixed weight error (square) and fixed point (triangle) with full matrix offload, and the photonic processor with
+network-only offload (orange circle), full matrix offload (star) and full matrix offload with the short-pair split (diamond).
+Error bars, standard error over molecules. b, Temperature excess observed under the thermostat (umbrella sampling, same
+random numbers as the CPU reference, block standard errors) against the heating from the energy drift. Dashed line,
+equality. Network-only offload has no thermostatted run. c, Added force error of the photonic processor (gain-corrected,
+1000 test frames) for full matrix offload, splits of the short pairs and network-only offload. Dotted line, the student’s error
+against the teacher.
+no temperature shift beyond the statistical uncertainty for the two-layer student.
+Supplementary Note 6: long-stride integration with emulated hardware error
+Setup. FlashMD (model pet-omatpes-v2, trained on MATPES-r2SCAN data, the level of the electrolyte teacher)
+at a 16 fs stride for Li6PS5Cl (52 atoms) at 600 K, 100 ps per run with FlashMD’s Langevin thermostat (100 fs
+time constant), exact (8 runs) and with errors on all 72 dense weight matrices (47.6 million weights): random
+noise redrawn before every stride, fixed weight errors, common gain and the photonic processor’s measured
+error mix (fixed 0.8 % and random 0.4 %, gain calibrated out), on the same scale as the student sweeps, with 4–8
+runs per level. Because the network is compiled, errors were applied to the weights, and fixed-point arithmetic
+could not be emulated.
+Exact FlashMD against the teacher. Temperature 598.3 against 599.7 K, lithium diffusion coefficient 2.85
+against 3.24×10−6 cm2 s−1 (−12 %), Li–S distribution difference 0.008 (single exact runs against their mean
+0.004). All changes below are relative to exact FlashMD, and uncertainties are standard errors over runs.
+Random error. Temperature shifts of +0.4, +4.3 and +18 K at 1, 2 and 4 % (two-layer student −0.3, +1.6,
++2.1 K).
+Systematic error. A common gain of −0.05, −0.1, −0.2 and −0.4 % changed the temperature by −12,
+−22, −42 and −78 K, linearly (about 19 K per 0.1 %). A shift below 2 K requires a residual gain below 0.01 %.
+Fixed weight errors of 0.25, 0.5, 1, 2 and 4 % gave −4.9 ± 2, −9.1 ± 4, −17 ± 9, −31 ± 18 and −51 ± 34 K,
+depending on the realization. The student under the same fixed errors stayed within 1.8 K (+1.8, −0.4 and
+−0.4 K at 1, 2 and 4 %, and +1.0 K for a gain of −0.4 %). The photonic processor’s error mix gave −7.9 ± 4 K
+over 8 realizations (two at −29 and −24 K, the others within 11 K), and with a residual gain of −0.01 % added,
+−17 ± 7 K. Li–S structure and diffusion stayed within noise at all levels except a gain of −0.4 % (Supplementary
+6
+
+
+1
+2
+3
+4
+5
+6
+phase-shifted copies per call M
+0
+20
+40
+60
+80
+100
+120
+140
+added force error (meV Å−1)
+a
+CPU
+cosine
+photonic
+nonlinearity
+phase-
+averaged
+0
+10
+20
+30
+40
+50
+60
+70
+added force error (meV Å−1)
+student vs teacher
+b
+Supplementary Fig. 3 Photonic nonlinearity. a, Added force error of the one-layer cluster student (CPU projection)
+with the photonic nonlinearity, against the number 𝑀of phase-shifted copies per call, in two sessions (circles, squares).
+Filled symbols, total. Open symbols, systematic part. Dashed lines, CPU cosines. b, Two-layer cluster student with full
+matrix offload: CPU cosine, photonic nonlinearity and phase-averaged photonic nonlinearity (𝑀= 6). Dotted line, the
+student’s error against the teacher.
+Fig. 4). Thermostat time constant. The cooling grew linearly with the time constant of FlashMD’s thermostat
+(Supplementary Fig. 4e): a gain of −0.1 % changed the temperature by −4.9, −11, −22, −42 and −77 K at
+25, 50, 100, 200 and 400 fs (about −20 K per 100 fs), and the photonic processor’s error mix by −1.7 ± 1.0,
+−3.4 ± 2.2, −7.9 ± 4.5, −17 ± 8.8 and −25 ± 16.4 K. A systematic error thus acts as a constant energy drain per
+stride that the thermostat balances against its own coupling. A tighter thermostat reduces the bias, at the price
+of a stronger perturbation of the dynamics. At 25 fs, this perturbation stayed below the statistical error: exact
+FlashMD gave 𝐷Li = (2.76 ± 0.34) × 10−6 cm2 s−1 against (2.85 ± 0.14) × 10−6 cm2 s−1 at 100 fs. With the
+photonic processor’s error mix at 25 fs, 𝐷Li was (2.60 ± 0.18) × 10−6 cm2 s−1 and the Li–S distribution differed
+from exact FlashMD by 0.0024 (half L1), less than single exact runs differ from their mean (up to 0.0034). At
+25 fs, a temperature shift below 2 K requires a residual gain below 0.04 %.
+Interpretation. FlashMD predicts the momenta, so a systematic error of its products biases the kinetic
+energy at every stride, and the thermostat restores it only partly. Random errors average out. The students predict
+forces only, BAOAB sets the kinetic temperature, and systematic force errors act on the sampled structure, which
+tolerates them. With a thermostat time constant of 25 fs, long-stride models that predict momenta tolerate the
+photonic processor’s present error mix if its gain is corrected to 0.04 %. With 100 fs, they need a residual gain
+of at most 0.01 % and fixed errors of about 0.1 % (linear extrapolation from −4.9 K at 0.25 %), achievable by
+tighter calibration, correction of the fixed error or training with the photonic processor’s error model.
+Supplementary Note 7: integrator
+Earlier runs used the Langevin integrator of the atomic simulation environment with its centre-of-mass option,
+which subtracts the mean random kick and does not sample the canonical ensemble exactly.
+With it, the
+CPU reference of the electrolyte was 1.5 % too warm (609.0 and 620.8 K for all atoms and lithium at 600 K,
+Supplementary Fig. 5a), and on the photonic processor with full matrix offload the lithium temperature increased
+by a further +15.5 K (+3.2 standard deviations of CPU windows). With BAOAB, the CPU reference sampled
+599.4 and 599.7 K, and the photonic processor’s lithium temperature differed from the reference by −5.5 K
+(−0.9 standard deviations, Supplementary Fig. 5b). We therefore reran all results with BAOAB. The interaction
+of the old integrator with the photonic processor’s forces was not analysed further.
+7
+
+
+0.05
+0.1
+0.5
+1
+4
+error level per product (%)
+−80
+−60
+−40
+−20
+0
+20
+40
+temperature shift (K)
+a
+random noise
+fixed weight error
+common gain
+fixed
+0.25 %
+fixed
+0.5 %
+fixed
+1 %
+processor
+error mix
+mix + gain
+−0.01 %
+−30
+−20
+−10
+0
+temperature shift (K)
+b
+0.1
+1
+error level (%)
+0.000
+0.002
+0.004
+0.006
+0.008
+0.010
+0.012
+0.014
+Li–S distribution change (half L1)
+c
+0.1
+1
+error level (%)
+0.6
+0.8
+1.0
+1.2
+1.4
+1.6
+DLi / DLi(exact FlashMD)
+d
+25
+50
+100
+200
+400
+thermostat time constant (fs)
+−80
+−60
+−40
+−20
+0
+temperature shift (K)
+e
+common gain −0.1 %
+processor error mix
+Supplementary Fig. 4 FlashMD with emulated hardware error (Li6PS5Cl, 600 K, 16 fs stride, changes relative to exact
+FlashMD). a, Temperature shift against the error level per product: random noise (circles), fixed weight error (squares)
+and common gain (diamonds, magnitude of a negative gain). Filled symbols and solid lines, FlashMD. Open symbols
+and dashed lines, the two-layer student under the same error models. Grey band, ±2 K. Error bars, standard error over
+runs. b, Temperature shift of each run (dots, coloured by seed, where the same seed gives the same error realization) for
+fixed weight errors and the photonic processor’s error mix without and with a residual gain of −0.01 %. Black, mean and
+standard error. c, Change of the Li–S distribution (half L1 distance). Grey band, range of single exact runs against their
+mean. d, Li diffusion coefficient relative to exact FlashMD. e, Temperature shift against the time constant of FlashMD’s
+thermostat for a common gain of −0.1 % (diamonds) and the photonic processor’s error mix (stars). Grey band, ±2 K.
+Supplementary Note 8: speed, energy and cost model
+Step times on the photonic processor with full matrix offload: cluster 0.37 s (12 calls), electrolyte 0.51 s (24
+calls), against 5.0 and 10.4 ms on one CPU core. With the power of the photonic processor under load (the
+photonic processor alone, without its host computer), a step used 33 and 45 J. For the one-layer cluster student
+with network-only offload (4 calls), a step took 71 ms and the photonic processor used 6.3 J. One CPU core
+needed 3.5 ms, and a fully loaded CPU node used 53 mJ per trajectory step (76 trajectories in parallel on two
+Xeon Platinum 8368, node energy counter), 118 times less. Because the power of the photonic processor is
+essentially static, energy per step is proportional to step time on today’s photonic processor.
+For the two-layer students, the CPU path is our exact engine (descriptor in C, matrix products with single-
+threaded BLAS), which is not optimised: one core needed 10.7 and 21.9 ms per step, against 5.0 and 10.4 ms
+in the cost model. Slurm did not record node energy for these runs, so we multiplied the node power of the
+one-layer measurement (753 W with all cores busy) by the measured time per trajectory step of 76 parallel
+trajectories on the same node type. This gives 0.27 (cluster) and 0.69 J (electrolyte) per trajectory step, 125 and
+65 times less than the photonic processor. Because the CPU path is not optimised, these are upper bounds for
+the CPU.
+8
+
+
+all atoms
+Li
+−5
+0
+5
+10
+15
+20
+25
+T −600 K (K)
+a
+ASE Langevin
+BAOAB
+Li
+−5
+0
+5
+10
+15
+20
+25
+Tprocessor −TCPU (K)
+b
+ASE Langevin
+BAOAB
+Supplementary Fig. 5 Integrator. a, Temperature of all atoms and of lithium minus the target (600 K) for the CPU
+reference of Li6PS5Cl with ASE’s Langevin integrator (grey) and with BAOAB (black). b, Lithium temperature of the
+run on the photonic processor (full matrix offload) minus that of CPU windows of the same length, with ASE’s Langevin
+integrator (light) and with BAOAB (dark).
+Products of one MD step. Supplementary Table 3 lists the products of one step on the photonic processor
+for full matrix offload: each element type (or the batch of umbrella windows) is one call per matrix and direction,
+with as many rows as atoms of that element (molecules). At the measured throughput of 0.5 × 109 MAC s−1,
+the photonic computation took as long as the measured step, and the fixed time per call (Supplementary Note 1)
+amounted to 0.7–1.1 % of a step.
+Cost model with the cosines on the CPU. Fig. 6 of the main text assumes a photonic processor that
+evaluates the whole network. For full matrix offload as run here, with six calls per element and the cosines,
+sines and elementwise products on the CPU (numpy, 1.4 ns per cosine and sine), the ceilings are 5.8 and 6.5
+for single students and 13 and 9.5 for committees of eight, the break-even throughput at today’s time per call
+is 48–142 GMAC s−1, and the time per call would have to stay below 0.34 and 1.4 ms for single students and
+2.6 ms for the cluster committee, above today’s 0.24 ms (Supplementary Fig. 6). The cosines lower the ceilings
+most for committees, whose eight networks share one descriptor: per atom, their cosines and sines take 23 µs
+on one core, more than the descriptor (10 µs). A faster implementation of the cosines on the CPU would recover
+part of the difference.
+10−1
+100
+101
+102
+103
+throughput R of photonic processor (GMAC s−1)
+10−3
+10−2
+10−1
+100
+101
+102
+time per call tc (ms)
+today (1 channel)
+8 channels
+one CPU core,
+float32
+photonic
+processor faster
+below the line
+a
+10−1
+100
+101
+102
+103
+throughput R of photonic processor (GMAC s−1)
+10−2
+10−1
+100
+101
+102
+speed-up over one CPU core
+today
+8 channels
+b
+H +(H2O)21, 64 atoms
+H +(H2O)21, committee of 8
+Li6PS5Cl, 416 atoms
+Li6PS5Cl, 3328 atoms, committee of 8
+Supplementary Fig. 6 Cost model for full matrix offload as run here (six calls per element, cosines, sines and
+elementwise products on the CPU). Panels and encodings as in Fig. 6a,b of the main text. Filled triangles in b, ceilings of
+this scheme. Open triangles, the ceilings of Fig. 6 (whole network on the photonic processor).
+9
+
+
+Supplementary Table 1 Names used in the main text and the Supplementary Information.
+Name
+Meaning
+photonic processor
+Q.ANT photonic Native Processing Unit (remote unit with one active multiply
+channel)
+CPU reference
+the same student evaluated in exact arithmetic (float64 or float32) on a CPU
+teacher
+foundation model the student was distilled from: MACE-OMOL-0 (cluster),
+MACE-MATPES-r2SCAN-0 (electrolyte), MACE-OMOL-0 fine-tuned to
+broken-symmetry 𝜔B97M-V/def2-TZVPD (reaction)
+student, cosine network (one- or
+two-layer)
+descriptor →projection →cos(𝑊1˜x + b1) [→cos(𝑊2 · +b2)] →atomic energy
+descriptor projection
+fixed linear map (principal components, not whitened) from the descriptor to the
+network input, used with its transpose for the forces
+local / global descriptor
+per-atom power spectrum (cluster, electrolyte) / all 861 inverse interatomic
+distances of one molecule (reaction)
+network-only offload
+𝑊1, 𝑊⊤
+1 (and 𝑊2, 𝑊⊤
+2 ) on the photonic processor, and descriptor, projection,
+cosines, repulsion and integrator on the CPU
+full matrix offload
+every dense product, including 𝑃and 𝑃⊤, on the photonic processor, and
+descriptor, cosines, one elementwise product, repulsion and integrator on the CPU
+full offload with photonic
+nonlinearity
+as full matrix offload, with the periodic nonlinearity of the photonic processor as
+activation function
+CPU cosine / photonic
+nonlinearity
+activation computed as a cosine on the CPU / by the periodic nonlinearity of the
+photonic processor
+phase-averaged photonic
+nonlinearity
+𝑀phase-shifted copies of the photonic nonlinearity combined so that
+calibration-dependent harmonics cancel (𝑀= 6)
+gain correction
+every product divided by the common gain of the photonic processor (−0.31 to
+−0.39 %), the mean of the gains of 𝑊1 and 𝑊2 measured at the start of each
+segment
+short-pair split
+rows of 𝑃⊤and columns of 𝑃that belong to atom pairs shorter than 3.0 Å (180 of
+861) computed on the CPU
+permutation averaging
+a product averaged over calls with randomly permuted summation order
+repeat averaging
+a product averaged over repeated identical calls
+input rotation
+inputs and weights rotated by a random-sign Hadamard transform before the
+product
+added force error
+rms difference between the forces on the photonic processor (or with an emulated
+error) and the CPU reference on held-out frames
+systematic / random part
+repeatable part of that difference / spread between repeated evaluations
+emulated random noise
+fresh Gaussian error 𝜎∥x∥∥w 𝑗∥/
+√
+𝐾on every output of every product
+emulated fixed weight error
+a fixed random perturbation of every weight of the same scale, drawn
+independently for a matrix and its transpose
+emulated fixed point
+𝑏-bit quantization of inputs, weights and outputs with per-row scales
+emulated gain
+a common factor 1 + 𝑔on every product
+tolerance limit
+level below the onset of persistent change of an MD observable beyond the spread
+of the CPU reference
+energy-drift test
+MD without thermostat, in which the drift of the total energy measures
+non-conservative forces
+Langevin BAOAB
+the thermostatted integrator used for all MD in this work
+10
+
+
+Supplementary Table 2 Tolerance limits and the force error they add (full matrix offload). Added force error in
+meV Å−1.
+H+(H2O)21
+Li6PS5Cl, 600 K
+two-layer
+one-layer
+two-layer
+one-layer
+level
+error
+level
+error
+level
+error
+level
+error
+random noise
+0.5 %
+27.6
+0.25 %
+10.6
+4 %
+80.1
+1 %
+38.8
+fixed weight error
+1 %
+59.9
+2 %
+81.8
+1 %
+21.1
+0.25 %
+12.4
+fixed point
+12 bits
+11.7
+12 bits
+11.9
+8 bits
+39.3
+9 bits
+37.0
+common gain
+4 %
+44.7
+0.4 %
+9.2
+1 %
+12.7
+2 %
+25.1
+photonic processor
+(measured)
+19.6
+18.7
+Supplementary Table 3 Products of one MD step on the photonic processor (full matrix offload, two-layer students).
+Weight matrices: projection 𝑃(𝐷× 𝐾), first layer (𝐾× ℎ) and second layer (ℎ× ℎ), each forward and transposed.
+Computation, multiply–accumulates at the measured throughput. Step, measured step time.
+rows per call
+𝐷, 𝐾, ℎ
+calls
+MAC
+(106)
+computation
+(ms)
+step
+(ms)
+H+(H2O)21
+21, 43
+402, 256, 1024
+12
+181
+375
+374
+Li6PS5Cl (600 K)
+4, 4, 20, 24
+1524, 512, 1024
+24
+245
+507
+507
+C26H16 (short-pair split)
+24
+861, 512, 1024
+6
+92
+191
+192
+11

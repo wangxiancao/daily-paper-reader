@@ -1,0 +1,2736 @@
+Simulating Long Timescale Processes with a Force-Free Integrator
+Johannes Spies,1 Andrea Corradini,1 Sanggyu Chong,1, 2 Filippo Bigi,1 and Michele Ceriotti1, ∗
+1Laboratory of Computational Science and Modeling, Institut des Mat´eriaux,
+´Ecole Polytechnique F´ed´erale de Lausanne, 1015 Lausanne, Switzerland
+2(Present address): Luxembourg Institute of Science and Technology,
+5, Avenue des Hauts-Fourneaux, L-4362 Esch-sur-Alzette, Luxembourg
+(Dated: December 15, 2026)
+Interatomic potentials based on machine-learning (ML) techniques have greatly extended the
+size and time scales accessible to molecular-dynamics simulations. A complementary approach to
+accelerate simulations uses an ML model to predict the evolution of an atomic-scale system with
+much longer strides than permissible with conventional trajectory methods. The recently-proposed
+FlashMD [1] force-free integrator can reach one or two orders of magnitude longer time steps, and
+works transferably across chemical composition and thermodynamic conditions. We present a high-
+quality training dataset of trajectories computed with an r2SCAN-trained ML potential, and a
+FlashMD model trained on it. We analyze the artifacts caused by the equipartition violations that
+arise from the approximate nature of force-free integration, and show how they can be controlled and
+corrected to a large extent by using efficient generalized Langevin equation (GLE) thermostats. We
+then demonstrate the use of FlashMD to study long-time-scale processes including different glassy
+systems and an archetypal biological model system. We find that in all cases FlashMD reproduces
+the key mechanisms at play, even though in some cases we observe deviations in dynamical rates.
+These deviations are greatly reduced by the application of GLE thermostatting schemes.
+I.
+INTRODUCTION
+Molecular dynamics (MD) simulations have become
+a core tool for understanding matter at the atomic
+scale [2, 3]. Historically, their cost has been dominated
+by the evaluation of interatomic forces, which required
+expensive electronic structure calculations at every step.
+Machine-learned interatomic potentials (MLIPs) [4–7]
+have changed this picture, providing forces at close to
+ab-initio accuracy for a fraction of the cost. Given that
+the cost is still high for large system sizes and long time
+scales, it is worthwhile to consider approaches that re-
+duce the number of time steps required.
+For all but the simplest systems, the trajectory is only
+approximately accessible through numerical integration.
+For long-time integration, the velocity Verlet (VV) [8] al-
+gorithm has emerged as the default choice for numerical
+integration of molecular systems. It approximately con-
+serves a shadow Hamiltonian, keeping the energy error
+bounded over long simulation times if the time step is
+sufficiently small. In practice, the time step must resolve
+the fastest vibrations in the systems and is therefore lim-
+ited to a few femtoseconds. A canonical example is liquid
+water, whose O–H stretch vibrations require a time step
+of around 0.5 fs to correctly sample the dynamics of the
+system. Many chemically relevant processes unfold over
+nano- to millisecond timescales, which require 106–1012
+integration steps. The computational cost of performing
+many energy and force evaluations often forces difficult
+trade-offs, such as adopting a less accurate or transfer-
+able model in exchange for faster evaluation.
+∗michele.ceriotti@epfl.ch
+Several strategies have been developed to overcome
+this constraint.
+One common approach is to increase
+the effective time step. Multiple time stepping integrates
+fast and slow modes with different step sizes [9], and con-
+strained algorithms remove the fastest degrees of freedom
+altogether [10]. Still, both methods retain a conventional
+integrator and therefore offer only moderate gains.
+A more radical approach is to bypass numerical in-
+tegration and instead learn the time evolution directly.
+Early work showed that graph neural networks can map
+phase-space states over strides beyond stable integra-
+tion steps (MDNet [11]), and that molecular trajecto-
+ries can be learned as a function of time (GICnet [12],
+MDtrajNet-1 [13]). TrajCast [14] reaches forecast inter-
+vals of up to 30× the MD timestep, and FlashMD [1]
+predicts positions and momenta after strides up to two
+orders of magnitude larger than the stable Verlet time
+step, skipping all intermediate force evaluations. A re-
+lated line of work learns stochastic transition kernels in-
+stead of deterministic maps, using normalizing flows [15]
+or diffusion models [16, 17], for fixed thermodynamic en-
+sembles and mostly for biomolecular or coarse-grained
+sampling. Other approaches focus on the data genera-
+tion aspect [18]. None of these models are symplectic by
+construction and therefore give up the guarantees that
+make velocity Verlet reliable. A symplectic variant [19]
+restores this structure at the cost of requiring a fixed-
+point iteration to obtain trajectory samples on desired
+the symplectic manifold. SympNets [20] enforce symplec-
+ticity through design choices, at the cost of constraining
+the set of admissible solutions.
+Here, we take an application-centric view and focus
+on assessing inference capabilities of models that directly
+predict dynamics. We generate a large dataset of MD
+trajectories using PET-MAD-S trained on MAD-1.5 [7],
+arXiv:2612.20905v1  [physics.chem-ph]  13 Dec 2026
+
+
+2
+which is based on the r2SCAN meta-GGA functional.
+From that, we train a universal FlashMD model covering
+strides from 2 fs to 128 fs. We demonstrate the applica-
+bility of our models on diverse tasks with different lev-
+els of difficulty, while carefully analyzing physical failure
+modes and demonstrating effective remedies.
+II.
+METHODS
+Our workflow consists of three stages. First, we run
+reference MD simulations with PET-MAD-1.5-S across
+a diverse set of systems (section II B). Second, we filter
+the trajectories and extract pairs of phase-space coordi-
+nates separated by a stride τ (section II C). Third, we
+train FlashMD models for each stride on the pairs (sec-
+tion II D). We largely follow the architecture and train-
+ing details devised in Ref. [1], although we run longer
+trainings, use a larger dataset with increased chemical
+diversity, and have a higher quality of reference DFT.
+A.
+Problem setup
+Let us consider a system with N atoms, specified by a
+phase-space coordinate x =
+[︁q p]︁T
+∈R6N and a Hamil-
+tonian function H : R6N →R. The dynamics of this sys-
+tem are governed by Hamilton’s equations ˙x = Ω∇H(x),
+where Ω=
+[︃
+0
+I
+−I 0
+]︃
+is the symplectic matrix. Their so-
+lution defines the flow map Φτ(x(t)) = x(t + τ). Veloc-
+ity Verlet approximates this flow map Φτ by compos-
+ing small steps. Its conservation of symplectic structure
+improves long-term stability. FlashMD instead learns a
+model fθ ≈Φτ that predicts the state after a single large
+stride τ. Using a Trotter split, we can recover different
+thermodynamical ensembles such as the canonical (NVT)
+and isothermal-isobaric (NPT) ensemble [21].
+B.
+Trajectories
+High-throughput MD simulations are performed using
+the PET-MAD-1.5-S model for all entries of the MAD-
+1.5 dataset [7, 22] to generate the trajectories needed for
+FlashMD training. Compared to the previous FlashMD
+models, the training set benefits from two significant
+improvements.
+First, the training data of PET-MAD-
+1.5 has been obtained at a better DFT level of accu-
+racy. Second, the MAD-1.5 dataset is larger and more
+diverse. The simulations for dataset generation adopt a
+two-step MD simulation approach: first, a 10 ps MD sim-
+ulation under the NPT ensemble for bulk, compressible
+systems, and NVT for slab configurations or clusters to
+equilibrate the system under a wide range of conditions.
+Temperature, and pressure if NPT, are randomly drawn
+from the log-scale range between 50 and 5000 K and 1
+to 106 bar. Subsequently, a 10 ps NVE simulation from
+which the energy-conserving reference trajectory is run,
+from which data can be sampled. A small time step of
+0.25 fs is chosen so that symplecticity is best guaranteed
+and the highest-frequency vibrations (e.g., water) are ro-
+bustly described by the reference data. For the NVT and
+NPT simulations, we use a GLE thermostat [23, 24]. For
+NPT, we use an isotropic barostat with a time constant
+of 250 fs driven by a GLE thermostat. All simulations
+are performed with i-PI 3.1.1 [25] and the native imple-
+mentations of the thermostats and barostats within.
+C.
+From trajectories to a dataset
+In order to extract meaningful information from the
+large collection of datasets, and to ensure that the trajec-
+tories for training data generation are of sufficient quality,
+we employ a fixed set of filters. If any of the filters’ condi-
+tions is violated, we discard the trajectory in its entirety.
+In particular, we want to make sure that the respective
+NVT simulation is free of uncontrollably rising tempera-
+tures and guard the unit cell from exploding in the NPT
+case. For NPT, we assess the volume at three stages of
+the simulation. Our filter ensures that the volume be-
+tween the middle of the simulation and the final configu-
+ration has not changed by more than 100%. In the sub-
+sequent NVE simulations, we check that the mean NVE
+temperature remains within 1
+2× and 2×Ttarget. Further-
+more, we guard against energy drift in the NVE simula-
+tion by checking that |Hend −H0| /N ≤1 meV atom−1.
+For this training set generation, we discard all trajecto-
+ries that were conducted at a temperature higher than
+1000 K to balance training set size and thermodynamic
+diversity. In the NVE runs that contribute samples for
+the dataset, we explore a wide range of chemical compo-
+sitions, densities and energies. Therefore, we think that
+it is often possible to use our models for near-equilibrium
+MD simulations at temperatures higher than this bound-
+ary, as the typical energies and densities of these simula-
+tions will still be reasonably close to training data.
+From the filtered trajectories, we create a dataset con-
+taining pairs of phase-space coordinates (x(t), x(t + τ))
+where t refers to a point in time in the trajectory, and
+τ refers to a time step that we want to train a model
+on. We generate datasets from τ = 0.5 fs to 128 fs. Each
+trajectory dataset serves as a basin to extract samples
+from. From the 10 ps NVE simulations, we extract sam-
+ples at evenly spaced time steps. We choose a spacing
+of 250 fs. Below that threshold, we assume time steps to
+be too correlated to contribute statistically significant in-
+formation. Using this procedure, we obtain 80 trajectory
+sample pairs from each NVE trajectory, each consisting
+of a normal frame and a time-reversed copy.
+In table S1, we show the number of structures that are
+excluded by each filtering stage. In total, we are left with
+around 10 million structures that we shuffle and divide
+into train, validation, and test splits to assess the quality
+
+
+3
+of our models. Note that this procedure can potentially
+mix results from similar trajectories across splits. Due to
+the chaotic nature of many-body dynamics, the decorre-
+lation time provides sufficient structural diversity.
+D.
+Model training
+From the dataset, we train universal FlashMD models
+fθ : R6N →R6N for time steps from 2 to 128 fs using
+the metatrain framework [26]. Each model fθ maps the
+current phase-space point x =
+[︁q p]︁T
+, together with the
+atom species, to the point x′ =
+[︁q′ p′]︁T
+. As in Ref. [1],
+the backbone is a PET graph neural network [5]. Instead
+of an energy, its per-atom readouts give the changes in
+positions ∆q = q′−q and momenta ∆p = p′−p directly.
+We use a cutoff of 8 ˚A and three message-passing layers,
+with a total of 71.0 million parameters (the full list of
+hyperparameters used is reported in table S2).
+Every
+model covers all 102 elements of the dataset.
+We minimize the mean absolute error (MAE) of the
+predicted positions and momenta, weighted equally:
+L(θ, x, x′) = ∥fθ(x) −x′∥1 . We average the loss over
+batches from the training dataset.
+For the positions
+and momenta, we apply fixed per-species scales. As op-
+posed to what was done previously [1], we adopted a
+data-driven approach in choosing per-species weights and
+compute the scale factors on the training set as the root-
+mean-square displacement and momentum of each ele-
+ment. We found the mean absolute error to work best
+for our models as it is less susceptible to outliers in the
+dataset. PET [5] is flexible and has proven effective in
+training universal MLIPs and FlashMD models. There-
+fore, we follow Ref. [1] and choose it as a backbone ar-
+chitecture for our FlashMD models.
+The 9.8 million samples (table S1) are split at random
+into training, validation, and test sets (90/5/5). We train
+for 300 epochs with the Adam optimizer at a learning rate
+of 5 × 10−4, a linear warm-up over the first 1 % of steps
+followed by cosine decay, gradient clipping at 1.0 and a
+batch size of 256 structures. We keep the checkpoint with
+the lowest validation error.
+E.
+Assessing equipartition and dynamics
+Reference [1] warned about the possible violation of
+equipartition during FlashMD simulations and Ref. [19]
+linked the loss of equipartition to the non-symplectic na-
+ture of the flow map. This was tested in water by com-
+puting the per-species temperatures of H and O atoms
+during an NVT simulation. It was found that global ther-
+mostats lead to noticeable equipartition violations, with
+per-species temperatures differing by up to 20 K, and
+that local thermostats such as those based on Langevin
+dynamics could attenuate this issue.
+Coupling with
+Langevin thermostats however alters the system’s micro-
+scopic dynamics, so any dynamical property extracted
+from such simulations should be interpreted with care.
+In this work, we make the equipartition analysis more
+rigorous, extend it to arbitrary systems, and show how
+to estimate dynamical properties with FlashMD by re-
+moving the disturbance introduced by local thermostats.
+Every MD simulation that correctly samples the clas-
+sical canonical ensemble should, at equilibrium, satisfy
+equipartition of the kinetic energy for every vibrational
+degree of freedom [21]. In other words, every momen-
+tum degree of freedom should have an average kinetic
+energy of kBT/2, where kB is Boltzmann’s constant and
+T is the equilibrium temperature of the system. In crys-
+talline solids, this can be directly verified by projecting
+the mass-weighted velocities onto the harmonic phonon
+eigenvectors of the ideal crystal and checking that ev-
+ery mode carries a kinetic energy of kBT/2. For diffu-
+sive systems, no such harmonic reference exists, but the
+vibrational density of states (VDOS) can be estimated
+from the Fourier transform of the velocity autocorrela-
+tion function (VACF) and compared against a reference
+simulation. The mass-weighted per-atom VACF is given
+by
+C(t) = 1
+N
+N
+∑︂
+i=1
+mi
+⟨︁
+vi(t′) · vi(t′ −t)
+⟩︁
+t′
+(1)
+where mi and vi are the mass and velocity of atom i,
+· denotes the scalar product, and N is the number of
+atoms. Since C(t) is a real and even function, its Fourier
+transform reduces to a cosine transform:
+˜︁C(ω) = 1
+π
+∫︂+∞
+0
+C(t) cos(ωt) dt,
+(2)
+which is proportional to the average VDOS of the sys-
+tem. Because it is computed from the full MD trajec-
+tory, the VDOS includes anharmonic effects at all orders
+within the region of the potential energy surface sampled
+by the simulation. Each vibrational mode contributes to
+˜︁C(ω) with an intensity proportional to its average kinetic
+energy, so that deviations from equipartition directly ap-
+pear as distortions of the spectrum. Consequently, com-
+paring ˜︁C(ω) with a reference NVE trajectory provides
+a strong, spectrum-resolved test of equipartition for any
+simulation that is meant to sample the classical canonical
+ensemble.
+The VDOS provides the characteristic vibrational sig-
+nature of a system at given thermodynamic conditions,
+and its shape depends strongly on atomic masses, on the
+complexity of the microscopic structure and on the na-
+ture of local bonding environments. In crystals with one
+atom per primitive cell, only acoustic phonon branches
+are present, and the VDOS forms a single continuous
+band that vanishes at ω = 0 [27]. In liquids, these fea-
+tures are typically smoothed out and the spectrum ac-
+quires a finite value at ω = 0, proportional to the self-
+
+
+4
+diffusion coefficient [28]
+D = 1
+3
+∫︂+∞
+0
+C(t) dt = π
+3
+˜C(0).
+(3)
+Molecular systems typically display more structured
+spectra. Intramolecular covalent bonds give rise to high-
+frequency stretching and bending modes that are spa-
+tially localized on a few atoms and only partially coupled
+to intermolecular motion [29]. Consequently, intramolec-
+ular modes generally appear as well-defined peaks in the
+VDOS, while intermolecular modes produce broad, over-
+lapping bands at lower frequencies.
+The broad range
+of frequencies in the VDOS of molecular systems, to-
+gether with the weak coupling between different spec-
+tral regions, makes them a particularly stringent test of
+whether FlashMD preserves equipartition. Because en-
+ergy exchange between modes is slow, even small viola-
+tions of equipartition that are not corrected over time can
+lead to significant deviations from the reference VDOS.
+This makes it worthwhile to analyze more carefully the
+VDOS from FlashMD simulations and the effect of ther-
+mostats.
+F.
+Metadynamics with FlashMD
+In well-tempered metadynamics [30, 31], a bias built
+from Gaussians is applied to a set of collective variables
+s(q). The main parameters are the frequency τd of apply-
+ing the Gaussians Wk = W0 exp [−V (sk, tk)/kBT(γ −1)]
+with the corresponding peak height parameter W0 and
+bias factor γ. The free energy can be extracted from the
+converged bias F(s) = −
+γ
+γ−1V (s, t). Ideal FlashMD pro-
+duces the dynamics of an unbiased Hamiltonian system
+H0 = K + U over a time step τ. The metadynamics bias
+and thermostat can be combined with a FlashMD step
+through a symmetric Trotter splitting of the Liouvillian
+L = LO + LV + LH0, leading to a propagator
+eτL ≈e
+τ
+2 LOe
+τ
+2 LVeτLH0e
+τ
+2 LVe
+τ
+2 LO
+in which the flow of H0 is replaced by the FlashMD map.
+LO is the Liouvillian of the Ornstein–Uhlenbeck step of
+the GLE thermostat [23]. This is analogous to the use
+of multiple time stepping for slow biasing potentials [32],
+and in a similar way it requires an overall step that is
+short enough to integrate the bias force.
+III.
+APPLICATIONS
+The paper that initially presented FlashMD already
+showed universal applicability, but neither covered the
+chemical diversity of the MAD-1.5 dataset nor expressed
+it on an r2SCAN-level of theory. In this paper, we train a
+universal model and show its capabilities on a wide range
+of tasks, comparing it to PET baseline runs, including
+also the type of long-timescale problems for which ac-
+celeration is most needed. Throughout the experiments,
+we observe that FlashMD reproduces static and dynamic
+properties with an accuracy comparable with the refer-
+ence MLIP when employing suitable corrections. We run
+all MD simulations using i-PI [25] or LAMMPS [33].
+A.
+Dynamical properties of liquid water
+Liquid water is a classical benchmark for molecular
+dynamics.
+Fast bond vibrations make it a challenging
+task, especially for predictors with large time steps. In
+this section, we show that, despite the problem complex-
+ity, dynamical properties can be accurately reproduced
+by FlashMD. Our simulations are set up as follows. We
+simulate 128 water molecules in a periodic box of 15.66 ˚A
+length. After an equilibration at 300 K, we run a 500 ps
+production NVE simulation starting from the final frame
+of the NVT equilibration. We run an array of simula-
+tions to obtain comparable results between MLIPs (PET-
+MAD-S and -XS) and our newly trained FlashMD mod-
+els from 2 fs to 32 fs. All reference MLIP simulations of
+liquid water are run with a time step of 0.5 fs.
+From the trajectories generated with said procedure,
+we measure a range of observables. We summarize our
+results in fig. 1. With the exception of two outliers, our
+FlashMD models show diffusion behavior similar to PET-
+MAD-S. FlashMD’s results are more consistent with the
+baseline PET-MAD-S it was trained on than with the
+cheaper PET-MAD-XS. Nevertheless, we also acknowl-
+edge that there is no clear trend visible as the 16 fs model
+is the one best recovering the PET-MAD-S diffusion co-
+efficient and the 2 fs model the worst. For the center-of-
+mass (COM) VACF, we see that all the models repro-
+duce the qualitative behavior of the reference model. By
+predicting many steps ahead, our methods can only pre-
+dict properties with a maximal resolution corresponding
+to the stride width.
+Therefore, we present the stride-
+dependent all-atom VDOS in three panels, each corre-
+sponding to a different stride.
+TABLE I. Timing comparison of water simulations. For each
+model, we provide the total wall time the full 500 ps NVE sim-
+ulation took, the actual throughput, and the speed-up com-
+pared to the PET-MAD-S baseline.
+model
+wall time (h)
+throughput (ns d−1)
+speedup
+S
+5.55
+2.16
+1.00
+XS
+2.97
+4.04
+1.87
+2 fs
+2.53
+4.75
+2.20
+4 fs
+1.28
+9.34
+4.32
+8 fs
+0.68
+17.76
+8.21
+16 fs
+0.33
+36.06
+16.67
+32 fs
+0.17
+71.40
+33.01
+In table I, we provide precise timing information for
+the simulations of liquid water. As expected, FlashMD
+
+
+5
+2
+3
+4
+5
+6
+7
+r / Å
+0
+1
+2
+3
+4
+gOO(r)
+a
+0
+5
+10
+15
+20
+lag / ps
+0
+2
+4
+6
+8
+10
+12
+O MSD / Å2
+b
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+lag / ps
+−0.2
+−0.1
+0.0
+0.1
+0.2
+CCOM(t)/CCOM(0)
+c
+XS
+S
+2 fs
+4 fs
+8 fs
+16 fs
+32 fs
+101
+102
+103
+10−3
+10−2
+VDOS / ps
+d
+Tsample = 8 fs
+101
+102
+103
+e
+Tsample = 16 fs
+101
+102
+f
+Tsample = 32 fs
+wavenumber / cm−1
+FIG. 1. Dynamical properties of liquid water from NVE simulations with different models. a Radial distribution function of
+oxygen atom pairs. b Mean-square displacement to measure diffusion. c Velocity autocorrelation function. d-f Vibrational
+density of states. We group the results in three columns, one for each sampling rate Tsample. MLIPs and FlashMD runs were
+captured at a stride of 8 fs. Therefore, they share a plot with the 8 fs FlashMD model.
+provides substantial speed-ups, measurable in actual wall
+clock performance, over the reference runs conducted
+at a gold-standard time step of 0.5 fs for this system.
+FlashMD can be up to 33× faster than the MLIP run.
+B.
+Water VDOS purification
+Figure 1 shows that FlashMD accurately recovers the
+dynamical properties of liquid water. Nevertheless, the
+2 and 4 fs models are outliers: in particular, their VDOS
+noticeably deviates from the reference run.
+The con-
+cerning behavior of the NVE simulation is reinforced
+by the calculation of its average RDF: as depicted in
+fig. 2 a and c, the 2 and 4 fs FlashMD models overesti-
+mate the strength of the maxima and the depth of the
+minima. These deviations from the reference suggest that
+these FlashMD models struggle to enforce equipartition
+in this simulation.
+In order to recover from the failure, we repeat the 2 and
+4 fs FlashMD simulations in the NVT ensemble applying
+a strong generalized Langevin equation (GLE) thermo-
+stat [23, 34] to the run. In these experiments, we store
+trajectory snapshots at a rate of Tsample = 4 fs and re-
+port the results in fig. 2. Applying a GLE thermostat
+fixes the problems in the RDF. In panels a and c, the
+dotted green curves now coincide with the NVE refer-
+ence run from PET-MAD-S, indicating sampling of the
+correct equilibrium distribution.
+Despite providing a very efficient way to sample the
+2
+3
+4
+5
+6
+7
+r / Å
+0
+1
+2
+3
+4
+gOO(r)
+a
+2 fs
+MLIP, NVE
+FlashMD, NVE
+MLIP, GLE + ISRA
+FlashMD, GLE + ISRA
+FlashMD, GLE
+2
+3
+4
+5
+6
+7
+r / Å
+c
+4 fs
+101
+102
+103
+wavenumber / cm−1
+10−3
+10−2
+VDOS / ps
+b
+101
+102
+103
+wavenumber / cm−1
+d
+FIG. 2. Detailed analysis of 2 and 4 fs time step runs, includ-
+ing ISRA purification. a,c Radial distribution functions. b,d
+Vibrational density of states.
+canonical ensemble, GLE thermostats noticeably perturb
+the dynamics of the system. This effect can be seen in
+the VDOS spectrum, indicated by the green dotted line
+
+
+6
+in fig. 2 b and d. Local thermostats typically lead to a
+broadening of vibrational peaks and to systematic shifts
+in the low-frequency limit, related to the self-diffusion co-
+efficient by eq. (3). Fortunately, Ref. [35] showed that it
+is possible to recover the unperturbed vibrational prop-
+erties of a system without the need for microcanonical
+simulations: the vibrational disturbance introduced by
+the GLE thermostat can be predicted analytically, and
+the thermostatted spectrum can then be deconvolved to
+recover the unperturbed VDOS. This procedure is called
+Iterative Image Space Reconstruction Algorithm (ISRA)
+purification [35] and we give a brief introduction to it in
+section S2. Figure 2 b and d show the impact of this
+correction on the 4 fs FlashMD simulation of liquid wa-
+ter using the GLE thermostat: the unperturbed GLE
+spectrum is shown by the dotted green line, and the cor-
+rected one by the solid green line. Compared to the 4 fs
+FlashMD NVE simulation (solid blue line), the corrected
+spectrum shows better agreement with the PET-MAD-S
+NVE reference run for the low-frequency band, leading
+to a more accurate estimate of the diffusion coefficient of
+liquid water. The corrected spectrum also matches the
+maxima and minima of high-frequency peaks and largely
+corrects the peak broadening.
+C.
+Liquid sulfur VDOS purification
+We also repeat the analysis of the VDOS spectrum for
+the molecular phase of liquid sulfur, which consists pre-
+dominantly of S8 rings. We run two reference MD simula-
+tions using PET-MAD-S: one in the NVE ensemble with
+an average temperature of T ≈430 K and one in the
+NVT ensemble with a target temperature of T = 430 K
+using a relatively weak smart sampling GLE thermostat
+with topt = 64 ps, Ns = 6 and ωmax/ωmin = 103, cor-
+responding to a maximum optimized frequency of 521
+cm−1 [23, 24]. We then run one NVE and one NVT sim-
+ulation using the same initial condition and thermostat
+parameters with FlashMD at the time steps 4, 8, and
+16 fs. All simulations are run for a total of 1 ns for a
+cubic 1000-atom box with a density of 1.766 g/cm3, cor-
+responding to the experimental density at 430 K [36].
+Figure 3 a shows the VDOS of liquid sulfur from the
+reference PET-MAD-S NVE (black line) and NVT sim-
+ulations (dashed orange line). ISRA purification on the
+VDOS of the NVT simulation is shown as a solid orange
+line and recovers the NVE spectrum with high accuracy,
+including the shape and intensity of all peaks and the
+tail at the high-frequency end. The length of the time ar-
+ray used to compute the VACF determines the frequency
+resolution of the VDOS and of ISRA purification, which
+becomes slightly unstable in the ω →0 limit and distorts
+the first few bins of the VDOS.
+Figure 3 b-d show the results of NVE (blue lines)
+and NVT (orange lines) simulations with the FlashMD
+4, 8 and 16 fs models, respectively. The PET-MAD-S
+NVE reference trajectory is also reported as a black line.
+All NVE FlashMD simulations are characterized by no-
+ticeable errors in the VDOS, without a clear trend as
+a function of model stride. NVT simulations with the
+GLE thermostat successfully recover most of the vibra-
+tional spectrum, leading to results comparable with the
+PET-MAD-S NVT simulation. In particular, the ω →0
+limit of the VDOS is in close agreement with the ref-
+erence PET-MAD-S NVE simulation, highlighting that
+the choice of a smart-sampling GLE thermostat can suc-
+cessfully reproduce the unbiased value of the diffusion
+coefficient in 1 ns simulations. ISRA purification addi-
+tionally improves peak widths and minima, leading to a
+final VDOS in close agreement with the reference NVE
+MD.
+Figure S11 shows the VDOS of liquid sulfuryl chlo-
+ride, another molecular liquid with a complex VDOS
+spectrum. Also in this case, NVE FlashMD struggles to
+reproduce the vibrational spectrum, but efficient smart-
+sampling GLE thermostats can substantially recover the
+reference VDOS, and ISRA purification further improves
+quantitative agreement between the VDOS curves in
+terms of the features (height and width) of vibrational
+peaks.
+D.
+Liquid–liquid phase transition in molten Si
+Liquid water and sulfur provide challenging test cases
+for the simulation of dynamical behavior within a single
+liquid phase.
+A harder test still is whether FlashMD
+remains accurate when the system undergoes a phase
+transition.
+We use liquid silicon as a test, as simula-
+tions predict a first-order liquid-liquid phase transition
+in the supercooled regime [37–39].
+In order to probe
+the liquid-liquid phase transition, we run an array of
+NPT simulations at different temperatures from 1100 K
+to 2000 K at zero pressure. We thermostat the simulation
+with GLE, with similar parameters as for liquid sulfur in
+section III C. The simulation box contains 1000 silicon
+atoms. We run FlashMD simulations at 8, 16, and 32 fs
+time steps. The baseline simulations are conducted using
+a time step of 1 fs.
+Both the baseline and FlashMD at 32 fs capture the
+liquid-liquid transition as a qualitative change in the
+RDF (fig. 4). FlashMD reproduces the same structural
+behavior as the baseline, even though the transition point
+is slightly shifted. Therefore, we also show the density
+as a function of temperature to precisely determine the
+transition temperature in panel c. Here, it becomes ev-
+ident that FlashMD is capable of producing a similar
+transition to PET-MAD-S because the transition tem-
+perature agrees with the baseline. We want to stress that
+the precise agreement is due to the use of a GLE ther-
+mostat.
+In section S3 B, we present results that show
+a large shift in the transition observables when a weak
+Langevin thermostat is used.
+A full set of RDFs can
+be found in fig. S2. In fig. S3, we also provide further
+simulation details, such as enthalpy or diffusivity as a
+
+
+7
+liquid S VDOS
+10−4
+10−3
+10−2
+10−1
+VDOS / ps
+a
+PET-MAD S
+PET-MAD S NVE
+FlashMD NVE
+GLE
+GLE + purification
+b
+FlashMD 1.5 4 fs
+c
+FlashMD 1.5 8 fs
+d
+FlashMD 1.5 16 fs
+liquid Si VDOS
+10−1
+100
+101
+102
+wavenumber / cm−1
+10−3
+10−2
+VDOS / ps
+e
+PET-MAD S
+10−1
+100
+101
+102
+wavenumber / cm−1
+f
+FlashMD 1.5 8 fs
+10−1
+100
+101
+102
+wavenumber / cm−1
+g
+FlashMD 1.5 16 fs
+10−1
+100
+101
+102
+wavenumber / cm−1
+h
+FlashMD 1.5 32 fs
+FIG. 3. a-d Vibrational density of states of liquid sulfur in the molecular phase at T ≈430 K. From left to right: data for
+PET-MAD-S, FlashMD 1.5 4 fs, 8 fs, and 16 fs. The reference PET-MAD-S simulation performed in the NVE ensemble is shown
+by the black line in all plots. Blue lines represent FlashMD simulations in the NVE ensemble. Dashed orange lines represent
+results of simulations in the NVT ensemble with a GLE thermostat. Solid orange lines plot the ISRA-purified spectrum after
+64 iterations. e-h Vibrational density of states of liquid silicon at T ≈1700 K. From left to right: data for PET-MAD-S,
+FlashMD 1.5 8 fs, 16 fs, and 32 fs. Due to the good agreement of all VDOS spectra, ISRA purification is not performed.
+function of temperature. Figure 3 panels e-h show the
+VDOS of liquid silicon at T ≈1700 K.
+Liquid silicon
+is a simple (i.e., non-molecular) liquid, so its VDOS is
+smooth and almost featureless: it is approximately flat
+up to 50 cm−1, followed by a shoulder that extends to
+300 cm−1. All GLE-thermostatted FlashMD simulations
+accurately reproduce the reference VDOS, highlighting
+that equipartition is satisfied with good accuracy. The
+FlashMD 32 fs simulation (fig. 3 h) slightly overestimates
+the low-frequency plateau due to aliasing of the high-
+frequency tail.
+Figure S12 shows the VDOS of liquid
+gallium. Similarly to silicon, the VDOS is smooth and
+FlashMD reproduces it with good accuracy.
+E.
+Glassification of Si
+Simulations in section III D probe supercooled liquid
+silicon at fixed temperatures. A closely related but more
+challenging task is obtaining an amorphous structure by
+quenching from the melt. The quality of the resulting
+network strongly depends on the cooling rate. Realistic
+structures require rates of about 0.1 K ps−1, which is al-
+ready costly with MLIPs [40]. This is the regime where
+long-stride integration should pay off. For this reason,
+we perform melt-quench simulations at rates from 100 to
+0.1 K ps−1. Our results for this series of experiments are
+shown in fig. 5.
+First, we report the time evolution of the fraction of
+four-coordinated atoms during the quench in panel a.
+All simulations change from a low fraction of four-
+coordinated atoms, typical of the high-density liquid
+phase, to a four-coordinated network.
+As for water,
+FlashMD is capable of precisely recovering the structural
+transformation over time at all strides. In fig. 5, we show
+results for one quenching rate. The other quench rates
+exhibit the same behavior (fig. S4). We attribute this
+precise agreement of FlashMD with PET-MAD-S to the
+use of a GLE thermostat. In fig. S6 we show that a weak
+Langevin thermostat fails to recover this agreement.
+Second, to assess the quality of the glass, we computed
+the static structure factor S(q) for the glass after quench-
+ing and an equilibration period. We report it in panel b of
+fig. 5. We plot the structure factor of all runs and observe
+that they are in strong agreement with each other. The
+full static structure factors for all other quenching rates
+can be found in panel f of fig. S4. We also show the first
+sharp diffraction peak (FSDP) in panel c of fig. 5, which
+follows the behavior of the reference PET-MAD-S simu-
+lations. Nevertheless, we acknowledge that the FSDP is a
+property that strongly depends on random fluctuations
+during the quench.
+For a more rigorous analysis, one
+would need to average the results of multiple indepen-
+dent quenching runs. However, these results already con-
+firm the structural similarity of the glass obtained with
+FlashMD to the one obtained with the baseline MLIP.
+The glassification simulation with a quench rate of
+0.1 K ps−1 would have cost over 600 GPU hours with our
+setup and the PET-MAD S MLIP. The same simulation
+performed with FlashMD at a 32 fs time step cost only
+
+
+8
+2
+4
+6
+r / Å
+0
+1
+2
+3
+4
+g(r)
+a
+PET-MAD S
+2
+4
+6
+r / Å
+b
+FlashMD 1.5 32 fs, 8 A
+1200
+1400
+1600
+1800
+2000
+temperature / K
+1200
+1400
+1600
+1800
+2000
+temperature / K
+0.047
+0.048
+0.049
+0.050
+0.051
+0.052
+density / Å−3
+c
+XS
+S
+8 fs
+16 fs
+32 fs
+FIG. 4. Properties of liquid silicon. a,b Radial distribution
+functions (RDF) of liquid silicon at different temperatures.
+The temperature is indicated by the color of the correspond-
+ing RDF. We compare the RDF from a baseline simulation
+with PET-MAD-S to a simulation with a larger time step
+from FlashMD. c Density as a function of temperature for
+different models. Markers refer to average values from NPT
+simulations, while lines are a guide to the eye.
+66.2 hours, approximately 10× less.
+F.
+Properties of solid GeTe
+Silicon is a single-element covalent network.
+Ger-
+manium telluride (GeTe) is a harder test.
+It is a
+phase-change material, which allows rapid and reversible
+switching between the amorphous and the crystalline
+phase.
+The large contrast in electrical resistivity be-
+tween the two phases makes it a prototypical candidate
+for phase-change memory devices [41, 42].
+Crystalline
+GeTe itself exists in two phases: a rhombohedral phase
+(α-GeTe), stable up to ∼700 K, and a cubic phase (β-
+GeTe), stable at higher temperatures. The α phase can
+be viewed as a Peierls-distorted rocksalt structure, in
+which the Ge and Te sublattices are displaced relative to
+each other along the cubic [111] direction, accompanied
+by a small rhombohedral shear of the lattice [43]. This
+distortion gives rise to three short and three long Ge-
+Te bonds, providing a structural indicator for the phase:
+the Ge-Te partial RDF of the α phase shows a split first-
+neighbor peak, whereas in the β phase the six Ge-Te
+distances are equivalent and give a single, broader peak.
+First, we analyze the α-β transition of crystalline GeTe
+600
+800
+1000
+1200
+1400
+1600
+temperature / K
+0
+200
+400
+600
+800
+1000
+1200
+time / ps
+0.4
+0.6
+0.8
+1.0
+4-fold fraction
+a
+quench, 1 K/ps
+XS
+S
+8 fs
+16 fs
+32 fs
+2
+4
+6
+8
+q / Å−1
+0.0
+0.5
+1.0
+1.5
+2.0
+S(q)
+b
+glass at 500 K, 1 K/ps
+0.1
+1
+10
+100
+rate / K/ps
+1.05
+1.10
+1.15
+1.20
+1.25
+1.30
+FSDP height
+c
+FSDP, all rates
+FIG. 5. Properties of amorphous silicon. a Time evolution of
+the fraction of four-coordinated atoms during quenching. b
+Static structure factor for all models. c Quenching rate de-
+pendence of the maximum of the first sharp diffraction peak.
+Lines are a guide to the eye.
+0
+2
+4
+6
+gGeTe(r)
+a
+PET-MAD S
+b
+PET-MAD XS
+300
+400
+500
+600
+700
+800
+temperature / K
+2
+3
+4
+r / Å
+0
+2
+4
+6
+gGeTe(r)
+c
+FlashMD 1.5 8 fs
+2
+3
+4
+r / Å
+d
+FlashMD 1.5 16 fs
+2
+3
+4
+r / Å
+e
+FlashMD 1.5 32 fs
+FIG. 6.
+Ge-Te partial radial distribution function of crys-
+talline GeTe at different temperatures from simulations with
+different models. Each line corresponds to a simulation con-
+ducted at a temperature indicated by the color of the line.
+The first row contains MLIP baselines. We present results
+from our FlashMD models in the second row.
+
+
+9
+by running a temperature array of simulations in the
+NPT ensemble using a flexible barostat at zero pressure
+with a similar GLE thermostat configuration as in the
+simulations for liquid sulfur in section III C. The initial
+structure for all simulations is an 8 × 8 × 8 supercell of
+the primitive rhombohedral unit cell of GeTe, containing
+1024 atoms at a 50/50 ratio. We run MD simulations
+using a baseline MLIP model, and FlashMD at the time
+steps 8, 16, and 32 fs. At constant temperature and pres-
+sure, FlashMD and the baseline both recover the phase
+transition from the rhombohedral to the cubic phase. As
+mentioned above, this phenomenon can be clearly ob-
+served in the first peak of the Ge-Te partial RDF, as pre-
+sented in fig. 6. Here, one can see that FlashMD exhibits
+the same behavior as PET-MAD-S: in the rhombohedral
+phase, the Ge and Te sublattices are displaced relative
+to each other within the unit cell, leading to two peaks
+in the RDF. After the phase transition, the off-centering
+vanishes on average and the cell becomes cubic. We con-
+clude that FlashMD is capable of generating accurate
+equilibrium properties of complicated materials and re-
+producing phase transitions that depend on small energy
+differences between competing structures.
+G.
+Glassification of GeTe
+1
+2
+3
+4
+5
+6
+7
+8
+q / Å−1
+0.0
+0.5
+1.0
+1.5
+2.0
+SX(q)
+a
+XS
+S
+ 
+8 fs
+16 fs
+32 fs
+Fujita et al., exp.
+Fujita et al., sim.
+ 
+1
+2
+3
+4
+5
+6
+number of neighbors
+0.0
+0.2
+0.4
+0.6
+0.8
+fraction of atoms
+b
+Ge central
+1
+2
+3
+4
+5
+6
+number of neighbors
+c
+Te central
+Baratella et al. (DFT)
+Baratella et al. (NN)
+FIG. 7.
+Properties of quenched GeTe for different models
+compared to baseline from [44].
+a Static structure factor.
+b,c Distribution of coordination numbers of amorphous GeTe,
+computed using cutoffs of 3.0 ˚A for Ge-Ge pairs, 3.22 ˚A for Ge-
+Te pairs and 3.0 ˚A for Te-Te pairs.
+Following a similar protocol as in Ref. [45], we also
+investigate amorphous GeTe obtained from a melt-and-
+quench simulation. We use a GLE thermostat as for the
+previous simulations. We melt a cell of 1000 atoms at
+1300 K, equilibrate the liquid, and quench it to 300 K at
+a rate of 0.22 K ps−1. Figure 7 compares the resulting
+amorphous structures. At all strides, FlashMD closely
+follows the PET-MAD-S baseline: the static structure
+factors in panel a overlap, and the distributions of co-
+ordination numbers agree. Our r2SCAN-based structure
+factors track the experiments of Ref. [46] better than the
+PBE-based simulations. Compared with Ref. [44], both
+PET-MAD-S and FlashMD yield a network with a larger
+fraction of four-coordinated Ge atoms as evident in pan-
+els b and c. Because FlashMD inherits this feature from
+its baseline rather than introducing it, we attribute the
+difference to the underlying MLIP or DFT ground truths,
+not to the long-stride integration. In fact, the training
+set of Ref. [44] was computed with the PBE functional,
+while the training set of PET-MAD was computed with
+the r2SCAN functional [7]. As for silicon, FlashMD pre-
+serves the structural description of the reference model
+for a disordered material, at 13× lower cost.
+H.
+Dynamical properties in alanine dipeptide
+In order to further demonstrate the universal appli-
+cability of our FlashMD models, we reproduce an ex-
+ample on a biophysical system from Ref. [47] and run
+simulations with our models using the same colored-noise
+(GLE) thermostat designed to preserve long-time dynam-
+ics with a time constant of 20 fs. As a reference, PET-
+MAD-S with a 0.5 fs time step reaches 10 ns in around
+ten GPU-days, while FlashMD at a 32 fs time step covers
+10 ns in around 17 hours. For each reference simulation,
+we ran five different walkers to obtain a total of 50 ns
+worth of trajectories.
+The free energy surfaces in fig. 8a,b agree. Both show
+the αR and PII basins with similar depths and barri-
+ers. For the dynamics, we computed survival probabili-
+ties of the two basins (fig. 8c,d), using an NVE PET-
+MAD-S run as a baseline.
+The αR →PII decay of
+FlashMD matches both references. The PII →αR decay
+of FlashMD is slower than the reference. The difference
+comes from rare, long residences in PII that a 10 ns tra-
+jectory with about a dozen transitions does not resolve.
+In fig. S10, we show the full evolution of the dihedral
+angles over time, showing the long residence times.
+I.
+Enhanced sampling for alanine dipeptide
+Usually, slow dynamics involving high free energy bar-
+riers are studied with biased sampling. Here, we show
+that it is possible to combine FlashMD with traditional
+metadynamics to allow fast sampling of the free energy
+surface (FES) of a classical biophysical system.
+
+
+10
+−180
+−90
+0
+ϕ / deg
+−180
+−90
+0
+90
+180
+ψ / deg
+a
+PET-MAD S
+GLE 20 fs
+−180
+−90
+0
+ϕ / deg
+b
+FlashMD 1.5 32 fs
+GLE 20 fs
+0
+1000
+2000
+time / ps
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+S(t)
+c
+αR →PII
+NVE ref.
+GLE 20 fs ref.
+FlashMD 32 fs,
+GLE 20 fs
+0
+1000
+2000
+time / ps
+d
+PII →αR
+0
+1
+2
+3
+4
+5
+free energy / kcal/mol
+FIG. 8.
+Comparison between PET-MAD-S and FlashMD
+32 fs for alanine dipeptide. a,b Ramachandran plots of the
+free energy surface. c,d Survival times of selected metastable
+states.
+−90
+0
+90
+ψ / deg
+a
+PET-MAD S
+0.5 fs
+b
+FlashMD
+8 fs
+c
+FlashMD
+16 fs
+d
+FlashMD
+32 fs
+−90 0
+90
+ϕ / deg
+0.24
+e
+−90 0
+90
+ϕ / deg
+0.29
+f
+−90 0
+90
+ϕ / deg
+0.35
+g
+0
+2
+4
+6
+8
+10
+F / kcal/mol
+−2
+0
+2
+ΔF / kcal/mol
+FIG. 9. Metadynamics simulation for alanine dipeptide. a-
+d Free energy surface heat map depending on the CV. e-g
+Deviation of the column’s FlashMD run from the baseline
+PET-MAD-S reference run. The number on the bottom right
+shows the root-mean-square deviation to the baseline run.
+Well-tempered metadynamics simulations for alanine
+dipeptide are set up as follows. We bias the backbone di-
+hedrals s =
+[︁ϕ ψ]︁
+of alanine dipeptide solvated in water
+at 300 K with Gaussians of width σ = 0.3 rad in both di-
+hedrals, initial height W0 = 1.2 kJ mol−1, deposited every
+τd = 1024 fs, and bias factor γ = 8 using PLUMED [48–
+50].
+The thermostat is the smart-sampling GLE ther-
+mostat, optimized for sampling motion on a time scale
+of topt = 8 ps and effective up to 4170 cm−1. We choose
+this configuration such that high-frequency peaks in the
+VDOS are still optimized with the thermostat. We run
+FlashMD at 8, 16, and 32 fs time steps, and PET-MAD-S
+at 0.5 fs as a reference. For every model, we ran 8 inde-
+pendent simulations of 1 ns from the same configuration,
+each with its own bias, and estimate the free energy from
+the mean of their biases.
+The resulting FES in fig. 9 shows that FlashMD sam-
+ples a similar energy surface as the reference runs, at a
+much smaller total number of evaluations.
+Despite the good agreement of the FES with the ref-
+erence simulations, we notice an equipartition problem
+manifesting in the results of the FlashMD model with
+a stride of 32 fs.
+Even though the dynamics remain
+stable over the entire simulation duration, the biased
+atoms run significantly hotter than the surrounding sol-
+vent molecules. We attribute this issue to the fact that
+the biasing forces are integrated with the same large time
+step as the rest of the system. When this timestep be-
+comes comparable to the typical timescale of the biased
+collective variables, resonance effects can appear, result-
+ing in systematic overheating of a few vibrational modes.
+A similar localized heating is observed when applying
+the metadynamics bias in the outer step of a multiple
+time stepping simulation using conventional VV integra-
+tion (an approach previously proposed in Ref. 32). All
+simulations with a shorter time step exhibit no viola-
+tions of equipartition. This artifact is a consequence of
+the relatively fast dynamics of the dihedral angles, and
+not a consequence of the use of FlashMD to replace an
+MLIP in the integration of the atomic dynamics. We con-
+clude that, provided that the collective variable chosen is
+suitably slowly varying, FlashMD is an excellent choice
+to accelerate metadynamics and similar biased sampling
+simulations.
+IV.
+CONCLUSIONS
+We show that FlashMD, a long-stride force-free inte-
+grator, can be used in practice to simulate slow atomic-
+scale processes, from the relaxation of glasses and under-
+cooled liquids to the conformational dynamics of alanine
+dipeptide.
+The model we use closely follows previous
+versions of FlashMD, but is trained on a larger, more di-
+verse set of trajectories computed from PET-MAD-1.5-S,
+a universal MLIP with r2SCAN energetics. We investi-
+gate in depth the failure modes of this direct integrator,
+revealing how the breaking of some of the symmetries of
+Hamiltonian dynamics leads to an accumulation of errors
+that primarily manifests itself as breaking of equiparti-
+tion between different frequency ranges, distorting both
+the stationary distribution and the time-dependent ob-
+servables.
+We find that an efficient-sampling general-
+ized Langevin equation thermostat reduces error accu-
+mulation, compensating the breaking of equipartition
+and restoring structural distributions that are very close
+
+
+11
+to those of short-time-step, symplectic MD trajectories.
+Time-dependent properties are distorted, but they can
+be largely recovered using a deconvolution scheme.
+Stable long-stride dynamics that are also accurate,
+generally applicable and symplectic, and that do not re-
+quire complex self-consistent schemes that negate much
+of the computational advantage, have thus far proven
+elusive.
+Our results, spanning several challenging sys-
+tems covering water, sulfur, silicon, phase-change GeTe
+and alanine dipeptide, suggest that the pathologies in-
+troduced by the lack of symplectic behavior can be con-
+trolled and corrected to a large extent, making FlashMD
+a practical framework that can be used to investigate
+long-time processes with the accuracy of the r2SCAN
+functional.
+V.
+DATA AVAILABILITY
+Trajectory
+generation,
+training,
+and
+experiment
+scripts will be made available on Zenodo at 10.5281/
+zenodo.25004296 alongside the datasets used for train-
+ing and evaluation.
+The models will be available at
+huggingface.co/lab-cosmo/flashmd.
+ACKNOWLEDGMENTS
+We thank SCITAS at EPFL for providing early-access
+to the lyra cluster and the MIG partitions on kuma. Sim-
+ulations and model training were done on infrastructure
+from the Swiss National Supercomputing Centre (CSCS),
+where we thankfully acknowledge resources from project
+c35 and the SwissAI grant aa002. JS and FB were sup-
+ported by the Swiss Platform for Advanced Scientific
+Computing. AC and MC acknowledge support by the
+NCCR Separations, a National Centre of Competence in
+Research funded by the Swiss National Science Founda-
+tion (grant number 229280).
+[1] F. Bigi,
+S. Chong,
+A. Kristiadi, and M. Ceriotti,
+FlashMD: Long-stride, universal prediction of molecu-
+lar dynamics, in The Thirty-Ninth Annual Conference
+on Neural Information Processing Systems (2025).
+[2] D. Frenkel and B. Smit, Understanding Molecular Simu-
+lation, 2nd ed. (Academic Press, London, 2002).
+[3] M. P. Allen and D. J. Tildesley, Computer Simulation of
+Liquids, Vol. 1 (Oxford University Press, 2017).
+[4] J. Behler and M. Parrinello, Generalized Neural-Network
+Representation of High-Dimensional Potential-Energy
+Surfaces, Physical Review Letters 98, 146401 (2007).
+[5] S. Pozdnyakov and M. Ceriotti, Smooth, exact rotational
+symmetrization for deep learning on point clouds, in Ad-
+vances in Neural Information Processing Systems, Vol. 36
+(Curran Associates, Inc., 2023) pp. 79469–79501.
+[6] I. Batatia, D. P. Kovacs, G. N. C. Simm, C. Ortner,
+and G. Csanyi, MACE: Higher order equivariant message
+passing neural networks for fast and accurate force fields,
+in Advances in Neural Information Processing Systems,
+edited by A. H. Oh, A. Agarwal, D. Belgrave, and K. Cho
+(2022).
+[7] C.
+Malosso,
+F.
+Bigi,
+P.
+Pegolo,
+J.
+W.
+Abbott,
+P. Loche, M. Rossi, T. J. Goncalves, S. De, M. Ce-
+riotti, and A. Mazitov, High-quality, high-information
+datasets for universal atomistic machine learning (2026),
+arXiv:2603.02089v1 [cond-mat.mtrl-sci].
+[8] L. Verlet, Computer ”Experiments” on Classical Flu-
+ids. I. Thermodynamical Properties of Lennard-Jones
+Molecules, Physical Review 159, 98 (1967).
+[9] M. Tuckerman, B. J. Berne, and G. J. Martyna, Re-
+versible multiple time scale molecular dynamics, The
+Journal of Chemical Physics 97, 1990 (1992).
+[10] J.-P. Ryckaert, G. Ciccotti, and H. J. Berendsen, Nu-
+merical integration of the cartesian equations of mo-
+tion of a system with constraints: Molecular dynamics
+of n-alkanes, Journal of Computational Physics 23, 327
+(1977).
+[11] T. Zheng, W. Gao, and C. Wang, Learning Large-Time-
+Step Molecular Dynamics with Graph Neural Networks
+(2021), arXiv:2111.15176 [physics.comp-ph].
+[12] F. Ge, L. Zhang, Y.-F. Hou, Y. Chen, A. Ullah, and
+P. O. Dral, Four-Dimensional-Spacetime Atomistic Arti-
+ficial Intelligence Models, The Journal of Physical Chem-
+istry Letters 14, 7732 (2023).
+[13] F. Ge, Y. Chen, and P. O. Dral, Artificial Intelligence for
+Direct Prediction of Molecular Dynamics Across Chemi-
+cal Space, Journal of Chemical Theory and Computation
+22, 1549 (2026), arXiv:2505.16301 [physics.chem-ph].
+[14] F. L. Thiemann, T. Resch¨utzegger, M. Esposito, T. Tad-
+dese, J. D. Olarte-Plata, and F. Martelli, Force-free
+molecular dynamics through autoregressive equivariant
+networks, Nature Machine Intelligence 8, 764 (2026).
+[15] L. Klein, A. Y. K. Foong, T. E. Fjelde, B. Mlodozeniec,
+M. Brockschmidt, S. Nowozin, F. No´e, and R. Tomioka,
+Timewarp: Transferable Acceleration of Molecular Dy-
+namics by Learning Time-Coarsened Dynamics (2023),
+arXiv:2302.01170 [stat].
+[16] M. Schreiner, O. Winther, and S. Olsson, Implicit Trans-
+fer Operator Learning: Multiple Time-Resolution Surro-
+gates for Molecular Dynamics (2023), arXiv:2305.18046
+[physics].
+[17] B. Jing, H. St¨ark, T. Jaakkola, and B. Berger, Generative
+Modeling of Molecular Dynamics Trajectories (2024),
+arXiv:2409.17808 [q-bio].
+[18] W. Ripken, M. Plainer, G. Lied, T. Frank, O. T. Unke,
+S. Chmiela, F. No´e, and K. R. M¨uller, Learning Hamil-
+tonian Flow Maps: Mean Flow Consistency for Large-
+Timestep Molecular Dynamics (2026), arXiv:2601.22123
+[cs].
+
+
+12
+[19] F. Bigi, J. Spies, and M. Ceriotti, Learning the action for
+long-time-step simulations of molecular dynamics, Phys.
+Rev. Lett. 136, 237301 (2026).
+[20] P. Jin, Z. Zhang, A. Zhu, Y. Tang, and G. E. Karni-
+adakis, SympNets:
+Intrinsic structure-preserving sym-
+plectic networks for identifying Hamiltonian systems
+(2020), arXiv:2001.03750 [cs].
+[21] M. E. Tuckerman, Statistical Mechanics:
+Theory and
+Molecular Simulation, 2nd ed., Oxford Graduate Texts
+(Oxford University Press, Oxford, 2023).
+[22] A. Mazitov, F. Bigi, M. Kellner, P. Pegolo, D. Tisi,
+G. Fraux, S. Pozdnyakov, P. Loche, and M. Ceriotti,
+PET-MAD as a lightweight universal interatomic poten-
+tial for advanced materials modeling, Nat Commun 16,
+10653 (2025).
+[23] M. Ceriotti, G. Bussi, and M. Parrinello, Colored-noise
+thermostats `a la Carte, Journal of Chemical Theory and
+Computation 6, 1170 (2010).
+[24] M. Ceriotti, G. Bussi, and M. Parrinello, Langevin equa-
+tion with colored noise for constant-temperature molec-
+ular dynamics simulations, Physical Review Letters 102,
+020601 (2009).
+[25] V. Kapil, M. Rossi, O. Marsalek, R. Petraglia, Y. Lit-
+man, T. Spura, B. Cheng, A. Cuzzocrea, R. H. Meißner,
+D. M. Wilkins, P. Juda, S. P. Bienvenue, W. Fang,
+J. Kessler, I. Poltavsky, S. Vandenbrande, J. Wieme,
+C. Corminboeuf, T. D. K¨uhne, D. E. Manolopoulos, T. E.
+Markland, J. O. Richardson, A. Tkatchenko, G. A. Tri-
+bello, V. Van Speybroeck, and M. Ceriotti, I-PI Software
+(2018).
+[26] F. Bigi, J. W. Abbott, P. Loche, A. Mazitov, D. Tisi,
+M. F. Langer, A. Goscinski, P. Pegolo, S. Chong,
+R. Goswami, P. Febrer, S. Chorna, M. Kellner, M. Ceri-
+otti, and G. Fraux, Metatensor and metatomic : Founda-
+tional libraries for interoperable atomistic machine learn-
+ing, The Journal of Chemical Physics 164, 064113 (2026).
+[27] N. W. Ashcroft and N. D. Mermin, Solid State Physics
+(Holt-Saunders, 1976).
+[28] J. Hansen and I. McDonald, Theory of Simple Liquids:
+with Applications to Soft Matter (Elsevier Science, 2013).
+[29] M. Praprotnik, D. Janeˇziˇc, and J. Mavri, Temperature
+dependence of water vibrational spectrum: A molecu-
+lar dynamics simulation study, The Journal of Physical
+Chemistry A 108, 11056–11062 (2004).
+[30] A. Laio and M. Parrinello, Escaping free-energy min-
+ima, Proceedings of the National Academy of Sciences
+99, 12562 (2002).
+[31] A. Barducci, G. Bussi, and M. Parrinello, Well-Tempered
+Metadynamics:
+A Smoothly Converging and Tunable
+Free-Energy Method, Physical Review Letters 100,
+20603 (2008).
+[32] M. J. Ferrarotti, S. Bottaro, A. P´erez-Villa, and G. Bussi,
+Accurate multiple time step in biased molecular simula-
+tions, Journal of Chemical Theory and Computation 11,
+139 (2015), arXiv:1412.3916.
+[33] A. P. Thompson, H. M. Aktulga, R. Berger, D. S. Bolin-
+tineanu, W. M. Brown, P. S. Crozier, P. J. in ’t Veld,
+A. Kohlmeyer, S. G. Moore, T. D. Nguyen, R. Shan,
+M. J. Stevens, J. Tranchida, C. Trott, and S. J. Plimpton,
+LAMMPS - a flexible simulation tool for particle-based
+materials modeling at the atomic, meso, and continuum
+scales, Comp. Phys. Comm. 271, 108171 (2022).
+[34] M. Ceriotti, A Novel Framework for Enhanced Molecular
+Dynamics Based on the Generalized Langevin Equation,
+Ph.D. thesis, ETH Z¨urich (2010).
+[35] M. Rossi, V. Kapil, and M. Ceriotti, Fine tuning clas-
+sical and quantum molecular dynamics using a gener-
+alized Langevin equation, Journal of Chemical Physics
+148, 102301 (2018), arXiv:1704.05099v1.
+[36] P. Espeau and R. C´eolin, Density of molten sulfur in the
+334–508k range, Thermochimica Acta 459, 127 (2007).
+[37] S. Sastry and C. Austen Angell, Liquid–liquid phase tran-
+sition in supercooled silicon, Nature Materials 2, 739
+(2003).
+[38] V. V. Vasisht, S. Saw, and S. Sastry, Liquid–liquid critical
+point in supercooled silicon, Nature Physics 7, 549–553
+(2011).
+[39] R. C. Remsing, M. L. Klein, and J. Sun, Refined de-
+scription of liquid and supercooled silicon from ab initio
+simulations, Phys. Rev. B 97, 140103(R) (2018).
+[40] V. L. Deringer, N. Bernstein, A. P. Bart´ok, M. J. Cliffe,
+R. N. Kerber, L. E. Marbella, C. P. Grey, S. R. Elliott,
+and G. Cs´anyi, Realistic Atomistic Structure of Amor-
+phous Silicon from Machine-Learning-Driven Molecular
+Dynamics, The Journal of Physical Chemistry Letters 9,
+2879 (2018).
+[41] M. Wuttig and N. Yamada, Phase-change materials for
+rewriteable data storage, Nature Materials 6, 824–832
+(2007).
+[42] G. Bruns, P. Merkelbach, C. Schlockermann, M. Salinga,
+M. Wuttig, T. D. Happ, J. B. Philipp, and M. Kund,
+Nanosecond switching in gete phase change memory cells,
+Applied Physics Letters 95, 10.1063/1.3191670 (2009).
+[43] T. Chattopadhyay, J. X. Boucherle, and H. G. von-
+Schnering, Neutron diffraction study on the structural
+phase transition in gete, Journal of Physics C: Solid State
+Physics 20, 1431–1440 (1987).
+[44] D. Baratella, O. A. E. Kheir, and M. Bernasconi, Un-
+veiling the crystallization kinetics in Ge-rich Ge$ x$Te
+alloys by large scale simulations with a machine-learned
+interatomic potential (2024), arXiv:2404.15128 [cond-
+mat.mtrl-sci].
+[45] S. Gabardi, G. G. Sosso, J. Behler, and M. Bernasconi,
+Priming effects in the crystallization of the phase change
+compound GeTe from atomistic simulations, Faraday
+Discussions 213, 287 (2019).
+[46] T. Fujita, Y. Chen, Y. Kono, S. Takahashi, H. Ka-
+sai, D. Campi, M. Bernasconi, K. Ohara, H. Yumoto,
+T. Koyama, H. Yamazaki, Y. Senba, H. Ohashi, I. In-
+oue, Y. Hayashi, M. Yabashi, E. Nishibori, R. Mazzarello,
+and S. Wei, Pressure-induced reversal of Peierls-like dis-
+tortions elicits the polyamorphic transition in GeTe and
+GeSe, Nature Communications 14, 7851 (2023).
+[47] J. A. Morrone, T. E. Markland, M. Ceriotti, and B. J.
+Berne, Efficient multiple time scale molecular dynam-
+ics: Using colored noise thermostats to stabilize reso-
+nances, Journal of Chemical Physics 134, 14103 (2011),
+arXiv:1008.5377v1.
+[48] M.
+Bonomi,
+D.
+Branduardi,
+G.
+Bussi,
+C.
+Camil-
+loni, D. Provasi, P. Raiteri, D. Donadio, F. Marinelli,
+F. Pietrucci, R. A. Broglia, and M. Parrinello, PLUMED:
+A portable plugin for free-energy calculations with molec-
+ular dynamics, Computer Physics Communications 180,
+1961 (2009).
+[49] G. A. Tribello, M. Bonomi, D. Branduardi, C. Camilloni,
+and G. Bussi, PLUMED 2: New feathers for an old bird,
+Computer Physics Communications 185, 604 (2014).
+
+
+13
+[50] P. Consortium, Promoting transparency and repro-
+ducibility in enhanced molecular simulations, Nature
+Methods 16, 670 (2019).
+[51] G. E. B. Archer and D. M. Titterington, The iterative
+image space reconstruction algorithm (isra) as an alter-
+native to the em algorithm for solving positive linear in-
+verse problems, Statistica Sinica 5, 77 (1995).
+[52] M. E. Daube-Witherspoon and G. Muehllehner, An it-
+erative image space reconstruction algorthm suitable for
+volume ect, IEEE Transactions on Medical Imaging 5, 61
+(1986).
+[53] Y. Litman, V. Kapil, Y. M. Y. Feldman, D. Tisi,
+T. Beguˇsi´c, K. Fidanyan, G. Fraux, J. Higer, M. Kellner,
+T. E. Li, E. S. P´os, E. Stocco, G. Trenins, B. Hirshberg,
+M. Rossi, and M. Ceriotti, I-PI 3.0: A flexible and effi-
+cient framework for advanced atomistic simulations, The
+Journal of Chemical Physics 161, 062504 (2024).
+[54] H. Weber, M. Schumacher, P. J´ov´ari, Y. Tsuchiya,
+W. Skrotzki, R. Mazzarello, and I. Kaban, Experimental
+and ab initio molecular dynamics study of the structure
+and physical properties of liquid GeTe, Physical Review
+B 96, 054204 (2017).
+
+
+14
+S1.
+MODEL AND TRAINING DETAILS
+In table S1, we show an overview of the dataset and precise numbers for how many trajectories were discarded
+based on our predefined filters. Our final dataset has roughly 10 million trajectory pairs. We note that we trained a
+model with a cutoff of 4.5 ˚A for a first version for 300 epochs. For the final simulations, we later fine-tuned the same
+model to support a cutoff of 8 ˚A for 5 epochs.
+TABLE S1. Dataset composition. Number of trajectories discarded by each filter, applied in the order listed (a trajectory is
+counted at the first filter it fails). Every remaining trajectory gives 80 samples (40 time origins spaced by 250 fs, each with its
+time-reversed copy).
+NVT
+NPT
+total
+simulated trajectories
+53,056
+163,747
+216,803
+Ttarget > 1000 K
+18,416
+57,020
+75,436
+cell volume blowup or not stabilized
+—
+1,073
+1,073
+mean temperature outside [Ttarget/2, 2Ttarget]
+8,424
+8,800
+17,224
+energy drift > 1 meV atom−1
+3
+104
+107
+incomplete or unreadable trajectory
+1
+38
+39
+kept trajectories
+26,212
+96,712
+122,924
+samples
+2,096,960 7,736,960 9,833,920
+train / validation / test (90/5/5)
+8,850,528 / 491,696 / 491,696
+In table S2, we present the hyperparameters used during model training. We indicate the batch size as an effective
+batch size, as the batch was computed on multiple GPUs and then averaged. We used 32 GPUs, each handling a
+batch of 8 structures.
+TABLE S2. FlashMD architecture and training hyperparameters, identical for all time steps.
+architecture
+cutoff (smoothing width)
+8 ˚A (0.5 ˚A)
+GNN layers
+3
+attention layers per GNN layer
+2
+attention heads
+8
+dPET / dnode / dfeedforward / dhead 256 / 1024 / 512 / 256
+normalization, activation
+RMSNorm (pre-LN), SwiGLU
+momentum output
+predicted as difference p(t + τ) −p(t)
+parameters
+71.0 M
+training
+loss
+MAE on positions and momenta (weight 1 each)
+target scaling
+fixed, per element (RMS of ∆q and of p(t + τ))
+optimizer
+Adam, learning rate 5 × 10−4
+learning rate schedule
+linear warm-up (1 % of steps), cosine decay to 0
+gradient clipping
+1.0
+effective batch size
+256 structures
+epochs
+300
+model selection
+best validation rmse prod
+precision
+float32
+S2.
+PURIFICATION METHODS
+We work in mass-scaled coordinates, q = √m x and p = px/√m, where x is the Cartesian coordinate, px its
+conjugate momentum, and m the mass of each degree of freedom. The thermostat acts independently on each degree
+
+
+15
+of freedom through a canonical GLE [23], coupling p to Ns auxiliary momenta s:
+˙q = p,
+(︃
+˙p
+˙s
+)︃
+=
+(︃
+f(q)
+0
+)︃
+−Ap
+(︃
+p
+s
+)︃
++ Bpξ,
+(S1)
+Ap =
+(︃
+app aT
+p
+¯ap
+A
+)︃
+∈R(Ns+1)×(Ns+1),
+where f(q) = Fx/√m is the mass-scaled force, ξ is a vector of Ns + 1 independent Gaussian white noises, with
+⟨ξi(t) ξj(t′)⟩= δij δ(t −t′), and BpBT
+p = kBT(Ap + AT
+p ). Because the same Ap acts on every mass-scaled coordinate,
+the GLE acts identically on each normal mode of the system.
+For a harmonic mode of frequency ω0, f(q) = −ω2
+0q, and x = (q, p, s)T follows an Ornstein–Uhlenbeck process
+˙x = −Aqpx + Bqpξ, with
+Aqp(ω0) =
+⎛
+⎝
+0
+−1 0T
+ω2
+0 app aT
+p
+0
+¯ap
+A
+⎞
+⎠,
+Bqp =
+(︃
+0T
+Bp
+)︃
+.
+(S2)
+For a canonical GLE, the Fourier transform of the velocity-velocity correlation function of the thermostatted oscillator,
+normalized to unit area on [0, ∞), is
+K(ω, ω0) = 2
+π
+[︂
+Aqp(ω0)
+(︁
+A2
+qp(ω0) + ω2I
+)︁−1]︂
+pp
+,
+(S3)
+where [·]pp denotes the diagonal element associated with p.
+K is a superposition of Lorentzian terms set by the
+eigenvalues of Aqp, and it is independent of temperature and atomic masses. Treating an MD system as a set of
+independent oscillators with VDOS ˜︁C(ω), the thermostatted spectrum is approximately given by the convolution
+˜︁CGLE(ω) =
+∫︂∞
+0
+dω0 K(ω, ω0) ˜︁C(ω0).
+(S4)
+Discretizing Eq. (S4) on the frequency grid ωi = i ∆ω gives ˜︁cGLE = K˜︁c, where ˜︁c and ˜︁cGLE collect the values of ˜︁C and
+˜︁CGLE on the grid and Kij = K(ωi, ωj) ∆ω. Since direct inversion is ill-conditioned and does not preserve positivity,
+we use the iterative image space reconstruction algorithm (ISRA) [51, 52] as implemented in i-PI [53]:
+f (n+1) = f (n) ⊙KT˜︁cGLE
+KT K f (n) ,
+f (0) = ˜︁cGLE,
+(S5)
+with element-wise product and division. The multiplicative update keeps every iterate non-negative, and the iteration
+converges towards the non-negative least-squares solution of Kf = ˜︁cGLE. To avoid fitting statistical noise, we stop
+early, choosing the iteration from the L-curve of the residual rn = ∥Kf (n) −˜︁cGLE∥2 against the roughness ln =
+∥∇2f (n)∥2. Because Eq. (S4) is exact only for harmonic dynamics, the reconstruction is most reliable for intramolecular
+bands and least reliable at low frequency, where anharmonicity is strongest and statistical convergence slowest.
+S3.
+APPLICATIONS
+Here, we provide additional information and plots to the analysis given in the main text. We group the applications
+by the studied material.
+A.
+Water
+We simulate 128 water molecules at 0.997 g cm−3 with i-PI, for FlashMD models at all timesteps and reference
+MLIPs. The NVE production runs start from the equilibrated end state of the NVT runs.
+In section III A, we discuss dynamical properties of liquid water. There, we only show the full VDOS. For a deeper
+analysis, here we provide the VDOS grouped by atom type in fig. S1. Essentially, this provides a finer look at the
+computed observables than the second row of fig. 1. The results agree with the plots from the main text. Similar to
+section III A all trajectories with frames at least as dense as Tsample are subsampled to it.
+
+
+16
+101
+102
+103
+10−4
+10−3
+10−2
+10−1
+O VDOS / ps
+a
+Tsample = 8 fs
+101
+102
+103
+b
+Tsample = 16 fs
+101
+102
+c
+Tsample = 32 fs
+101
+102
+103
+wavenumber / cm−1
+10−3
+10−2
+H VDOS / ps
+d
+101
+102
+103
+wavenumber / cm−1
+e
+101
+102
+wavenumber / cm−1
+f
+XS
+S
+2 fs
+4 fs
+8 fs
+16 fs
+32 fs
+FIG. S1. Vibrational density of states of liquid water computed with different models. We group the results in two rows, one
+for each element (top row: oxygen, bottom row: hydrogen). Each column corresponds to a sampling rate. MLIPs and FlashMD
+runs were captured at a stride of 8 fs. Therefore, they share a plot with the 8 fs FlashMD model.
+B.
+Silicon
+2
+4
+6
+r / Å
+0
+1
+2
+3
+4
+g(r)
+a
+PET-MAD XS
+2
+4
+6
+r / Å
+b
+PET-MAD S
+2
+4
+6
+r / Å
+c
+FlashMD 1.5 8 fs, 8 A
+2
+4
+6
+r / Å
+d
+FlashMD 1.5 16 fs, 8 A
+2
+4
+6
+r / Å
+e
+FlashMD 1.5 32 fs, 8 A
+1200
+1400
+1600
+1800
+2000
+temperature / K
+FIG. S2. Radial distribution functions of liquid silicon for various models at different temperatures.
+All silicon runs presented in main use i-PI with 1000 atoms in the isothermal-isobaric ensemble at zero pressure,
+with a GLE thermostat (smart-sampling, topt = 64 ps, fitted up to 521 cm−1) and an isotropic barostat (τ = 500 fs)
+with its own GLE. PET-MAD-XS and S use a 1 fs time step. The liquid is simulated from 1100 K to 2000 K in steps
+of 50 K, starting from a PET-MAD-S liquid equilibrated at 2000 K. Each simulation is run for 500 ps.
+In addition to the results of the main text, where we limit ourselves to the PET-MAD reference and one FlashMD
+simulation, here we show the RDFs for all models at all temperatures in fig. S2. The RDFs are averaged over 200 ps
+to 300 ps and enthalpies over the last 100 ps. As shown in the plots, we observe a good agreement between FlashMD
+and the baseline simulations. In fig. S3, we show enthalpies and diffusion coefficients estimated from the liquid silicon
+simulations. These are meant to support the results shown in fig. 4, where we only present the density. Nevertheless,
+we also want to show that FlashMD models are good at reproducing other quantities like enthalpies and diffusion
+coefficients in liquid silicon.
+For the quench, each model starts from the end of its own 1700 K liquid run. The thermostat target temperature
+is ramped linearly from 1700 K to 500 K at 100, 10, 1, and 0.1 K ps−1 (PET-MAD only down to 1 K ps−1), followed
+by a 1500 ps hold at 500 K. In the first row of fig. S4, we extend the results from fig. 5 in the main text, where we
+
+
+17
+1250
+1500
+1750
+2000
+temperature / K
+−5.4
+−5.3
+−5.2
+−5.1
+−5.0
+−4.9
+−4.8
+enthalpy / eV/atom
+a
+1250
+1500
+1750
+2000
+temperature / K
+10−7
+10−6
+10−5
+10−4
+D / cm2/s
+b
+XS
+S
+8 fs
+16 fs
+32 fs
+FIG. S3. Results from liquid silicon temperature array. Actual measurements are indicated by markers. Lines are added for
+helping the eye. a Enthalpy versus temperature. b Diffusion coefficient versus temperature.
+600
+800
+1000
+1200
+1400
+1600
+temperature / K
+0
+20
+40
+60
+80
+100
+120
+time / ps
+0.4
+0.6
+0.8
+1.0
+4-fold fraction
+a
+10 K/ps
+XS
+S
+8 fs
+16 fs
+32 fs
+600
+800
+1000
+1200
+1400
+1600
+temperature / K
+0
+200
+400
+600
+800
+1000
+1200
+time / ps
+b
+1 K/ps
+600
+800
+1000
+1200
+1400
+1600
+temperature / K
+0
+2000
+4000
+6000
+8000
+10000
+12000
+time / ps
+c
+0.1 K/ps
+0
+2
+4
+6
+8
+10
+12
+q / Å−1
+0.0
+0.5
+1.0
+1.5
+2.0
+S(q)
+d
+0
+2
+4
+6
+8
+10
+12
+q / Å−1
+e
+0
+2
+4
+6
+8
+10
+12
+q / Å−1
+f
+FIG. S4. Detailed silicon quenching results at different rates for multiple models. a-c Fraction of atoms with coordination
+number four. d-f Static structure factor.
+only showed results for a single quench rate. The results here show a similarly good agreement between the MLIP
+runs and FlashMD. Coordination numbers are counted with a 2.85 ˚A cutoff. To characterize the glass, we compute
+the S(q) from g(r) over the last 1000 ps of the hold, as shown in the second row of fig. S4.
+In section III D we present results obtained with a GLE thermostat. In fig. S5 and S6, we present results from
+analogous simulations performed with a weak Langevin thermostat. The plots share the same setup as the results in
+fig. 4 and fig. 5. We observe a clear degradation in the capabilities of FlashMD to reproduce an accurate transition
+behavior when using a weak Langevin thermostat. The precise location of the phase transition cannot be identified
+from the temperature-dependent densities in fig. S5. In fig. S6, the evolution of four-coordinated atoms is shifted to
+later in the quench.
+
+
+18
+2
+4
+6
+r / Å
+0
+1
+2
+3
+4
+g(r)
+a
+PET-MAD S
+2
+4
+6
+r / Å
+b
+FlashMD 1.5 32 fs
+1200
+1400
+1600
+1800
+2000
+temperature / K
+1200
+1400
+1600
+1800
+2000
+temperature / K
+0.047
+0.048
+0.049
+0.050
+0.051
+0.052
+density / Å−3
+c
+XS
+S
+8 fs
+16 fs
+32 fs
+FIG. S5. Properties of liquid silicon with a Langevin thermostat. a,b Radial distribution functions (RDF) of liquid silicon
+at different temperatures. The temperature is indicated by the color of the corresponding RDF. We compare the RDF from
+a baseline simulation with PET-MAD-S to a simulation with a larger time step from FlashMD. c Density as a function of
+temperature for different models. Markers refer to average values from NPT simulations, while lines are a guide to the eye.
+600
+800
+1000
+1200
+1400
+1600
+temperature / K
+0
+200
+400
+600
+800
+1000
+1200
+time / ps
+0.4
+0.6
+0.8
+1.0
+4-fold fraction
+a
+quench, 1 K/ps
+XS
+S
+8 fs
+16 fs
+32 fs
+2
+4
+6
+8
+q / Å−1
+0.0
+0.5
+1.0
+1.5
+S(q)
+b
+glass at 500 K, 1 K/ps
+0.1
+1
+10
+100
+rate / K/ps
+1.10
+1.15
+1.20
+1.25
+1.30
+FSDP height
+c
+FSDP, all rates
+FIG. S6. Properties of amorphous silicon with a Langevin thermostat. a Time evolution of the fraction of four-coordinated
+atoms during quenching.
+b Static structure factor for all models.
+The inset shows the quenching rate dependence of the
+maximum of the first sharp diffraction peak. Lines are a guide to the eye.
+
+
+19
+C.
+GeTe
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+fraction of atoms
+a
+Ge central, 6.67 K/ps
+b
+Te central, 6.67 K/ps
+Baratella et al. (DFT)
+Baratella et al. (NN)
+1
+2
+3
+4
+5
+6
+number of neighbors
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+fraction of atoms
+c
+Ge central, 0.2222 K/ps
+1
+2
+3
+4
+5
+6
+number of neighbors
+d
+Te central, 0.2222 K/ps
+XS
+S
+8 fs
+16 fs
+32 fs
+FIG. S7. Coordination of amorphous GeTe split by atom for different quenching rates compared to baseline from [44].
+For the experiment in section III F, we use density values from [54]. The crystal NPT runs are 600 ps long, and the
+RDFs are averaged after discarding the first 200 ps. The glass is quenched at fixed density with a linearly ramped GLE
+thermostat from 1300 K to 300 K, taking 150 ps at 6.67 K ps−1 and 4500 ps at 0.2222 K ps−1, followed by a 1500 ps
+hold at 300 K.
+In fig. 6, we only show the part of the RDF that is relevant to identify the structural phase transition.
+For
+completeness, here we report the full partial RDFs and the S(q) that are computed from 50 frames of the last 1000 ps
+of the hold at 300 K for both quenching rates. Crystal RDFs are shown in fig. S8, glass RDFs and S(q) in fig. S9,
+and coordination in fig. S7. Unlike [44], we do not observe subsequent crystallization when reheating the system. We
+hypothesize that this is due to the stable glass obtained for both the MLIPs and the FlashMD model, closely following
+the reference. Therefore, this error cannot be attributed to the quality of the FlashMD model and hints that there is
+an expressivity gap in the baseline model.
+D.
+Alanine Dipeptide
+Simulations are run with i-PI. The PET-MAD-S runs (NVE and GLE, 0.5 fs time step) cover 50 ns each, the
+FlashMD 32 fs run with the same GLE covers 100 ns. The backbone dihedrals are ϕ = C–N–Cα–C and ψ = N–
+Cα–C–N. We show the time evolution of the backbone angles in fig. S10. From these plots, one can assess the long
+residence times in the metastable states. To identify these states, we use the same range for −110◦< ϕ < −60◦
+and ψ as Ref. [47]. According to their scheme, the αR state is identified by −40◦< ψ < 10◦, and the PII region by
+110◦< ψ < 180◦.
+E.
+Additional considerations about equipartition
+Figure S11 and S12 show the VDOS of liquid sulfuryl chloride (SO2Cl2) and liquid Ga using the same color
+convention used in the main. Similarly to liquid sulfur in fig. 3, sulfuryl chloride has a very complex VDOS spectrum;
+additionally, the high-frequency peaks of the VDOS are aliased between 8 fs and 16 fs sampling times, and fold back
+
+
+20
+0
+2
+4
+PET-MAD XS
+g(r)
+a
+Ge-Ge
+0
+2
+4
+6
+b
+Ge-Te
+0
+2
+4
+6
+c
+Te-Te
+0
+2
+4
+PET-MAD S
+g(r)
+d
+0
+2
+4
+6
+e
+0
+2
+4
+6
+f
+0
+2
+4
+FlashMD 1.5 8 fs
+g(r)
+g
+0
+2
+4
+6
+h
+0
+2
+4
+6
+i
+0
+2
+4
+FlashMD 1.5 16 fs
+g(r)
+j
+0
+2
+4
+6
+k
+0
+2
+4
+6
+l
+2
+3
+4
+5
+6
+7
+8
+r / Å
+0
+2
+4
+FlashMD 1.5 32 fs
+g(r)
+m
+2
+3
+4
+5
+6
+7
+8
+r / Å
+0
+2
+4
+6
+n
+2
+3
+4
+5
+6
+7
+8
+r / Å
+0
+2
+4
+6
+o
+300
+400
+500
+600
+700
+800
+temperature / K
+FIG. S8. Detailed results for GeTe crystal RDFs for different models.
+on top of the VDOS spectrum at lower frequency. Figure S11 shows a similar phenomenology to the one of liquid
+sulfur: FlashMD NVE simulations overall violate equipartition, without a clear trend as a function of timestep length.
+The GLE thermostat recovers most of equipartition and ISRA purification recovers the correct peak features.
+Liquid Ga, in analogy with liquid Si in fig. 3, is instead characterized by a very smooth VDOS, that lacks the typical
+sharp, isolated peaks of molecular liquids. As shown in fig. S12, all FlashMD simulations satisfy equipartition with
+good accuracy. This suggests that, intuitively, FlashMD might struggle more in reproducing equipartition in systems
+with a “complex” VDOS spectrum.
+A more detailed analysis of equipartition can be performed for crystalline systems. Figure S13 analyses equipartition
+for crystalline silicon. In this case, we run MD simulations of a 1000-atom cell, project the mass-weighted velocities
+on the orthonormal basis formed by the harmonic phonon eigenvectors of crystalline Si and compute their average
+kinetic energy. We run simulations using PET-MAD-S and FlashMD models for 4, 16, and 64 fs in the NVE ensemble,
+and in the NVT ensemble using a white-noise Langevin and a GLE thermostat with a target temperature of 1000 K.
+Figure S13 a shows the result of the simulations with the Langevin thermostat, plotting the kinetic temperature of
+
+
+21
+0
+1
+2
+3
+4
+5
+6
+6.67 K/ps
+g(r)
+a
+Ge-Ge
+XS
+S
+8 fs
+16 fs
+32 fs
+0
+1
+2
+3
+4
+5
+b
+Ge-Te
+0
+1
+2
+3
+c
+Te-Te
+0.0
+0.5
+1.0
+1.5
+S(q)
+d
+total S(q)
+2
+4
+6
+8
+r / Å
+0
+1
+2
+3
+4
+5
+6
+0.2222 K/ps
+g(r)
+e
+2
+4
+6
+8
+r / Å
+0
+1
+2
+3
+4
+5
+f
+2
+4
+6
+8
+r / Å
+0
+1
+2
+3
+g
+0
+5
+10
+q / Å−1
+0.0
+0.5
+1.0
+1.5
+S(q)
+h
+FIG. S9. Detailed results for amorphous GeTe at different quenching rates for various models. Each row contains results for
+one quenching rate. The first three columns (panels a-c and e-g) contain partial RDFs. The last column (panels d and h)
+contains the total intermediate scattering function.
+0
+10
+20
+30
+40
+50
+time / ns
+−180
+0
+180
+dihedral / deg
+a
+PET-MAD S, NVE
+ϕ
+ψ
+0
+10
+20
+30
+40
+50
+time / ns
+b
+PET-MAD S, GLE 20 fs
+0
+20
+40
+60
+80
+time / ns
+−180
+0
+180
+dihedral / deg
+c
+FlashMD 1.5 32 fs, GLE 20 fs
+FIG. S10. Time evolution of the backbone angles in alanine dipeptide. The first row contains (short) reference runs with an
+MLIP (panels a and b), while the second row contains a long run with the long-stride FlashMD 32 fs model (panel c).
+all phonon modes as a function of their harmonic phonon frequency. The horizontal dashed line shows the thermostat
+target temperature; each dot in the figure shows the average kinetic temperature of one phonon mode; the total number
+of phonon modes is 3 × N = 3000; the colored lines show the block-averaged temperature as a function of frequency:
+each block averages on a different number of points, as harmonic phonon frequencies are distributed unevenly along the
+frequency axis. However, the block-averaged temperature is a good qualitative indicator of how much equipartition
+is respected. The PET-MAD-S line almost perfectly overlaps with the target thermostat temperature, suggesting
+that equipartition is accurately respected in the reference simulation; FlashMD results instead show a deviation from
+equipartition that increases as model stride increases. Figure S13 b shows the same result for the GLE thermostat. The
+
+
+22
+GLE thermostat enforces equipartition more effectively in all simulations, because its frequency-dependent friction is
+tuned to thermalize every vibrational mode efficiently. This highlights that employing a carefully chosen high-quality
+thermostat is even more important in FlashMD simulations. Corresponding data for the NVE simulation are not
+reported, as violations of equipartition are much worse than in the Langevin case.
+10
+1
+100
+101
+102
+103
+wavenumber / cm
+1
+10
+5
+10
+4
+10
+3
+10
+2
+10
+1
+VDOS / ps
+a
+PET-MAD S
+NVE
+GLE
+GLE + purification
+10
+1
+100
+101
+102
+103
+wavenumber / cm
+1
+b
+FlashMD 1.5 4 fs
+PET-MAD S NVE
+NVE
+GLE
+GLE + purification
+10
+1
+100
+101
+102
+103
+wavenumber / cm
+1
+c
+FlashMD 1.5 8 fs
+PET-MAD S NVE
+NVE
+GLE
+GLE + purification
+10
+1
+100
+101
+102
+103
+wavenumber / cm
+1
+d
+FlashMD 1.5 16 fs
+PET-MAD S NVE
+NVE
+GLE
+GLE + purification
+FIG. S11. Vibrational density of states of liquid sulfuryl chloride. From left to right: data for PET-MAD-S, FlashMD 1.5 4 fs,
+8 fs, and 16 fs. The reference PET-MAD-S simulation performed in the NVE ensemble is shown by the black line in all plots.
+Blue lines represent FlashMD simulations in the NVE ensemble. Dashed orange lines represent results of simulations in the
+NVT ensemble. Solid orange lines plot the ISRA-purified spectrum after 64 iterations.
+10
+1
+100
+101
+102
+wavenumber / cm
+1
+10
+4
+10
+3
+10
+2
+10
+1
+VDOS / ps
+a
+PET-MAD S
+NVE
+GLE
+10
+1
+100
+101
+102
+wavenumber / cm
+1
+b
+FlashMD 1.5 4 fs
+PET-MAD S NVE
+NVE
+GLE
+10
+1
+100
+101
+102
+wavenumber / cm
+1
+c
+FlashMD 1.5 8 fs
+PET-MAD S NVE
+NVE
+GLE
+10
+1
+100
+101
+102
+wavenumber / cm
+1
+d
+FlashMD 1.5 16 fs
+PET-MAD S NVE
+NVE
+GLE
+FIG. S12. Vibrational density of states of liquid gallium. From left to right: data for PET-MAD-S, FlashMD 1.5 4 fs, 8 fs,
+and 16 fs. The reference PET-MAD-S simulation performed in the NVE ensemble is shown by the black line in all plots. Blue
+lines represent FlashMD simulations in the NVE ensemble. Dashed orange lines represent results of simulations in the NVT
+ensemble.
+2
+4
+6
+8
+10
+12
+14
+16
+mode frequency [THz]
+600
+800
+1000
+1200
+1400
+Tk [K]
+a
+Langevin
+PET-MAD S
+FlashMD 4 fs
+FlashMD 16 fs
+FlashMD 64 fs
+2
+4
+6
+8
+10
+12
+14
+16
+mode frequency [THz]
+b
+GLE
+FIG. S13. a Colored dots show the average kinetic temperature of each phonon mode of crystalline Si in an NVT simulation
+with the Langevin thermostat as a function of harmonic phonon frequency. Colored lines show a block average of the kinetic
+temperature over frequency windows. b same for an NVT simulation with the GLE thermostat.

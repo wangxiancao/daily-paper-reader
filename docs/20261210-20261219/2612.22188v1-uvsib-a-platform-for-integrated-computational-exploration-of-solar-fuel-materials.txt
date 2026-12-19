@@ -1,0 +1,1277 @@
+UvSiB: a platform for integrated computational
+exploration of solar-fuel materials
+Hossein Mirhosseinia,b,∗, Jan Kloppenburga,b, Aleksei Egorova,b, Dang Phuc
+Voa,b, Thomas D. Kühnea,b
+aCenter for Advanced Systems Understanding (CASUS), Conrad-Schiedt-Straße
+20, Görlitz, 02826, Germany
+bHelmholtz-Zentrum Dresden-Rossendorf (HZDR), Bautzner Landstraße
+400, Dresden, 01328, Germany
+Abstract
+Computational exploration of solar-fuel materials involves multiple intercon-
+nected tasks, including crystal-structure generation, phase-stability analysis,
+optical screening, surface construction, and adsorption calculations.
+Im-
+plementing these stages as independent scripts complicates data exchange,
+workflow management, and reproducibility. Here, we present UvSiB, an open-
+source platform that integrates these tasks into composable workflows with
+explicit provenance. UvSiB combines interchangeable interfaces for structure
+generation and machine-learned interatomic potentials with synthesizability
+assessment and committee-based analysis of how screening predictions depend
+on the choice of interatomic potential. It provides reusable infrastructure for
+screening and prioritizing candidate materials for higher-fidelity calculations.
+We demonstrate its capabilities by screening BiVO4 for the oxygen evolution
+reaction. The three tested interatomic potentials show good agreement with
+one another in predicting bulk stability and selecting surfaces, but substan-
+tially weaker agreement in predicting reaction energetics. Only 2 of the 236
+retained oxygen evolution reaction configurations meet all three consistency
+criteria: the same potential-determining step, an overpotential spread within
+tolerance, and no geometry-sensitivity warning.
+Keywords:
+computational materials screening, solar-fuel materials,
+machine-learning models, workflow automation
+∗Corresponding author
+Email address: h.mirhosseini@hzdr.de (Hossein Mirhosseini)
+arXiv:2612.22188v1  [cond-mat.mtrl-sci]  14 Dec 2026
+
+
+1. Introduction
+The discovery of functional materials has traditionally relied on iterative
+cycles of synthesis, characterization, and experimental optimization, which can
+be time-consuming and resource-intensive. Computational materials science
+has complemented this process by enabling the systematic exploration of large
+chemical and structural spaces. High-throughput density-functional-theory
+(DFT) calculations and the materials databases built upon them provide
+access to the predicted structures and properties of thousands of inorganic
+compounds [1]. More recently, machine-learning methods have expanded these
+capabilities by enabling the generation of candidate crystal structures and the
+rapid prediction of material properties at substantially lower computational
+cost than DFT calculations [2, 3, 4]. As these approaches continue to advance,
+a key challenge is to integrate complementary computational methods into
+coherent, reliable, and reproducible materials-screening workflows.
+Materials for solar-fuel production illustrate this challenge particularly
+well. Since the demonstration of photoelectrochemical water splitting on TiO2
+[5, 6], the search for photocatalysts and electrocatalysts that convert solar
+energy into chemical fuels has remained an active field [7, 8]. A useful light-
+absorbing photocatalyst or photoelectrode must combine several properties:
+it must be thermodynamically stable and synthesizable, absorb light with
+suitably positioned band edges, expose stable surfaces, and bind reaction
+intermediates with appropriate strength. Computational exploration of such
+materials is therefore a multistage problem. No single method is efficient
+or sufficiently reliable for all of these tasks. Practical screening strategies
+commonly use a hierarchy in which inexpensive methods reduce the candidate
+set before more costly calculations are applied.
+Recent developments have provided efficient tools for individual stages of
+this hierarchy. Generative and substitution-based approaches can propose
+inorganic crystal structures [3, 2, 9]. Machine-learned interatomic potentials
+(MLIPs) provide rapid estimates of energies and forces for structural relaxation
+and atomistic sampling [4, 10]. Surfaces can be constructed and evaluated
+with established atomistic libraries, while adsorption energies can be converted
+into reaction free energies using the computational hydrogen electrode (CHE)
+framework [11]. Machine-learning models can also provide rapid estimates of
+electronic properties, allowing expensive DFT calculations to be reserved for
+2
+
+
+selected candidates.
+Integrating computational methods into reproducible high-throughput
+workflows requires well-defined interfaces, consistent structure identifiers,
+error handling, restart mechanisms, and persistent data storage. Workflow
+management systems, including AiiDA, FireWorks, and jobflow, provide in-
+frastructure for coordinating tasks, managing dependencies, and recording
+provenance [12, 13, 14, 15]. Materials-specific frameworks, such as atomate2
+and Atomic Simulation Recipes (ASR), further facilitate the development
+of automated computational workflows through reusable calculation proce-
+dures [16, 17]. While these frameworks provide general-purpose infrastructure
+that can be adapted to complex materials-screening campaigns, implementing
+a specific screening strategy often requires additional domain-specific devel-
+opment. An integrated, domain-specific platform can address this need by
+connecting established computational methods through reusable workflows
+and providing a consistent framework for executing, monitoring, and eval-
+uating successive stages of a screening campaign. The resulting structured
+datasets can also be shared across research groups and provide a foundation
+for subsequent data-driven approaches to candidate prioritization.
+Here, we introduce UvSiB (from the German Umwandlung von Sonnenen-
+ergie in Brennstoffe, conversion of solar energy into fuels), an open-source,
+domain-specific platform for computational screening of materials for photo-
+catalytic and electrocatalytic applications. Implemented as an AiiDA plugin,
+UvSiB integrates crystal-structure generation, phase-stability analysis, optical
+screening, surface construction, and adsorption and reaction analysis into a
+reproducible workflow. Its common execution and data-management layer en-
+ables different computational methods to be combined and model-dependent
+screening decisions to be assessed across bulk, surface, and adsorbate stages.
+By providing these capabilities, UvSiB lowers the barriers to conducting
+and extending reproducible screening campaigns. We describe the platform’s
+architecture, screening workflow, and committee-based sensitivity assessments,
+and demonstrate its capabilities through a BiVO4 case study.
+2. Design objectives
+UvSiB is designed to connect successive stages of computational materials
+screening while preserving the identity and relationships of candidate struc-
+tures throughout a campaign. Building on AiiDA’s workflow-execution and
+provenance capabilities, its design addresses four requirements.
+3
+
+
+First, composability is supported by defining clear inputs and outputs for
+each computational stage. Structure generation, phase-diagram construction,
+surface generation, and adsorbate and reaction analysis can be run indepen-
+dently or assembled into larger workflows, while preserving the links between
+bulk structures, their derived surfaces, and adsorbate configurations.
+Second, method interchangeability allows alternative structure generators,
+MLIPs, and electronic-property models to be selected through configurable
+workflow interfaces. This makes it possible to compare or substitute methods
+without redesigning the screening sequence or installing every model-specific
+dependency in one environment. The same modular design also facilitates
+future extension: a new model can be connected through an appropriate
+calculation interface, and a new screening step can be implemented as a
+workflow stage with defined inputs and outputs, then incorporated into the
+sequence without requiring unrelated stages to be rewritten.
+Third, provenance tracking keeps computational inputs, model choices,
+intermediate structures, and outputs traceable. Restartability allows inter-
+rupted calculations to resume from previously completed stages, reducing
+unnecessary repetition of potentially expensive computations.
+Finally, persistent data management makes structured, queryable results
+available beyond the records of individual executions. UvSiB provides a
+relational results database for domain-specific bulk, surface, and adsorbate
+data, including their parent–child relationships.
+MLIPs are central to UvSiB because structural relaxation and atomistic
+exploration account for a substantial share of the computational workload
+in high-throughput screening. To support user-selected chemical systems,
+UvSiB provides access to universal MLIPs that can be used across a broad
+range of elements and compounds. The platform provides calculation and
+workflow interfaces for six backends: MACE [4, 18], UMA [19, 20], MatterSim
+[10], uPET [21], SevenNet [22], and GRACE [23]. The modular calculation
+interface is designed to make it straightforward to add other MLIPs. Compu-
+tationally demanding components can be installed in separate environments,
+which is useful when MLIP and generative-model backends have incompatible
+dependencies. The potential is exposed as a workflow parameter, so the same
+procedure can be repeated with alternative models for sensitivity analysis or
+adaptation to a particular chemical regime.
+To assess how predictions depend on the choice of potential, UvSiB can
+evaluate a committee: a set of alternative interatomic potentials applied to
+the same candidate structures. Here, committee diagnostics are used in a
+4
+
+
+Thermodynamic
+stability
+• Crystal structure
+generation and
+prediction
+• Minima hopping
+• Database structures
+• MLIP relaxation
+• Convex hull
+Dynamical stability
+and synthesizability
+• Phonon stability
+• Structure-conditioned
+synthesizability
+Optical screening
+• Band gap
+• Band-edge positions
+• Band-edge criteria vs
+redox levels
+Surface construction
+• Slab generation
+• MLIP relaxation
+• Facet ranking
+Adsorption and
+reaction
+• Adsorbate placement
+• Adsorption energies
+• Structural checks
+• CHE free-energy
+descriptors
+1
+2
+3
+4
+5
+MLIP committee
+Phase-stability
+ranking
+MLIP committee
+Surface energies
+and facet ranking
+MLIP committee
+Adsorption and
+reaction descriptors
+AiiDA provenance graph
+Inputs, codes, models,
+calculations, parent–child links
+UvSiB results database
+Queryable bulk, slab,
+adsorbate, and reaction records
+Figure 1: UvSiB workflow stages and model-sensitivity checks. Solid arrows show the
+screening sequence from thermodynamic stability through dynamical stability and synthe-
+sizability assessment, optical screening, surface construction, and adsorption and reaction
+analysis. Orange dashed arrows indicate stages whose outputs are re-evaluated with a
+committee of MLIPs to assess model sensitivity. Gray dashed arrows indicate recording of
+workflow provenance in AiiDA and scientific results in the UvSiB results database.
+restricted sense. Each committee member performs single-point calculations
+on geometries relaxed by the primary model. The spread of their predictions
+measures sensitivity to model choice. It is not a calibrated confidence inter-
+val: models may share training data, architectures, or systematic errors, so
+agreement does not establish accuracy and disagreement does not bound the
+error.
+3. Screening workflows
+The screening workflow comprises five stages: thermodynamic stability, dy-
+namical stability and synthesizability, optical screening, surface construction,
+and adsorption and reaction analysis (Fig. 1).
+3.1. Phase stability
+The PhaseDiagramMLWorkChain coordinates bulk-structure generation
+and stability screening for the requested composition and its chemical sub-
+systems. It combines newly generated candidates with structures retrieved
+from the Materials Project database (MPDB) [1], then evaluates the resulting
+set of structures with a selected primary MLIP. Structures across the target
+system and its competing subsystems, together with elemental reference en-
+tries, define the machine-learned convex hull used to assess thermodynamic
+5
+
+
+stability through the energy above the hull. The workflow can employ a
+committee of interatomic potentials to assess the model dependence of stabil-
+ity assignments. Structure-conditioned synthesizability predictions provide
+complementary advisory information for candidate selection. In addition, a
+phonon screen tests the dynamical stability of selected bulk candidates using
+force constants obtained from finite displacements and the resulting phonon
+spectrum. The selected structures are then passed to subsequent screening
+stages.
+3.1.1. Bulk-structure generation
+The workflow builds a broad candidate set for the target composition
+and for the competing phases needed to evaluate phase stability. Existing
+computationally predicted structures and experimentally observed structures
+are retrieved from the MPDB for the target composition and all compositions
+in the multi-element subsystems. Database queries select entries within a
+configured energy-above-hull window (set to 100 meV per atom).
+For a given chemical system, MatterGen [3] generates crystal structures
+across the full range of possible compositions. GNoME-based generation
+can run in parallel as an additional source of candidates [2]. A separate
+crystal-structure-prediction (CSP) route searches for polymorphs at the exact
+target composition. It can use DiffCSP, MatterGen’s composition-conditioned
+CSP mode (limited to unit cells of at most 20 atoms), and GNoME-based
+substitution [2, 3, 9]. Candidates are then combined, relaxed with the primary
+MLIP, and filtered for low energy and structural uniqueness. Up to a specified
+number of these low-energy candidates are used to initialize minima-hopping
+searches [24] to explore nearby energy minima and discover additional poly-
+morphs. Minima-hopping structures are re-relaxed with the same primary
+model and optimization settings. The initial and newly found candidates are
+then re-ranked together and stored for phase-diagram analysis.
+Before constructing the final convex hull, the workflow also re-optimizes
+the retrieved MPDB target structures, MPDB competing phases, and available
+elemental reference structures with the same primary MLIP used for generated
+candidates. This puts their energies on a consistent model-specific footing
+instead of mixing database energies from different calculation settings with
+MLIP energies.
+The hull is built from the stored entries for the target
+and its competing chemical systems, with elemental references as endpoints.
+Candidate polymorphs are compared by their energy above the hull, and
+structures within 100 meV per atom are retained. At least one target candidate
+6
+
+
+is kept whenever available.
+3.1.2. Sensitivity of phase-stability predictions
+A bulk MLIP committee provides a sensitivity diagnostic for the phase-
+stability ranking under changes in the energy model. Committee members
+compute single-point energies, forces, and stress tensors for structures relaxed
+by the primary model. On the common set of successfully evaluated structures,
+UvSiB constructs a separate phase diagram for each member and reports
+model-resolved energies above the hull, signed distances to competing phases,
+spread, and stability votes. The resulting “robust”, “unstable”, or “uncertain”
+classifications are accompanied by a force- and stress-based warning when
+the fixed primary-model geometry may bias the comparison.
+3.1.3. Dynamical stability from phonons
+Thermodynamic stability, as determined from the convex hull, does not
+necessarily imply that a structure corresponds to a local minimum of the
+potential-energy surface. Therefore, phonon calculations based on finite-
+displacement force constants are performed with phonopy [34]. The selected
+bulk structures are expanded to a supercell, symmetrically inequivalent atomic
+displacements are evaluated with the chosen MLIP, and the force constants
+are used to obtain vibrational frequencies on a reciprocal-space mesh. A
+structure is flagged as dynamically unstable when the spectrum contains
+modes below a configured negative-frequency tolerance. The screen is advi-
+sory: results depend on the supercell, mesh, potential, and numerical force
+accuracy. Imaginary modes can indicate a real instability or limitations of
+these approximations.
+3.1.4. Bulk synthesizability
+Thermodynamic stability does not by itself establish that a proposed
+bulk phase can be synthesized. UvSiB supplements phase-diagram screening
+with a structure-conditioned synthesizability assessment based on the Crystal
+Synthesis Large Language Model (CSLLM) framework [25]. After energy-
+above-hull selection, the workflow represents each selected relaxed crystal by
+its symmetry, lattice, and Wyckoff-site information and scores the model’s
+closed-label True/False responses. For each structure, the normalized True-
+label score and its binary entropy are recorded.
+Separate formula-conditioned CSLLM tasks propose a synthesis-method
+class (solid state, solution, or both) and precursor lists. These predictions
+7
+
+
+are shared by polymorphs of the same composition. Recorded domain and
+output-quality indicators help interpret these suggestions: precursor checks
+address elemental consistency rather than balanced reaction stoichiometry or
+laboratory feasibility. The structure-dependent score can therefore distinguish
+candidate polymorphs, whereas the method and precursor suggestions cannot.
+3.2. Optical screening
+The OpticalScreenWorkChain provides a rapid estimate of the band gap
+and absolute band-edge positions. The implementation described here can
+use a multi-fidelity MEGNet model [26] and an ALIGNN-based model [27,
+28] for band-gap prediction. The models are pretrained and are therefore
+used as screening tools rather than as replacements for electronic-structure
+calculations.
+Absolute band-edge positions are estimated using an electronegativity-
+based relation of the Butler–Ginley type [29].
+The predicted band gap
+and estimated band edges can then be compared with the redox potentials
+associated with a target photocatalytic reaction. A candidate satisfying the
+required conduction- and valence-band alignment passes the corresponding
+thermodynamic straddle criterion, which is a requirement for unassisted
+overall water splitting. For a single half-reaction, such as the oxygen evolution
+reaction (OER) at a photoanode, only the corresponding band edge is required,
+because the counter-reaction proceeds at a separate electrode and can be
+assisted by an applied bias.
+3.3. Surface construction
+The SurfaceBuilderWorkChain constructs slab models of selected bulk
+structures. After crystallographic standardization, it enumerates candidate
+facets and terminations, then relaxes the resulting slabs with the primary
+MLIP. ASE [30], pymatgen [31], and spglib [32] are used for structure manip-
+ulation, slab generation, and symmetry analysis. Each retained slab keeps an
+identifier linking it to its parent bulk, so calculations batched across structures
+remain traceable.
+To assess sensitivity to the choice of potential, committee members evaluate
+fixed-geometry single-point energies for each primary-model-relaxed slab and
+its parent bulk reference. These energies give a model-specific surface energy
+for each slab. UvSiB summarizes their mean, sample standard deviation,
+and range, and compares per-model slab rankings, lowest-energy facets, and
+surface selections. Residual forces on the fixed geometries provide a separate
+8
+
+
+heuristic warning when alternative potentials may favor further relaxation. If
+the models agree on the ranking and no geometry warning is raised, the result
+is classified as “robust”. Otherwise, it is marked “uncertain” or “geometry
+sensitive”.
+3.4. Adsorption and reaction analysis
+The AdsorbatesWorkChain places adsorbates on selected surfaces, per-
+forms structural relaxation, and evaluates adsorption energies. The number of
+adsorption sites considered can be reduced by identifying symmetry-equivalent
+sites before submitting the calculations. The resulting adsorption energies
+are combined with thermochemical corrections and reaction references using
+the CHE framework to obtain reaction free-energy diagrams and related
+catalytic descriptors. Geometric and connectivity-based checks are applied
+before a relaxed configuration is accepted as the intended adsorbate species.
+These checks are necessary because numerical convergence and conservation
+of composition do not ensure that the adsorbate retains its intended structure.
+For stored reaction-path candidates, the committee evaluates single-point
+energies of the relaxed clean slab, adsorbed intermediates, and gas-phase
+references under each potential. These energies feed the same reaction-specific
+free-energy and overpotential expression used in the primary adsorption
+workflow, retaining its thermochemical and CHE corrections. The resulting
+per-model overpotentials and reaction-step free energies are summarized by
+mean, sample standard deviation, and range. A candidate is labeled “robust”
+only when committee members agree on the potential-determining step, its
+overpotential spread meets the configured threshold, and the force-based
+fixed-geometry check does not indicate disagreement. Otherwise, it is flagged
+as “uncertain energetics” or “geometry disagreement”.
+4. Installation and execution environment
+UvSiB is distributed as a Python package requiring Python 3.10 or later.
+The core package provides workflows, calculation plugins, and interfaces to
+materials-science libraries. External models with substantial or incompatible
+dependencies can be installed in separate environments.
+The repository
+documents this configuration for optical screening and individual MLIP
+backends.
+A typical installation starts by cloning the repository and installing the
+package in editable mode:
+9
+
+
+git clone https://github.com/uvsibproject/uvsib.git
+cd uvsib
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+5. BiVO4 case study and comparison with literature
+This section demonstrates the integrated workflow for the four-electron
+OER on BiVO4. The subsections follow the order of the screening pipeline,
+from bulk stability through lattice dynamics, synthesizability, light harvesting,
+and surface selection to reaction energetics. SevenNet (checkpoint omat24)
+is the primary potential used to relax and evaluate the bulk and surface
+structures. UMA (checkpoint omat) and MACE (checkpoint omat_pbe) act
+as committee models. They provide single-point energies, forces, and stresses
+on the SevenNet-relaxed geometries without further relaxation.
+The campaign log records 40 launched calculation processes. These com-
+prise 19 SevenNet, 4 UMA, 4 MACE, 6 MatterGen, and 3 Minima hopping
+processes, together with one process each for DiffCSP, CSLLM, phonon,
+and electronic calculations. This count refers to workflow processes rather
+than individual calculations, because a single process can evaluate many
+structures. For example, each committee model performed 212 new single-
+point calculations for the convex hull and evaluated all 236 retained reaction
+candidates.
+5.1. Bulk stability and committee sensitivity
+The three model-specific convex hulls are built from a common set of
+229 structures. Eight BiVO4 bulk candidates were selected from this set
+and are labeled B-01 to B-08 in campaign order (Table 1). The candidates
+originate from four sources. MPDB(exp.) denotes an experimentally observed
+structure retrieved from the MPDB, and MPDB(stb.) denotes a structure
+retrieved from the MPDB because it is listed as computationally stable.
+“generated” denotes a structure produced by the MatterGen chemical-system
+generation route, and “CSP” denotes a candidate from the composition-specific
+crystal-structure-prediction route.
+For each model m (SevenNet, UMA, or MACE), the signed distance to the
+convex hull, ∆Ed,m, equals the energy above the hull Ehull,m for a structure
+10
+
+
+Table 1: Selected BiVO4 bulk structures from the calculated campaign.
+Ehull is the
+SevenNet energy above the convex hull, and the ± value is the sample standard deviation
+across SevenNet, UMA, and MACE. Gap entries are the HSE-targeted MEGNet and
+TBmBJ-targeted ALIGNN predictions. PT is the CSLLM synthesizability score.
+Bulk ID Source
+MP ID
+Ehull
+Band gap (eV)
+PT
+(meV/atom) MEGNet ALIGNN
+B-01
+MPDB(exp.) mp-aaabfbmg
+0 ± 0
+3.39
+2.94
+0.98
+B-02
+MPDB(exp.) mp-aaaabici
+13 ± 1
+2.92
+2.42
+0.91
+B-03
+MPDB(exp.) mp-aaabeucm
+23 ± 2
+3.30
+2.83
+0.93
+B-04
+generated
+-
+31 ± 1
+3.33
+2.33
+0.95
+B-05
+generated
+-
+60 ± 4
+3.36
+2.61
+0.94
+B-06
+MPDB(stb.) mp-aaackrae
+61 ± 4
+3.91
+2.67
+0.88
+B-07
+MPDB(stb.) mp-aaacktqz
+78 ± 3
+3.39
+2.98
+0.91
+B-08
+CSP
+-
+92 ± 3
+3.09
+2.47
+0.44
+above the hull. For a structure on the hull, it is the negative energy margin
+to the next-lowest competitor, which is either a different polymorph of the
+same composition or a decomposition into other phases. A model gives a
+stability vote if Ehull,m ≤100 meV/atom. The spread, σ(∆Ed), is defined
+as the sample standard deviation of the signed distances obtained from the
+three models, and the bias is the SevenNet signed distance minus the mean of
+UMA and MACE. The resulting hull-vote label is “robust” when all models
+place the structure within the threshold, “unstable” when all place it above
+the threshold, and “uncertain” when the votes differ (Table 2).
+Because the committee energies, forces, and stresses are evaluated on
+SevenNet-relaxed structures, these structures are not at the UMA and MACE
+minima. We estimate how residual forces and cell-shape stress could affect
+the hull comparison with a harmonic approximation, using an effective force
+constant k = 10 eV/Å2 and a shear modulus G = 50 GPa. The per-atom force
+and deviatoric-stress contributions for structure s and model m are
+∆EF(s, m) = ⟨|Fi|2⟩
+2k
+,
+∆Eσ(s, m) = Vatom|σdev|2
+4G
+,
+σdev = σ −tr σ
+3 I.
+(1)
+Here ⟨|Fi|2⟩is the mean squared atomic force and Vatom is the volume per
+atom. The tensor σdev is the deviatoric (cell-shape-changing) part of the stress
+tensor, with |σdev|2 = ∑︁
+ab σ2
+dev,ab, and the conversion 1 GPa Å3 = 6.24 meV
+puts the stress term in energy units. For X ∈{F, σ}, the correction for
+11
+
+
+Table 2: Bulk stability sensitivity across SevenNet and the UMA and MACE committee
+models. All energies are given in meV/atom. Ehull is the model-resolved energy above the
+convex hull. σ(∆Ed) is the sample standard deviation of the signed hull distances, and the
+bias is the SevenNet signed distance minus the mean of UMA and MACE. δF,m∗and δσ,m∗
+are the combined candidate-plus-competitor force- and stress-related relaxation corrections,
+evaluated with the committee model m∗that gives the largest total correction. The total
+correction ∆Etotal = δF,m∗+δσ,m∗is compared with the limit max[σ(∆Ed), 3.0 meV/atom].
+Totals are calculated before rounding and may therefore differ from the sum of the displayed
+components. The label “robust” denotes committee-consistent hull-threshold votes, and
+the correction test is reported separately.
+Bulk ID
+Ehull
+σ(∆Ed)
+Bias
+Votes
+δF,m∗
+δσ,m∗
+∆Etotal/limit
+Label
+SevenNet
+UMA
+MACE
+B-01
+0.0
+0.0
+0.1
+0.1
+−0.1
+3/3
+0.2
+0.0
+0.2/3.0
+robust
+B-02
+13.4
+16.3
+15.1
+1.4
+−2.3
+3/3
+0.1
+0.0
+0.2/3.0
+robust
+B-03
+23.2
+21.1
+19.9
+1.7
++2.7
+3/3
+0.4
+0.0
+0.4/3.0
+robust
+B-04
+30.7
+31.6
+31.9
+0.6
+−1.0
+3/3
+0.3
+0.4
+0.6/3.0
+robust
+B-05
+60.0
+66.1
+68.6
+4.4
+−7.3
+3/3
+0.1
+0.4
+0.5/4.4
+robust
+B-06
+60.6
+60.4
+54.3
+3.6
++3.2
+3/3
+0.2
+0.1
+0.3/3.6
+robust
+B-07
+78.0
+74.1
+72.9
+2.7
++4.5
+3/3
+0.6
+0.0
+0.6/3.0
+robust
+B-08
+91.9
+97.0
+92.2
+2.8
+−2.7
+3/3
+1.0
+0.0
+1.0/3.0
+robust
+model m is δX,m = ∆EX(bulk, m) + ∑︁
+j xj∆EX(j, m). The index j runs over
+the competing phases in the decomposition, with atomic fractions xj. For
+a structure on the hull, j refers to the next-best competitor. To keep the
+estimate conservative, we select m∗= arg maxm(δF,m + δσ,m) and take both
+correction components from this model. Their sum, ∆Etotal = δF,m∗+ δσ,m∗,
+is compared with the tolerance max[σ(∆Ed), 3.0 meV/atom]. A structure
+whose ∆Etotal exceeds the tolerance is flagged as “relaxation-sensitive”. This
+flag is reported separately and does not change the hull-vote label. The
+harmonic estimate is a heuristic for energy sensitivity. It neither predicts
+atomic displacements nor replaces a hull recalculated after relaxation.
+All eight candidates receive 3/3 hull-stability votes and are therefore
+committee-consistent. Their SevenNet energies above the hull range from
+0 to 92 meV/atom. The differences between the three models are at most
+approximately 9 meV/atom for any candidate, with the largest difference
+for B-05, and the absolute bias of SevenNet reaches 7.3 meV/atom. The
+estimated relaxation corrections are at most 1.0 meV/atom and remain well
+below the tolerances of 3.0–4.4 meV/atom, so no candidate is flagged as
+relaxation-sensitive.
+12
+
+
+Table 3: SevenNet phonon screen for the bulk candidates that were not taken from
+the MPDB. νmin is the lowest phonon frequency and negative values denote imaginary
+frequencies. The “q-points with imaginary modes” column reports the number of irreducible
+q-points with at least one branch below −0.1 THz, out of the total number of irreducible
+q-points and without symmetry weights. The supercell column gives the diagonal supercell
+and its number of atoms.
+Bulk ID Source
+νmin
+q-points with
+Supercell
+(THz)
+imaginary modes
+(atoms)
+B-04
+generated −2.64
+1055/2000
+2 × 2 × 2 (96)
+B-05
+generated −0.57
+62/4000
+2 × 2 × 2 (96)
+B-08
+CSP
+−2.38
+3774/4000
+2 × 2 × 1 (72)
+5.2. Lattice dynamics
+SevenNet phonon calculations with the finite-displacement method were
+performed for the two generated candidates and the CSP candidate (Ta-
+ble 3). Phonon calculations were not performed for the five MPDB structures.
+Phonons were sampled on a 20 × 20 × 20 reciprocal-space mesh covering
+the Brillouin zone, with the zone-center Γ point excluded. A mode below
+−0.1 THz counts as imaginary, and imaginary frequencies are reported as
+negative numbers.
+All three candidates show imaginary modes in the SevenNet calcula-
+tions using finite supercells, indicating possible dynamical instabilities.
+The lowest frequency is −2.64 THz for B-04 and −2.38 THz for B-08,
+compared with −0.57 THz for B-05.
+Imaginary branches occur at 1055
+of 2000 symmetry-irreducible q-points (wavevectors grouped by crystal
+symmetry) for B-04, at 3774 of 4000 for B-08, and at 62 of 4000 for B-05.
+These counts are not weighted by q-point multiplicity and therefore do
+not give the fraction of the Brillouin zone affected.
+They nevertheless
+indicate that imaginary modes are widespread on the sampled mesh for
+B-04 and B-08 and occur at only a few q-points for B-05.
+Several approximations limit the interpretation of these modes.
+The
+supercells were chosen to be at least 8 Å along each axis, and force constants
+beyond half the supercell are neglected. Given these supercell sizes and the
+absence of DFT phonon calculations, some of the imaginary modes may be
+artifacts arising from the supercell size or the potential. The phonon screen
+is advisory, and no candidate was removed on this basis.
+13
+
+
+5.3. Synthesizability
+For each candidate, CSLLM returns a normalized True-label score PT. Its
+binary entropy,
+H = −PT log2 PT −(1 −PT) log2(1 −PT),
+(2)
+measures how decisive the score is, from 0 bits for a confident answer to 1 bit
+for a coin flip. With the default thresholds, a candidate is labeled “uncertain”
+if its entropy exceeds 0.8 bits. Otherwise, it is labeled “synthesizable” if
+PT ≥0.5 and “not synthesizable” if PT < 0.5. These labels are advisory and
+do not filter candidates from subsequent workflow stages.
+The structure-conditioned CSLLM scores classify seven of the eight candi-
+dates as synthesizable, with scores between 0.88 and 0.98 (Table 1). The CSP
+candidate B-08 receives a score of 0.44, which corresponds to H = 0.99 bits
+and therefore an “uncertain” label. CSLLM uses experimentally reported
+structures from the Inorganic Crystal Structure Database (ICSD) [43] as
+positive training examples [25]. The three MPDB(exp.) structures are exper-
+imentally known polymorphs and may be included in, or closely related to,
+this training set. Their scores are therefore not independent predictions. At
+the composition level, CSLLM favors the solid-state route (P = 0.92) over
+the solution route (P = 0.08). Because the method and precursor predictions
+depend only on composition, they do not distinguish polymorphs and serve
+only as advisory information.
+5.4. Light harvesting and model-resolved band-edge alignment
+Light harvesting is assessed with two pretrained band-gap models. The
+megnet_mfi model targets the Heyd–Scuseria–Ernzerhof (HSE06) gap [35, 36],
+and the alignn_mbj model targets the Tran–Blaha modified Becke–Johnson
+(TBmBJ) gap [28]. Because the two models target different levels of electronic-
+structure theory, their outputs are evaluated separately rather than averaged.
+Band edges are estimated with the empirical Butler–Ginley/Mulliken relation
+from the composition-dependent Mulliken electronegativity χ and the refer-
+ence energy Ee = 4.5 eV, the approximate energy of the standard hydrogen
+electrode (SHE) relative to vacuum. This relation gives potentials versus SHE.
+The calculations assume pH 0, where the SHE and the reversible hydrogen
+electrode (RHE) scales coincide, so no pH conversion is applied. Expressed in
+volts versus RHE at pH 0, the conduction- and valence-band edges are
+ECB = χ −Ee −Eg
+2 ,
+EVB = ECB + Eg,
+(3)
+14
+
+
+B-01
+B-02
+B-03
+B-04
+B-05
+B-06
+B-07
+B-08
+−0.5
+0.0
+0.5
+1.0
+1.5
+2.0
+2.5
+3.0
+3.5
+Potential (V vs RHE)
+MEGNet (HSE target)
+ALIGNN (TBmBJ target)
+Figure 2: Model-specific estimated band edges (V vs RHE at pH 0, with more reducing
+potentials at the bottom) for all eight BiVO4 candidates. Each bar extends from ECB at
+the bottom to EVB at the top. Blue bars show MEGNet (HSE target), and orange bars
+show ALIGNN (TBmBJ target). Horizontal lines mark H+/H2 and O2/H2O, and shaded
+bands show the required 0.20 V margins. Labels give the bulk IDs listed in Table 1. The
+empirical estimates carry an uncertainty of 0.3–0.5 V.
+where Eg is the gap predicted by each model. A candidate straddles the
+redox window if the reduction margin Ured −ECB and the oxidation margin
+EVB −Uox are both at least 0.20 V, with Ured = 0 V (H+/H2) and Uox = 1.23 V
+(O2/H2O) versus RHE. Because χ depends only on composition, all candidates
+share the same band-edge midpoint and differ only through their predicted
+gaps (Fig. 2).
+For the OER half-reaction at a photoanode, all eight candidates satisfy the
+oxidation margin in both models, with predicted valence-band edges between
+2.70 and 3.49 V versus RHE. The full straddle, in contrast, depends on the
+gap model. MEGNet conduction-band edges range from −0.42 to +0.07 V,
+whereas ALIGNN edges range from +0.04 to +0.37 V. ALIGNN therefore
+predicts no full straddle. With MEGNet, only the MPDB(stb.) candidate
+B-06 meets both margins. No candidate straddles the redox window in both
+models. This difference follows from the separate HSE- and TBmBJ-targeted
+gaps. It highlights the uncertainty of empirical band-edge screening and does
+not establish photocatalytic feasibility.
+15
+
+
+5.5. Surface selection
+A facet is a crystallographic surface orientation indexed by Miller indices
+(hkl), and each distinct slab termination is counted as one surface candidate.
+For a symmetric, stoichiometric slab with two equivalent surfaces, the surface
+energy predicted by model m is
+γm = (Eslab,m −Nϵbulk,m)/(2A),
+(4)
+where Eslab,m is the slab energy, N is the number of slab atoms, ϵbulk,m is
+the parent-bulk energy per atom, and A is the surface area. The surface
+candidates of each parent structure are then ranked by γm, with lower values
+indicating more favorable surfaces among the slabs sampled.
+The models agree on the lowest-energy termination for four of the five
+BiVO4 parent structures. The exception is B-04, whose two lowest-energy
+terminations of the same (2 0 1) facet are nearly degenerate and swap order
+under UMA. For each parent structure, the cross-model surface-energy range
+(maximum minus minimum across the three models) lies between 0.0037 and
+0.0144 eV/Å2 (0.06–0.23 J/m2). These comparisons are limited to the sampled
+slabs, which may not include all relevant facets and terminations. Because
+the exposed facet can strongly affect the photocatalytic water-splitting per-
+formance of BiVO4 [37], this limitation also affects the interpretation of the
+reaction screen.
+5.6. Reaction energetics
+For each fixed adsorption configuration, the three models evaluate the
+same four-electron OER expression within the CHE approach, with common
+thermochemical corrections and reference conventions. The CHE approach
+estimates proton–electron transfer free energies using molecular reference
+states, without explicitly calculating solvated protons and electrons. The
+overpotential η is the additional potential required to make all four reaction
+steps downhill,
+η = maxi ∆Gi
+e
+−1.23 V,
+(5)
+where ∆Gi is the free-energy change of OER step i at zero applied potential.
+The potential-determining step (PDS) is the step with the largest uphill
+free-energy change, and the spread ση is the sample standard deviation of η
+across SevenNet, UMA, and MACE.
+16
+
+
+As for the bulk structures, the committee models evaluate SevenNet
+geometries rather than their own minima. Geometry sensitivity is therefore
+estimated from the residual forces on these fixed structures, excluding fixed
+atoms and slab stress. With k = 10 eV/Å2, the conservative surface and
+reaction estimates are
+δγm =
+∑︁
+i∈slab |Fi|2/(2k) + Nslab⟨|F|2⟩bulk/(2k)
+2A
+,
+(6)
+δηm = 1
+e max
+i
+∑︂
+s⃓⃓⃓⃓
+∂∆Gi
+∂Es⃓⃓⃓⃓
+∑︁
+j∈s |Fj|2
+2k
+.
+(7)
+Here s indexes the species of a reaction configuration (the clean slab, the
+adsorbed intermediates, and the gas references per molecule), Es is the
+energy of species s, and i indexes an OER step. A geometry-sensitivity warn-
+ing is assigned when maxm δγm > max(σγ, 0.0020 eV/Å
+2
+) or maxm δηm >
+max(ση, 0.05 V), where σγ and ση are the committee sample standard devia-
+tions of the surface energy and the overpotential. These single-force-constant
+harmonic heuristics indicate where the fixed geometry may matter. They are
+not committee-model relaxation energies and are reported separately from
+the energy spread. A reaction configuration is labeled “robust” (committee-
+consistent) only if all three models give the same PDS, ση ≤0.10 V, and no
+geometry-sensitivity warning is raised.
+The screen retains 236 reaction configurations with predicted overpotential
+η ≤2.0 V. Table 4 lists the model-resolved overpotentials for the configuration
+that SevenNet selects for each parent. The lowest parent-level SevenNet
+value is 0.63 V for B-03. UMA and MACE give 0.74 and 0.61 V for the
+same configuration, which yields ση = 0.071 V. The committee models select
+the same best configuration as SevenNet for B-01 and B-03. For B-04 and
+B-05, they prefer a different configuration on the same facet, with minimum
+overpotentials of 0.70–0.79 V.
+Only 2 of the 236 configurations meet all three committee-consistency
+criteria. The configurations for B-01, B-03, and B-05 carry a geometry-
+sensitivity warning, and the spread for B-04 exceeds the 0.10 V limit.
+5.7. Committee sensitivity
+Figure 3 summarizes the committee comparison at the three workflow
+levels. The model-resolved energies above the hull differ by at most about
+9 meV/atom for any structure. The surface energies of all 20 slabs lie close to
+17
+
+
+B-01
+B-02
+B-03
+B-04
+B-05
+B-06
+B-07
+B-08
+0
+20
+40
+60
+80
+100
+ Ehull (meV/atom)
+(a)
+SevenNet
+UMA
+MACE
+0.03
+0.06
+0.09
+0.12
+SevenNet surface energy (eV/Å2)
+0.03
+0.06
+0.09
+0.12
+Committee surface
+energy (eV/Å2)
+(b)
+UMA
+MACE
+Parity
+B-01
+B-03
+B-04
+B-05
+0.4
+0.6
+0.8
+1.0
+1.2
+Overpotential (V)
+(c)
+SevenNet
+UMA
+MACE
+Figure 3: Committee sensitivity at the bulk, surface, and adsorption levels, evaluated
+through single-point calculations at fixed SevenNet geometries. (a) Model-specific energies
+above the convex hull for the eight bulk candidates.
+(b) Surface energies of the 20
+retained slabs from UMA and MACE against SevenNet. The line marks parity. (c) OER
+overpotentials for each parent’s lowest-overpotential SevenNet configuration (Table 4).
+18
+
+
+Table 4: Model-resolved overpotentials (V) for each parent’s lowest-overpotential SevenNet
+configuration, evaluated at fixed SevenNet geometries. The reported ση is the sample
+standard deviation across the three models. The last column indicates whether the lowest-
+overpotential configuration of each committee model is the same (facet, site, and coverage)
+as that of SevenNet.
+Bulk ID
+SevenNet
+UMA
+MACE
+ση
+Best candidate agrees
+B-01
+1.05
+1.12
+1.05
+0.042
+yes
+B-03
+0.63
+0.74
+0.61
+0.071
+yes
+B-04
+0.74
+0.88
+0.95
+0.109
+no
+B-05
+0.78
+0.75
+0.82
+0.035
+no
+*
+*OH
+*O
+*OOH
+* + O2
+Reaction intermediates
+0
+1
+2
+3
+4
+5
+6
+Free energy, ΔG (eV)
+η = 0.63 V
+SevenNet
+UMA
+MACE
+Figure 4: OER free-energy diagram at 0 V vs RHE for the lowest-overpotential SevenNet
+configuration. The configuration lies on the (0 1 0) facet of B-03, at a hollow adsorption
+site with 1/4 ML coverage in a 2 × 2 surface cell. Horizontal bars show the cumulative free
+energies of the reaction intermediates. Connecting lines indicate the free-energy changes
+between successive intermediates.
+the parity line, with the UMA and MACE values generally slightly lower than
+the corresponding SevenNet values. The predicted overpotentials for the four
+parent-level configurations differ by up to .21 V across models. Figure 4 shows
+the free-energy diagram of the lowest-overpotential SevenNet configuration,
+on the (0 1 0) facet of B-03.
+All three models identify ∗→∗OH as the
+potential-determining step and give similar free-energy steps. The geometry
+diagnostic nevertheless flags residual adsorbate forces for this configuration,
+so it does not qualify as committee-consistent.
+19
+
+
+5.8. Comparison with literature for selected BiVO4 polymorphs
+Three experimentally reported polymorphs appear in Table 1: zircon-type
+BiVO4 (I41/amd, B-01, mp-aaabfbmg), tetragonal scheelite (I41/a, B-02, mp-
+aaaabici), and orthorhombic pucherite (Pbcn, B-03, mp-aaabeucm). Neither
+of the two monoclinic MPDB(stb.) candidates (C2 and C2/c) corresponds
+to monoclinic scheelite, the stable phase at ambient conditions and the one
+commonly used in BiVO4 photoanodes [38, 39, 40].
+Relative stability. Calorimetry places zircon-type BiVO4 about 15 kJ/mol
+(26 meV/atom) above tetragonal scheelite in enthalpy [41]. The Materials
+Project entries give the same ordering but a smaller separation: tetragonal
+scheelite is on the calculated hull, and zircon-type BiVO4 lies 3 meV/atom
+above it [1]. All three MLIPs reverse this ordering on the SevenNet-relaxed
+geometries: zircon-type BiVO4 lies within 0.1 meV/atom of each model’s hull,
+whereas tetragonal scheelite lies 13–16 meV/atom above it. Thus, all three
+models retain both polymorphs within the 100 meV/atom screening window,
+but none reproduces their relative ordering. For pucherite, the SevenNet
+and Materials Project energies above the hull are numerically close (23 and
+24 meV/atom, respectively).
+Band gaps and band edges. The measured optical gap is about 2.9 eV for
+zircon-type BiVO4 and about 2.4 eV for monoclinic scheelite [42]. Tetragonal
+scheelite is reported to have a gap similar to that of monoclinic scheelite [38].
+Both models reproduce the qualitative trend of a larger gap for zircon-type
+BiVO4 than for tetragonal scheelite: MEGNet predicts 3.39 versus 2.92 eV, and
+ALIGNN predicts 2.94 versus 2.42 eV. For zircon-type BiVO4, the ALIGNN
+prediction is numerically closer to the experimentally measured optical gap.
+For tetragonal scheelite, the empirical conduction- and valence-band edges at
+pH 0 are +0.07 and +3.00 V versus RHE using the MEGNet gap, and +0.33
+and +2.74 V using the ALIGNN gap. The corresponding literature values for
+BiVO4 photoanodes are near 0 and +2.4 V versus RHE [39].
+6. Discussion
+UvSiB complements AiiDA’s execution and provenance infrastructure by
+defining the scientific dependencies between crystal generation, bulk stability,
+optical screening, surface construction, and reaction analysis. Its contribution
+relative to individual generators, atomistic libraries, and pretrained property
+models is the integration of these methods while preserving candidate identity
+and explicit model choices throughout the workflow.
+20
+
+
+The BiVO4 campaign illustrates the importance of complementary di-
+agnostics in interpreting screening results. The three MLIPs show good
+agreement in predicting bulk stability and selecting surfaces, but substan-
+tially weaker agreement in predicting reaction energetics. Of the 236 reaction
+configurations, only 2 satisfy the PDS, overpotential-spread, and geometry
+criteria. Both lie on the (2 0 1) facet of B-04 and have SevenNet overpo-
+tentials of 1.67 and 1.71 V. However, B-04 has an imaginary phonon mode
+at −2.64 THz, while the lowest-overpotential configuration (0.63 V) on B-03
+is flagged by residual adsorbate forces. Parent-level overpotentials also dif-
+fer by up to 0.21 V between models. Moreover, all three MLIPs predict a
+zircon–scheelite stability order opposite to calorimetry and Materials Project
+data, demonstrating that model consensus does not guarantee accuracy. Both
+band-gap models reproduce the experimental ordering, with ALIGNN closer
+to the measured gap of zircon-type BiVO4. Together, these results highlight
+the complementary roles of energetic, structural, and optical diagnostics in
+prioritizing candidates for higher-fidelity calculations, rather than providing
+validation of catalytic activity or phase stability.
+The reliability of a UvSiB screening campaign is limited by the accuracy
+and applicability of its structure generators, MLIPs, and property models.
+Optical screening relies on pretrained bulk-property models and empirical
+band-edge estimates rather than explicit DFT calculations. It does not resolve
+effects associated with defects, interfaces, excitons, or surface dipoles.
+Future work will focus on developing reproducible demonstration cam-
+paigns and benchmarks and improving user-facing interfaces. In particular,
+a public web interface to UvSiB is planned, through which users can sub-
+mit a query for a given chemical system and target reaction and obtain the
+resulting screening campaign without installing or operating the workflow
+infrastructure themselves.
+7. Conclusions
+UvSiB provides an integrated, provenance-aware framework for computa-
+tional screening of candidate catalytic materials. It connects bulk-structure
+generation, thermodynamic and dynamical stability assessment, synthesizabil-
+ity screening, optical screening, surface construction, and adsorption analysis
+through modular workflows and persistent scientific records. The BiVO4
+OER case study comprises 8 bulk structures (5 structures from the Materials
+Project, 2 generated candidates, and 1 CSP candidate) and 236 reaction con-
+21
+
+
+figurations. The screening results reveal good agreement among the MLIPs
+for bulk stability and surface selection, but substantially weaker agreement
+for reaction energetics.
+Acknowledgments
+The authors acknowledge funding from the European Union’s Just Transi-
+tion Fund (JTF), administered by the Sächsische Aufbaubank (SAB), through
+the InfraProNet Research 2021–2027 program. The authors gratefully acknowl-
+edge the computing time provided on the high-performance computing cluster
+RoSI (Rossendorf Supercomputing Infrastructure) at the Helmholtz-Zentrum
+Dresden-Rossendorf (HZDR).
+Data availability
+Because UvSiB is under active development, software versions and inter-
+faces may change between releases. The raw data for the BiVO4 case study
+are available at https://doi.org/10.14278/rodare.5164.
+References
+[1] A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D. Richards, S. Dacek,
+S. Cholia, D. Gunter, D. Skinner, G. Ceder, K. A. Persson, Commentary:
+The Materials Project: A materials genome approach to accelerating
+materials innovation, APL Mater. 1 (2013) 011002. https://doi.org/
+10.1063/1.4812323.
+[2] A. Merchant, S. Batzner, S. S. Schoenholz, M. Aykol, G. Cheon, E. D.
+Cubuk, Scaling deep learning for materials discovery, Nature 624 (2023)
+80–85.
+[3] C. Zeni, R. Pinsler, D. Zügner, A. Fowler, M. Horton, X. Fu, Z. Wang,
+A. Shysheya, J. Crabbé, S. Ueda, R. Sordillo, L. Sun, J. Smith, B. Nguyen,
+H. Schulz, S. Lewis, C.-W. Huang, Z. Lu, Y. Zhou, H. Yang, H. Hao, J. Li,
+C. Yang, W. Li, R. Tomioka, T. Xie, A generative model for inorganic
+materials design, Nature 639 (2025) 624–632.
+[4] I. Batatia, D. P. Kovács, G. N. C. Simm, C. Ortner, G. Csányi, MACE:
+Higher order equivariant message passing neural networks for fast and
+22
+
+
+accurate force fields, in: Advances in Neural Information Processing
+Systems, Vol. 35, 2022, pp. 11423–11436.
+[5] A. Fujishima, K. Honda, Electrochemical photolysis of water at a semi-
+conductor electrode, Nature 238 (1972) 37–38. https://doi.org/10.
+1038/238037a0.
+[6] A. Fujishima, X. Zhang, D. A. Tryk, TiO2 photocatalysis and related
+surface phenomena, Surf. Sci. Rep. 63 (2008) 515–582. https://doi.
+org/10.1016/j.surfrep.2008.10.001.
+[7] J. Greeley, T. F. Jaramillo, J. Bonde, I. Chorkendorff, J. K. Nørskov,
+Computational high-throughput screening of electrocatalytic materials
+for hydrogen evolution, Nat. Mater. 5 (2006) 909–913.
+[8] Z. W. Seh, J. Kibsgaard, C. F. Dickens, I. Chorkendorff, J. K. Nørskov,
+T. F. Jaramillo, Combining theory and experiment in electrocatalysis:
+Insights into materials design, Science 355 (2017) eaad4998.
+[9] R. Jiao, W. Huang, P. Lin, J. Han, P. Chen, Y. Lu, Y. Liu, Crystal
+structure prediction by joint equivariant diffusion, in: Advances in Neural
+Information Processing Systems, Vol. 36, 2023.
+[10] H. Yang, C. Hu, Y. Zhou, et al., MatterSim: A deep learning atomistic
+model across elements, temperatures and pressures, arXiv:2405.04967
+(2024).
+[11] J. K. Nørskov, J. Rossmeisl, A. Logadottir, L. Lindqvist, J. R. Kitchin,
+T. Bligaard, H. Jónsson, Origin of the overpotential for oxygen reduction
+at a fuel-cell cathode, J. Phys. Chem. B 108 (2004) 17886–17892.
+[12] S. P. Huber, S. Zoupanos, M. Uhrin, L. Talirz, L. Kahle, R. Häusel-
+mann, D. Gresch, T. Müller, A. V. Yakutovich, C. W. Andersen, F. F.
+Ramirez, C. S. Adorf, F. Gargiulo, S. Kumbhar, E. Passaro, C. John-
+ston, A. Merkys, A. Cepellotti, N. Mounet, N. Marzari, B. Kozinsky,
+G. Pizzi, AiiDA 1.0, a scalable computational infrastructure for auto-
+mated reproducible workflows and data provenance, Sci. Data 7 (2020)
+300.
+[13] M. Uhrin, S. P. Huber, J. Yu, N. Marzari, G. Pizzi, Workflows in
+AiiDA: Engineering a high-throughput, event-based engine for robust
+23
+
+
+and modular computational workflows, Comput. Mater. Sci. 187 (2021)
+110086.
+[14] A. Jain, S. P. Ong, W. Chen, B. Medasani, X. Qu, M. Kocher, M. Braf-
+man, G. Petretto, G.-M. Rignanese, G. Hautier, D. Gunter, K. A. Persson,
+FireWorks: a dynamic workflow system designed for high-throughput
+applications, Concurr. Comput.: Pract. Exper. 27 (2015) 5037–5059.
+[15] A. S. Rosen, M. Gallant, J. George, J. Riebesell, H. Sahasrabuddhe, J.-X.
+Shen, M. Wen, M. L. Evans, G. Petretto, D. Waroquiers, G.-M. Rignanese,
+K. A. Persson, A. Jain, A. M. Ganose, Jobflow: Computational workflows
+made simple, J. Open Source Softw. 9 (2024) 5995.
+[16] A. M. Ganose, H. Sahasrabuddhe, M. Asta, et al., Atomate2: modular
+workflows for materials science, Digital Discovery 4 (2025) 1944–1973.
+https://doi.org/10.1039/D5DD00019J.
+[17] M. Gjerding, T. Skovhus, A. Rasmussen, F. Bertoldo, A. H. Larsen, J. J.
+Mortensen, K. S. Thygesen, Atomic Simulation Recipes: A Python frame-
+work and library for automated workflows, Comput. Mater. Sci. 199 (2021)
+110731. https://doi.org/10.1016/j.commatsci.2021.110731.
+[18] I. Batatia, P. Benner, Y. Chiang, et al., A foundation model for atomistic
+materials chemistry, arXiv:2401.00096 (2023).
+[19] B. M. Wood, M. Dzamba, X. Fu, M. Gao, M. Shuaibi, L. Barroso-Luque,
+et al., UMA: A family of universal models for atoms, arXiv:2506.23971
+(2025).
+[20] L. Barroso-Luque, M. Shuaibi, X. Fu, B. M. Wood, M. Dzamba, M. Gao,
+A. Rizvi, C. L. Zitnick, Z. W. Ulissi, Open Materials 2024 (OMat24)
+inorganic materials dataset and models, arXiv:2410.12771 (2024).
+[21] S. Pozdnyakov, M. Ceriotti, Smooth, exact rotational symmetrization
+for deep learning on point clouds, in: Advances in Neural Information
+Processing Systems, Vol. 36, 2023, pp. 79469–79501.
+[22] Y. Park, J. Kim, S. Hwang, S. Han, Scalable parallel algorithm for graph
+neural network interatomic potentials in molecular dynamics simulations,
+J. Chem. Theory Comput. 20 (2024) 4857–4868.
+24
+
+
+[23] A. Bochkarev, Y. Lysogorskiy, R. Drautz, Graph atomic cluster expansion
+for semilocal interactions beyond equivariant message passing, Phys. Rev.
+X 14 (2024) 021036.
+[24] S. Goedecker, Minima hopping: An efficient search method for the global
+minimum of the potential energy surface of complex molecular systems,
+J. Chem. Phys. 120 (2004) 9911–9917.
+[25] Z. Song, S. Lu, M. Ju, Q. Zhou, J. Wang, Accurate prediction of syn-
+thesizability and precursors of 3D crystal structures via large language
+models, Nat. Commun. 16 (2025) 6530. https://doi.org/10.1038/
+s41467-025-61778-y.
+[26] C. Chen, Y. Zuo, W. Ye, X. Li, S. P. Ong, Learning properties of ordered
+and disordered materials from multi-fidelity data, Nat. Comput. Sci. 1
+(2021) 46–53.
+[27] K. Choudhary, B. DeCost, Atomistic line graph neural network for
+improved materials property predictions, npj Comput. Mater. 7 (2021)
+185.
+[28] F. Tran, P. Blaha, Accurate band gaps of semiconductors and insulators
+with a semilocal exchange-correlation potential, Phys. Rev. Lett. 102
+(2009) 226401.
+[29] M. A. Butler, D. S. Ginley, Prediction of flatband potentials at
+semiconductor-electrolyte interfaces from atomic electronegativities, J.
+Electrochem. Soc. 125 (1978) 228–232.
+[30] A. H. Larsen, J. J. Mortensen, J. Blomqvist, I. E. Castelli, R. Christensen,
+M. Dułak, J. Friis, M. N. Groves, B. Hammer, C. Hargus, E. D. Hermes,
+P. C. Jennings, P. B. Jensen, J. R. Kermode, J. R. Kitchin, E. L. Kolsb-
+jerg, J. Kubal, K. Kaasbjerg, S. Lysgaard, J. B. Maronsson, T. Maxson,
+T. Olsen, L. Pastewka, A. Peterson, C. Rostgaard, J. Schiøtz, O. Schütt,
+M. Strange, K. S. Thygesen, T. Vegge, L. Vilhelmsen, M. Walter, Z. Zeng,
+K. W. Jacobsen, The atomic simulation environment—a Python library
+for working with atoms, J. Phys.: Condens. Matter 29 (2017) 273002.
+[31] S. P. Ong, W. D. Richards, A. Jain, G. Hautier, M. Kocher, S. Cholia,
+D. Gunter, V. L. Chevrier, K. A. Persson, G. Ceder, Python Materi-
+25
+
+
+als Genomics (pymatgen): A robust, open-source Python library for
+materials analysis, Comput. Mater. Sci. 68 (2013) 314–319.
+[32] A. Togo, K. Shinohara, I. Tanaka, Spglib: a software library for crystal
+symmetry search, Sci. Technol. Adv. Mater. Methods 4 (2024) 2384822.
+[33] R. Tran, Z. Xu, B. Radhakrishnan, D. Winston, W. Sun, K. A. Persson,
+S. P. Ong, Surface energies of elemental crystals, Sci. Data 3 (2016)
+160080.
+[34] A. Togo, I. Tanaka, First principles phonon calculations in materials
+science, Scr. Mater. 108 (2015) 1–5.
+[35] J. Heyd, G. E. Scuseria, M. Ernzerhof, Hybrid functionals based on a
+screened Coulomb potential, J. Chem. Phys. 118 (2003) 8207–8215.
+[36] A. V. Krukau, O. A. Vydrov, A. F. Izmaylov, G. E. Scuseria, Influence of
+the exchange screening parameter on the performance of screened hybrid
+functionals, J. Chem. Phys. 125 (2006) 224106. https://doi.org/10.
+1063/1.2404663.
+[37] S. Lardhi, L. Cavallo, M. Harb, Significant impact of exposed facets
+on the BiVO4 material performance for photocatalytic water splitting
+reactions, J. Phys. Chem. Lett. 11 (2020) 5497–5503. https://doi.org/
+10.1021/acs.jpclett.0c01234.
+[38] S. Tokunaga, H. Kato, A. Kudo, Selective preparation of monoclinic
+and tetragonal BiVO4 with scheelite structure and their photocatalytic
+properties, Chem. Mater. 13 (2001) 4624–4628.
+[39] Y. Park, K. J. McDonald, K.-S. Choi, Progress in bismuth vanadate
+photoanodes for use in solar water oxidation, Chem. Soc. Rev. 42 (2013)
+2321–2337.
+[40] T. Liu, X. Zhang, J. Guan, C. R. A. Catlow, A. Walsh, A. A. Sokol,
+J. Buckeridge, Insight into the fergusonite–scheelite phase transition of
+ABO4-type oxides by density functional theory: a case study of the
+subtleties of the ground state of BiVO4, Chem. Mater. 34 (2022) 5334–
+5343. https://doi.org/10.1021/acs.chemmater.1c04417.
+26
+
+
+[41] G. P. Nagabhushana, A. H. Tavakoli, A. Navrotsky, Energetics of bismuth
+vanadate, J. Solid State Chem. 225 (2015) 187–192.
+[42] A. Kudo, K. Omori, H. Kato, A novel aqueous process for preparation of
+crystal form-controlled and highly crystalline BiVO4 powder from layered
+vanadates at room temperature and its photocatalytic and photophysical
+properties, J. Am. Chem. Soc. 121 (1999) 11459–11467.
+[43] D. Zagorac, H. Müller, S. Ruehl, J. Zagorac, S. Rehme, Recent de-
+velopments in the Inorganic Crystal Structure Database: theoretical
+crystal structure data and related features, J. Appl. Crystallogr. 52
+(2019) 918–925. https://doi.org/10.1107/S160057671900997X.
+27

@@ -1,0 +1,4436 @@
+CatHamIP: A Unified Machine Learning Interatomic Potential and Electronic
+Hamiltonian Model for Heterogeneous Catalysis
+Taishiro Wakamiya and Atsushi Ishikawa∗
+Department of Transdisciplinary Science and Engineering,
+School of Environment and Society, Institute of Science Tokyo, Meguro-ku, Tokyo, Japan
+We present CatHamIP, a single equivariant graph neural network for heterogeneous catalysis that
+predicts energy, forces, stress, and spin-polarized Kohn–Sham Hamiltonian matrices of multiele-
+ment periodic systems in an atomic orbital basis. We pretrained CatHamIP on energies, forces,
+and stresses from a large-scale density-functional theory (DFT) dataset and on spin-independent
+Hamiltonian matrices distilled from a general-purpose machine-learning Hamiltonian model, and
+fine-tuned it on spin-polarized DFT data, mainly for metal surfaces and adsorbates. On surface
+test structures, CatHamIP predicted adsorption energies, band energies, and d-band centers with
+accuracy close to that of two standalone models trained separately, one on energy, forces, and stress
+only and the other on Hamiltonian matrices and magnetic moments. It also reproduced the well-
+known correlation between the adsorption energy and the d-band center on metals and alloys. For
+the H2 dissociative adsorption on Cu(111), the activation energy relative to gas-phase H2 and the
+clean surface agreed well with DFT calculations along the reaction path. The occupation of the
+anti-bonding σ∗orbital of H2, obtained from the predicted Hamiltonian matrices, increased sharply
+before the transition state, as in DFT, capturing the weakening and cleavage of the H–H bond
+in terms of electronic structure. In molecular dynamics of O on Co(0001), the d-band exchange
+splitting of O-bonded Co atoms correlated positively with the Co–O distance, again reproducing
+the DFT results.
+CatHamIP enables electronic structure analysis to be integrated directly into
+geometry optimization, reaction path searches, and molecular dynamics simulations.
+I.
+INTRODUCTION
+Machine-learning interatomic potentials (MLIPs) learn
+energies and forces, and also stresses (together, EFS),
+from density-functional theory (DFT), enabling geom-
+etry optimization and molecular dynamics (MD) sim-
+ulations at lower computational cost than DFT [1–4].
+General-purpose models that cover most elements of the
+periodic table are now publicly available [3, 5–8].
+In
+catalysis, models trained on large datasets of surfaces and
+adsorbates have been used to predict adsorption energies
+and search for adsorption geometries [9–12].
+Beyond energetics and atomic structures, understand-
+ing catalytic activity and selectivity requires information
+on surface electronic structure. On transition-metal sur-
+faces, the d-band center has been widely used as a de-
+scriptor of adsorption strength [13–16]. However, con-
+ventional MLIPs do not predict electronic structure, so
+obtaining a band structure or density of states (DOSs)
+requires a separate DFT calculation on the MLIP geome-
+try. Models that directly regress the DOSs or the d-band
+center from atomic structure provide only the learned
+quantities and those derived from them, not band struc-
+tures or wavefunctions [17–19].
+Previous studies have demonstrated that machine-
+learning models can directly predict Kohn–Sham Hamil-
+tonian matrix elements in a localized basis from atomic
+structures [20–25]. Diagonalizing the predicted Hamil-
+tonian matrix yields band structures and DOSs without
+∗Contact author: ishikawa.a.a8a2@m.isct.ac.jp
+a self-consistent field (SCF) procedure. General-purpose
+models covering many elements have also been reported
+[26–28], whose targets are molecules, bulk crystals, two-
+dimensional materials, and twisted layered systems. Ap-
+plications to surfaces and interfaces include polar slabs
+and heterostructures [29] and junctions with metal elec-
+trodes [30]. For adsorption, machine-learning prediction
+of reactivity incorporating d-band theory [31] and first-
+principles construction of Newns–Anderson Hamiltonians
+for adsorbates [32] have been reported.
+To treat both the geometry and the electronic struc-
+ture of catalyst surfaces, one could combine an MLIP for
+EFS and a machine-learning Hamiltonian model for elec-
+tronic structure. With two separate models, however, the
+DFT settings of the geometry and electronic-structure
+calculations should be consistent.
+Thus, for example,
+one cannot use an electronic-structure model trained with
+a meta-generalized gradient approximation (meta-GGA)
+functional for geometries from a model trained with a
+GGA functional.
+Unified models, in which a single neural network
+predicts energies, forces, and Hamiltonian matrix ele-
+ments, have been reported for molecules [20] and two-
+dimensional materials [33]. Energies and forces have also
+been obtained from predicted Hamiltonian matrices for
+molecules [34].
+Machine-learning Hamiltonian models
+that account for spin have been reported for magnetic
+crystals and magnetic superstructures [35, 36]. However,
+jointly learning EFS and spin-polarized Hamiltonian ma-
+trices on surface-adsorbate systems has not been suffi-
+ciently explored.
+To address this gap, we developed CatHamIP, a model
+that uses a single shared graph neural network (GNN)
+arXiv:2612.21401v1  [physics.comp-ph]  14 Dec 2026
+
+
+2
+to predict EFS and spin-polarized Hamiltonian matrices
+in a numerical atomic orbital basis, and applied it to
+surface-adsorbate systems (Fig. 1). Because CatHamIP
+provides EFS and the Hamiltonian matrix from the same
+model at the same level of DFT, the electronic struc-
+ture of each configuration obtained by geometry opti-
+mization, reaction path searches, or MD can be an-
+alyzed without additional DFT calculations.
+During
+pretraining, we trained the model on EFS from the
+public bulk dataset MatPES [37].
+For the Hamilto-
+nian matrices, we distilled the predictions of the pub-
+licly available general-purpose machine-learning Hamil-
+tonian model Uni-HamGNN, which served as the teacher
+[27, 38]. We then fine-tuned the model on spin-polarized
+DFT data for bulk systems, metal surfaces, and adsor-
+bates. We evaluated accuracy on a test set of surfaces ab-
+sent from training and on external adsorption datasets,
+and we applied the model to the correlation between ad-
+sorption energy and the d-band center, the electronic
+structure along a reaction path, and the local electronic
+structure at finite temperature.
+II.
+METHODS
+A.
+Model architecture
+CatHamIP takes atomic numbers, atomic coordinates,
+and lattice vectors as input and predicts EFS together
+with the spin-polarized Kohn–Sham Hamiltonian ma-
+trices.
+CatHamIP covers 77 elements.
+The electronic
+Hamiltonian is represented in the OpenMX pseudoatomic
+orbital (PAO) basis, a type of numerical atomic orbital
+basis. In this basis, the Kohn–Sham Hamiltonian is rep-
+resented by a matrix H, and CatHamIP predicts its ma-
+trix elements.
+The shared GNN adopts eSEN-type equivariant mes-
+sage passing with a maximum angular-momentum de-
+gree of 6, 64 feature channels, and a cutoff radius of 5 Å
+[40, 41]. Its SO(2) convolutions apply the same weights
+to the +m and −m components without mixing them,
+which preserves reflection symmetry in planes contain-
+ing the bond axis. The atomic features obtained from
+four message-passing layers are shared by the EFS out-
+put head, the Hamiltonian output head, and the spin
+output head added during fine-tuning [Fig. 1(c)].
+The EFS output head predicts the atomic energy Ei
+from the rotationally invariant features of each atom.
+The total energy, forces, and stress are obtained as
+E =
+∑︂
+i
+Ei,
+Fi = −∂E
+∂ri
+,
+σ = 1
+V
+∂E
+∂ε ,
+where ri is the atomic position, V is the cell volume, and
+ε is the strain tensor. The derivatives are evaluated by
+automatic differentiation in PyTorch [42].
+The Kohn–Sham Hamiltonian matrix is partitioned
+into a component H0 that can be calculated directly from
+the atomic structure and a component ∆H determined
+by the SCF calculation:
+H = H0 + ∆H.
+H0 consists of the kinetic energy, the nonlocal pseudopo-
+tential, and the projector expansion of the neutral-atom
+potential [43]. H0 and the overlap matrix S are obtained
+by numerical integration of the PAO basis and the pseu-
+dopotentials; thus, only ∆H is learned.
+For each pair of atoms whose PAOs overlap, the Hamil-
+tonian output head constructs orbital blocks from the
+atomic features using Clebsch–Gordan coefficients. Aver-
+aging each intersite block with the transpose of the block
+for the reversed pair and symmetrizing the on-site blocks
+make the Hamiltonian matrix Hermitian.
+The spin-polarized Hamiltonian matrices are con-
+structed from the spin-averaged component ∆Havg and
+the spin-difference component ∆Hdiff, which is half the
+difference between the two spins. The spin-up and spin-
+down components are obtained as
+H↑= H0 + ∆Havg + ∆Hdiff,
+H↓= H0 + ∆Havg −∆Hdiff.
+The magnetic moment of atom i is defined as mi =
+gi1[γi > 0] from a signed value gi predicted by the spin
+output head and a logit γi for the presence of a magnetic
+moment. The spin output head constructs an effective
+exchange field ui for each orbital shell from the magnetic
+moment of atom i and neighboring atoms (within 6 Å,
+whose PAOs overlap with those of atom i). The spin-
+difference component for orbital µ of atom i and orbital
+ν of atom j is
+∆Hdiff,ij[µ, ν] = 1
+2
+(︂
+us(µ)
+i
++ us(ν)
+j
+)︂
+Sij[µ, ν],
+where s(µ) denotes the shell to which orbital µ belongs.
+Because the effective exchange field is linear in the mag-
+netic moments, reversing the signs of all magnetic mo-
+ments interchanges H↑and H↓. At inference, the only
+input is the atomic structure, and the magnetic moments
+are also predicted by the model. Section S3 of the Sup-
+plemental Material [39] gives the detailed network con-
+figuration and hyperparameters.
+B.
+Training datasets
+For the EFS labels in pretraining, we used version
+2025.2 of the MatPES Perdew–Burke–Ernzerhof (PBE)
+dataset [37]. We split the dataset by parent material into
+390813 training, 21175 validation, and 21201 test struc-
+tures. For the Hamiltonian matrix labels, we used the
+spin-independent components, without spin–orbit cou-
+pling, of the Hamiltonian matrices predicted by Uni-
+HamGNN 2.1 [27, 44] for a stratified sample of 66367
+structures from the training set. Subtracting H0 calcu-
+lated in the same basis from these predictions gave the
+
+
+3
+(a)
+CatHamIP
+E, F, σ
+H ↑, H ↓
+Adsorption
+energy
+Bands
+d-band
+center
+(b)
+Pretraining
+MatPES
+E, F, σ
+n = 390813
++
+Uni-HamGNN
+H
+n = 66367
+Shared GNN
+E, F, σ
+H
+Fine-tuning
+DFT (PBE)
+E, F, σ
+H ↑, H ↓
+n = 2523
+Shared GNN
+E, F, σ
+H ↑, H ↓
+(c)
+Structure  (Z, R, cell)
+Atom embedding
+Edge-degree embedding
+Natom × (L + 1)2 × C
+RMSNorm
+Edge convolution
+RMSNorm
+Atom-wise transformation
+Shared
+GNN block
+× 4
+RMSNorm
+EFS head
+ΔH head
+Spin head
+ℓ= 0
+ℓ= 0
+Energy MLP
+Scale and shift
+Sum over atoms
+E
+Differentiation
+F, σ
+Pair readout
+Block assembly
+ΔHavg
+Moment readout
+m
+Spin splitting
+ΔHdiff
+PAO integrals  H0, S
+S
+H0
+H ↑↓= H0 + ΔHavg ± ΔHdiff
+H ↑, H ↓
+Npair × 26 × 26
+FIG. 1. Overview of CatHamIP. (a) From the atomic configuration (atomic numbers Z, coordinates R, and lattice), a single
+model predicts energy E, forces F, stress σ, and the spin-polarized Hamiltonian matrices H↑and H↓. Adsorption energies are
+obtained from E, and band structures and d-band centers from H↑and H↓together with the overlap matrix S. (b) Two-stage
+training procedure. Pretraining jointly uses E, F, and σ from MatPES and the Hamiltonian matrix H predicted by Uni-
+HamGNN; the model learns the difference ∆H from H0. H0 is the component of the Hamiltonian matrix that can be directly
+calculated from the atomic structure without self-consistent field (SCF) iterations. Fine-tuning adds a spin output head and
+trains all parameters on spin-polarized DFT data. n is the number of training structures; in fine-tuning, σ labels are available
+only for bulk structures (800 of 2523). (c) Model architecture (MLP, multi-layer perceptron; RMSNorm, root-mean-square
+normalization; PAO, pseudoatomic orbital). ∆Havg is the spin-averaged correction, ∆Hdiff is half the spin difference, and m
+denotes magnetic moments. Symbols beside the arrows denote array shapes (see Sec. S3 for more details [39]).
+∆H labels. We sampled 128 structures from the valida-
+tion set in the same manner to validate ∆H.
+The fine-tuning dataset consists of adsorbed surfaces,
+clean surfaces, bulk structures, and gas-phase molecules.
+The surface systems comprise surfaces of elemental met-
+als and binary ordered alloys of Fe, Co, Ni, Cu, Ru, Rh,
+Pd, Ag, Ir, Pt, and Au. Near-surface and skin alloy sur-
+faces and Pt-based catalyst surfaces (Pt, Pt alloys, and
+Pt skin alloys) were also included [45]. The 17 adsorbates
+are H, C, N, O, OH, CO, NO, N2, H2O, NH2, NH3, CH3,
+CH4, CHO, COOH, OOH, and C2H4.
+For each adsorption site enumerated with the Atomic
+Simulation Environment (ASE) and the Alloy Catalysis
+Automated Toolkit (ACAT), we created three structures
+with different adsorbate heights [46, 47]. To avoid un-
+physical close contacts, we relaxed the structures for 30
+steps with the fast inertial relaxation engine (FIRE) al-
+gorithm using the MatPES (PBE) task of the SevenNet-
+
+
+4
+Omni model [48, 49]. Structures of surface-adsorbate sys-
+tems, except those of the Pt-based catalyst surfaces, were
+sampled by stratifying the surface, adsorbate, and adsor-
+bate height; see Sec. S2 [39] for details. For the clean
+slabs, a 22 Å vacuum gap was placed between slabs.
+For bulk structures, we used 1000 structures sampled
+from MatPES by stratification, with one structure per
+parent material and at most 32 atoms. We divided them
+into 800 training, 100 validation, and 100 test structures
+according to the pretraining split, so the parent materials
+of the bulk test structures were not in the training set of
+either stage.
+The dataset comprises 3072 structures:
+2056 sur-
+face systems, 1000 bulk structures, and 16 gas-phase
+molecules, of which 2523 were used for training, 279 for
+validation, and 270 for testing.
+Surface systems were
+split so that predictions could be assessed for surfaces
+absent from training: all clean and adsorbed structures
+of the same surface were assigned to only one of the train-
+ing, validation, and test sets. For elemental metals and
+binary ordered alloys, structures with the same metal
+or compound, crystal phase, and Miller indices (parent
+surface) were treated as the same surface; for example,
+all structures of elemental Au(111) are in the test set.
+For near-surface and skin alloys, each clean surface and
+its adsorbed structures were treated as one surface. All
+Pt-based catalyst surfaces were used for training; see
+Sec. S2 [39] for details.
+C.
+Training conditions
+The model was trained in two stages: pretraining on
+EFS and Hamiltonian matrices, followed by fine-tuning
+on spin-polarized DFT data.
+In fine-tuning, we added the spin output head to the
+pretrained model and trained all parameters, including
+the shared GNN. For the energy, we used the total en-
+ergy minus the sum of the isolated-atom energies. The el-
+emental energy references included corrections obtained
+by ridge regression on the training data and were kept
+fixed during training. Stress was learned only for bulk
+structures. Table S3(b) [39] lists the training conditions
+of both stages. We used AdamW with AMSGrad [50, 51].
+In both stages, the weight decay was 10−5 and the learn-
+ing rate decayed to 1% of its maximum. We used the
+model from the final epoch for evaluation.
+To examine how joint learning and pretraining affect
+prediction accuracy, we constructed the following models
+for comparison: (1) a standalone MLIP (predicting EFS
+only), (2) a standalone Hamiltonian model (predicting
+only Hamiltonian matrices and magnetic moments), (3) a
+unified model with EFS-only pretraining, and (4) a uni-
+fied model with no pretraining. The standalone MLIP
+and the standalone Hamiltonian model were fine-tuned
+with only the loss of the corresponding quantities, start-
+ing from models pretrained on EFS alone and on ∆H
+alone, respectively.
+Table S4 [39] gives the validation
+errors after pretraining for the unified model and the
+models pretrained on EFS alone and on ∆H alone. Sec-
+tion S5 [39] gives the learning rates of the unified com-
+parison models.
+D.
+Loss functions
+We used the Huber loss for EFS and the Hamiltonian
+matrix elements [52]:
+hδ(x) =
+{︄
+x2/2,
+|x| ≤δ,
+δ(|x| −δ/2),
+|x| > δ.
+The EFS loss is
+LEFS =
+⟨︄
+2h0.1
+(︄
+Es −ˆEs
+Ns
+)︄⟩︄
+s
++
+⟨︂
+2h0.1(Fiα −ˆFiα)
+⟩︂
+iα
++ 0.1 ⟨2h0.1(σsk −ˆσsk)⟩sk ,
+where hatted variables are reference values, Ns is the
+number of atoms in structure s, α is a force component,
+and k is a stress component. The errors in energy, forces,
+and stress are in eV/atom, eV/Å, and GPa, respectively,
+and ⟨·⟩denotes the average over the corresponding labels.
+In pretraining, we classified the Hamiltonian matrix
+elements as on-site, intersite with interatomic distances
+shorter than 3 Å, and intersite with longer distances.
+With the error relative to the teacher e = ∆H −∆ˆH
+and matrix elements in hartree (Ha), the loss for the
+Hamiltonian matrix elements is
+L∆H = 0.5
+⟨︂
+h0.1
+(︂
+e
+0.1 Ha
+)︂⟩︂
+on
++ 0.125
+⟨︂
+h0.1
+(︂
+e
+0.1 Ha
+)︂⟩︂
+near
++ 0.375
+⟨︂
+h0.1
+(︂
+e
+0.1 Ha
+)︂⟩︂
+far
+.
+The total pretraining loss is
+Lpretrain = LEFS + λtL∆H,
+λt = aEFS
+t
+3a∆H
+t
+,
+aq
+t = 0.99aq
+t−1 + 0.01gq
+t ,
+where gq
+t is the norm of the gradient of each loss with re-
+spect to the shared GNN and aq
+t is its exponential moving
+average. As in GradNorm, the loss weight was adjusted
+on the basis of gradient norms so that the moving av-
+erages of the contributions of the EFS and Hamiltonian
+matrix-element losses were in a 3:1 ratio [53].
+The total fine-tuning loss is
+LFT = LEFS + wHLH + 0.1Lm + 0.1Lg + 10−4Laux,
+LH = Lon
+avg + Loff
+avg + Lon
+diff + Loff
+diff.
+
+
+5
+The loss for the spin-averaged component Lon/off
+avg
+was cal-
+culated after removing the component csS corresponding
+to a difference in energy origin:
+Lon/off
+avg
+=
+⟨︄
+h0.1
+(︄
+∆Havg −∆ˆHavg −csS
+0.1 Ha
+)︄⟩︄
+on/off
+,
+cs = arg min
+c⃦⃦⃦
+∆Havg −∆ˆHavg −cS⃦⃦⃦
+2
+F
+,
+where ∥·∥F is the Frobenius norm. cs was obtained from
+the whole matrix of each structure. The spin-difference
+component Lon/off
+diff
+was learned on structures in which the
+maximum absolute atomic magnetic moment was higher
+than 0.1 µB. With the signed DFT Mulliken magnetic
+moments ˆm as input, we calculated
+Lon/off
+diff
+=
+⟨︄
+h0.1
+(︄
+∆Hdiff[ ˆm] −∆ˆHdiff
+0.01 Ha
+)︄⟩︄
+on/off
+.
+The weight wH of the Hamiltonian matrix-element loss
+was set to 27.8, targeting a 3:1 ratio of the gradient norms
+of the EFS and Hamiltonian matrix-element losses. The
+magnetic moments are learned with two losses. Lm is a
+regression loss for the signed value gi and is applied only
+to atoms whose DFT magnetic moment exceeds 0.05 µB
+in magnitude. Lg is a classification loss for the logit γi,
+which determines whether an atom has a magnetic mo-
+ment at all, and is applied to all atoms. They are
+Lm = ⟨h0.1(gi −ˆmi)⟩| ˆmi|>0.05 µB ,
+Lg = ⟨BCE(γi, 1[| ˆmi| > 0.05 µB])⟩i ,
+where BCE denotes the binary cross-entropy.
+The auxiliary loss Laux was introduced to improve the
+numerical stability of electronic structure calculations; it
+acts on the error of the Hamiltonian matrix along direc-
+tions with small eigenvalues of the overlap matrix. For a
+selected structure and wave vector k, let X be the matrix
+whose columns are the eigenvectors vj of S(k) with eigen-
+values 0 < λj ≤0.03, scaled as vj/
+√︁
+max(λj, 0.01), and
+let p be its number of columns. Let Rq(k) (q = avg, diff)
+be the Bloch sum of the prediction error of the spin-
+averaged or spin-difference component after removing
+cs,qS, where cs,q is obtained separately for each compo-
+nent in the same way as cs. With Rq(k) expressed in eV,
+we defined
+rq = ∥X†Rq(k)X∥F
+√p
+,
+Laux =
+⟨︃1
+2 [h0.1 eV(ravg) + h0.1 eV(rdiff)]
+⟩︃
+.
+Here, rq is the magnitude of the error Rq(k) within
+the space spanned by the small-eigenvalue directions of
+S(k), where errors in the Hamiltonian matrix are most
+strongly amplified in the eigenvalues.
+The scaling by
+1/
+√︁
+max(λj, 0.01) weights each direction by this amplifi-
+cation, and dividing by √p normalizes for the number of
+such directions. In Laux, the spin-difference component
+of all structures, including non-magnetic ones, was con-
+structed from the model-predicted magnetic moments.
+The average was taken at the Γ point, and Sec. S5 [39]
+gives the selected structures.
+E.
+DFT calculations
+The fine-tuning labels and the reference values for eval-
+uating surface systems were calculated with OpenMX
+4.0 using the PBE exchange–correlation functional and
+collinear spin polarization [43, 54–57]. Hubbard U cor-
+rections, spin–orbit coupling, and dispersion corrections
+were not used.
+The PAO basis sets and pseudopotentials were taken
+from the 2019 OpenMX database [58], with the element-
+wise settings matching those of Uni-HamGNN. The real-
+space grid cutoff was 400 Ry, and the grid origin was set
+to (0, 0, 0). The k-point meshes were Γ-centered, and the
+number of divisions along each periodic direction was set
+to the smallest number for which the k-point spacing was
+at most 0.22 Å−1. We used a single k-point along the sur-
+face normal of slabs and the Γ point for gas-phase atoms
+and molecules. The electronic temperature was 300 K,
+and the Kohn–Sham potential was mixed with the RMM-
+DIISV method. The SCF convergence threshold for the
+change in the sum of band energies was set to 10−6 Ha.
+The isolated-atom energies were calculated with 15 Å
+cubic cells, and the lowest-energy solution among con-
+verged solutions from different initial magnetic moments
+was adopted. Section S1 [39] gives more details.
+F.
+Evaluation of adsorption energies and electronic
+structure
+The adsorption energy Eads was calculated as
+Eads = Eslab+ads −Eslab −
+∑︂
+j
+νjEgas
+j
+,
+where Eslab+ads and Eslab are the total energies of the
+adsorbed and clean surfaces, Egas
+j
+is the total energy of
+the gas-phase reference species, and νj is the stoichiomet-
+ric coefficient. For all datasets, Eads was obtained from
+single-point calculations at fixed geometries. For the ex-
+ternal adsorption datasets FCC5-Ads and AlloyMix-Ads
+(Sec. III C), we used the geometries relaxed in the origi-
+nal datasets. Section S2 [39] gives the gas-phase reference
+species for the test set, FCC5-Ads, and AlloyMix-Ads,
+and Table S7(a) [39] gives those for the data of Andersen
+et al. [59] (Sec. III D).
+The electronic structure was obtained by solving the
+generalized eigenvalue problem
+Hη(k)Cη(k) = S(k)Cη(k)εη(k)
+
+
+6
+for each wave vector k and spin η (↑or ↓), where Cη(k)
+is the matrix of eigenvector coefficients and εη(k) is the
+diagonal matrix of eigenvalues. To prevent near-linear
+dependence of the PAO basis from amplifying the effect
+of small errors in the Hamiltonian matrix elements on
+the eigenvalues, we diagonalized the overlap matrix S(k)
+and used a reduced basis that excludes directions with
+eigenvalues of 0.01 or smaller. The same reduction was
+applied to both CatHamIP and the reference DFT.
+Band energies were evaluated at the Γ point and up
+to three other k points taken at even intervals from the
+k points of the DFT SCF calculation.
+Levels within
+±2 eV of the reference DFT chemical potential obtained
+in the full basis were matched in order of energy. For
+each structure, we subtracted from the predicted lev-
+els an energy-origin shift common to both spins, c =
+arg minc
+∑︁
+η ∥Hη −ˆHη −cS∥2
+F , obtained in the same way
+as cs (Sec. II D), and calculated the mean absolute error
+(MAE) weighted by the number of levels in both spin
+channels. Because both spins share the same origin, er-
+rors in the relative position of the two spin channels are
+included in the MAE. One bulk structure with no levels
+in this window was excluded.
+The d-band center εd was obtained as the energy cen-
+troid of the d-projected density of states (PDOS) Dd(E),
+εd =
+∫︁
+(E −µe)Dd(E) dE
+∫︁
+Dd(E) dE
+,
+where µe is the electron chemical potential, determined
+for both DFT and CatHamIP so that the Fermi–Dirac
+occupations at an electronic temperature of 300 K give
+the number of valence electrons. Orbital projections used
+the Mulliken scheme [60]. We evaluated the outermost-
+layer metal atoms for the test set and the metal atoms
+forming the adsorption site on the adsorbed surface for
+FCC5-Ads and AlloyMix-Ads. For the test set, we also
+evaluated εd of the top two layers and of all metal layers
+(Sec. S5 [39]). For εd of the test set and the external
+datasets (Secs. III B and III C), we used the range from
+−10 to +5 eV relative to µe and the same k mesh as
+the DFT SCF calculations. The exchange splitting was
+defined as εd↓−εd↑. Table S10 [39] summarizes the target
+atoms and settings of εd in each figure and table.
+For the correlation analysis with the data of Andersen
+et al., we used the same gas-phase references as in the
+original work [59]. Both the adsorbed and clean surfaces
+were fixed at the geometries relaxed in the original work
+[61].
+Following the definition in the original work, we
+calculated εd with the tetrahedron method on a 14 × 14
+k-point mesh (14 × 21 for AB alloys), integrating up to
+the energy on the unoccupied side at which the PDOS
+divided by the atomic volume fell below 0.01 Å−3/eV. We
+set the lower limit of the integration (−10 eV) and the
+atomic volume (Table S10 [39]), which the original work
+does not specify, and averaged εd over the metal atoms
+forming the adsorption site.
+For each image along the reaction path of H2 dissocia-
+tive adsorption on Cu(111) (Sec. II G), we obtained the
+electronic structure on a 5×5×1 k-point mesh at an elec-
+tronic temperature of 300 K. The σ and σ∗occupations
+of H2 were obtained by projection onto the in-phase and
+out-of-phase combinations of the first s radial functions
+of the two H atoms (Sec. S8 [39] gives the definition).
+The H s-orbital PDOS was the sum of the Mulliken pro-
+jections onto all s orbitals of H, broadened with Gaussian
+functions of width 0.1 eV. Sections S6 and S7 [39] give
+more details on the bulk property benchmarks and the
+external datasets, respectively.
+G.
+Reaction path calculations
+We obtained the reaction path for the H2 dissociative
+adsorption on Cu(111) with CatHamIP as follows. The
+Cu(111) slab was a 3 × 3 cell with four layers built from
+the CatHamIP bulk lattice constant (3.651 Å), with the
+bottom two layers fixed and a vacuum of at least 20 Å.
+The initial state (IS) had H2 placed parallel to the surface
+directly above a surface Cu atom, and the final state (FS)
+had one H atom each at the fcc and hcp sites adjacent
+to that Cu atom; both were relaxed until the maximum
+force was 0.001 eV/Å or less. We obtained the reaction
+path by the climbing-image nudged elastic band (NEB)
+method with 23 images and optimized it with FIRE with
+a force convergence threshold of 0.01 eV/Å [49, 62]. The
+IS, transition state (TS), and FS were characterized as
+minima or a first-order saddle point by vibrational anal-
+ysis, with the forces numerically differentiated using dis-
+placements of ±0.005 Å (Sec. S8 [39]). Energies are rel-
+ative to the sum of the clean surface and gas-phase H2.
+H.
+Molecular dynamics simulations
+To examine the local electronic structure of O-covered
+Co(0001) at finite temperature, we performed molecu-
+lar dynamics (MD) simulations in the NVT ensemble at
+300 K with CatHamIP. For this, we used a 3 × 3 cell
+with a four-layer slab built from the CatHamIP lattice
+constants of bulk hcp Co (a = 2.504 Å, c = 4.042 Å).
+Using CatHamIP and the FIRE algorithm with a force
+convergence threshold of 0.02 eV/Å, we relaxed the bulk
+(both atomic positions and lattice constants) and the
+slabs (with the bottom two layers fixed). In the initial
+structure, an O atom was adsorbed on the hcp site, as
+this gave the lowest energy among the top, bridge, fcc,
+and hcp sites. The O coverage is 1/9 monolayer (ML).
+We ran the MD simulations with TorchSim [63]. Equi-
+libration was done for 2 ps (0.5 fs time step) with a
+Langevin thermostat with a relaxation time of 100 fs.
+We then ran 10 ps with a thermostat relaxation time
+of 1 ps. For each of the clean and O-covered surfaces,
+we ran four trajectories with different initial velocities.
+The outermost-layer Co atoms were classified by their
+distance from the O atom, including periodic images:
+
+
+7
+Bonded (shorter than 2.3 Å), Second (2.3 Å or longer
+and shorter than 3.5 Å), and Far (3.5 Å or longer).
+We extracted structures every 200 fs from each trajec-
+tory and calculated the electronic structure of 200 struc-
+tures per system with CatHamIP. The electronic struc-
+ture calculations used a 6 × 6 × 1 k-point mesh, an elec-
+tronic temperature of 300 K, and a reduced basis with
+an eigenvalue threshold of 0.01. The atom-resolved, spin-
+resolved εd were obtained in the range from −10 to +5 eV
+relative to µe. The PDOS was broadened with Gaussian
+functions with a width of 0.15 eV.
+For the DFT validation, we used the relaxed 0 K struc-
+ture of the O-covered surface and six and one structures
+extracted from the MD trajectories of the O-covered and
+clean surfaces, respectively; Section S9 [39] gives the de-
+tailed results.
+III.
+RESULTS AND DISCUSSION
+A.
+Accuracy of energy, force, and stress predictions
+To examine whether joint learning of the Hamiltonian
+matrix elements preserves the accuracy of the model as
+an interatomic potential, we evaluated EFS and adsorp-
+tion energies Eads on the test set. The test set is the
+test split of the fine-tuning dataset (Sec. II B): 270 struc-
+tures comprising 139 adsorbed surfaces, 31 clean sur-
+faces, and 100 bulk structures.
+Eads was obtained at
+fixed structures partially relaxed after adsorbate place-
+ment (Sec. II F).
+Figures 2(b) and 2(c) compare the energies and forces
+of CatHamIP with DFT for the test set; for the surface
+systems, the energy and force MAEs of CatHamIP were
+13.8 meV/atom and 46.6 meV/Å, respectively, and the
+Eads MAE for 139 reactions was 0.103 eV [Fig. 2(d) and
+Table S5(a) [39]]. The Eads MAE was close to that of
+the standalone MLIP trained on EFS alone (0.088 eV),
+and the bulk energy, force, and stress MAEs were com-
+parable (Table S5(a) and Sec. S6 [39]). Joint learning of
+the Hamiltonian matrix elements thus retains accuracy
+close to that of the standalone MLIP for Eads and bulk
+EFS. For surface structures, the energy and force MAEs
+were larger than those of the standalone MLIP by 3.2
+meV/atom and 4.9 meV/Å, respectively.
+We next examined how the training procedure affects
+EFS accuracy.
+The unified model with no pretraining
+had an Eads MAE of 0.270 eV and larger energy and force
+errors than CatHamIP for both surface and bulk struc-
+tures [Fig. 2(a) and Table S5(a) [39]]. The unified model
+with EFS-only pretraining had an Eads MAE of 0.096
+eV, comparable to CatHamIP. Thus, training procedures
+that include pretraining reduced the EFS and Eads errors
+substantially relative to training on the fine-tuning data
+alone, and adding knowledge distillation of Hamiltonian
+matrices to pretraining did not substantially impair the
+prediction of Eads.
+B.
+Accuracy of electronic structure predictions
+To examine whether the unified model predicts Hamil-
+tonian matrices accurately enough for electronic struc-
+ture analysis of catalyst surfaces, we evaluated band en-
+ergies, εd, and exchange splittings on the test set. We
+obtained the electronic structure from the Hamiltonian
+matrix H = H0 + ∆H predicted by CatHamIP and the
+overlap matrix S, in the same reduced basis as the refer-
+ence DFT (Sec. II F).
+The accuracy of the electronic-structure properties is
+summarized in Fig. 3. For band energies within ±2 eV
+of the DFT chemical potential, the MAE was 0.116 eV
+over all 269 structures [Fig. 3(a)], and the MAEs for sur-
+faces and bulk systems were 0.083 and 0.347 eV, respec-
+tively; also see Table S5(a) [39]. The εd MAE for metal
+atoms in the outermost layer was 0.055 eV [Fig. 3(b)].
+For 66 magnetic surface structures, the exchange split-
+ting, defined as the difference between spin-down and
+spin-up d-band centers of metal atoms in the outermost
+layer, had an MAE of 0.0374 eV [Fig. 3(c)]. For exam-
+ple, for H adsorbed on Co(0001), Fig. 3(d) shows that
+CatHamIP reproduces the DFT spin-up and spin-down
+d-orbital PDOS of the Co atom nearest to H. The model
+before fine-tuning, which has no spin-difference compo-
+nent ∆Hdiff, gives identical PDOS for the two spins.
+Compared with the standalone Hamiltonian model,
+CatHamIP gave a comparable band energy MAE and a
+smaller surface εd MAE (Tables S5(a) and S5(b) [39]),
+so joint learning retains the accuracy of the Hamilto-
+nian matrix.
+In addition, CatHamIP has 42.3% fewer
+parameters than the combination of standalone MLIP
+and Hamiltonian models (Table S3(a) [39]). It should be
+emphasized that the learning of ∆H is required for quan-
+titative electronic-structure predictions; we also obtained
+the electronic structure from H0 alone, and it gave a band
+energy MAE of 7.79 eV over all 269 structures [Fig. 3(a)].
+This indicates that learning ∆H, which is determined by
+the SCF calculation, is essential for predicting electronic
+structure properties.
+Compared with its pretraining teacher Uni-HamGNN,
+which was not trained on our DFT settings, CatHamIP
+gave smaller band energy and εd MAEs [Fig. 3(a)]. Uni-
+HamGNN targets non-magnetic systems, and the spin-
+independent output without spin–orbit coupling that we
+used as the teacher always gives zero exchange splitting;
+its exchange-splitting MAE on magnetic surfaces was
+0.773 eV. In contrast, the teacher had a smaller MAE
+than CatHamIP for the intersite matrix elements of ∆H
+(3.77 vs 4.50 meV per matrix element; Fig. 3(a)), so accu-
+racy for the matrix elements did not necessarily translate
+into accuracy for the electronic-structure property.
+To evaluate the training procedure that includes
+knowledge distillation of Hamiltonian matrices, we com-
+pared CatHamIP with the unified model with EFS-only
+pretraining. CatHamIP reduced the surface band energy
+MAE by approximately 30% and εd MAE by approxi-
+mately 50%, and it had smaller band energy errors on
+
+
+8
+1
+10
+100
+MAE (meV/atom)
+CatHamIP
+(EFSH pretrain + EFSH FT)
+EFS pretrain + EFSH FT
+No pretraining
+(EFSH FT data only)
+EFS pretrain + EFS FT
+Before FT
+(EFSH pretrain)
+(a)
+Energy
+10
+30
+100
+300
+MAE (meV/Å)
+Force
+0.1
+0.3
+1
+MAE (GPa)
+Stress
+0.01
+0.03
+0.1
+0.3
+MAE (eV)
+Eads
+−6
+−4
+−2
+DFT binding energy (eV/atom)
+−6
+−4
+−2
+Predicted binding energy (eV/atom)
+(b)
+Binding energy
+Surface system
+Bulk system
+−2
+0
+2
+DFT force (eV/Å)
+−2
+0
+2
+Predicted force (eV/Å)
+(c)
+Force
+Surface system
+Bulk system
+−3
+0
+3
+6
+DFT Eads (eV)
+−3
+0
+3
+6
+Predicted Eads (eV)
+(d)
+Eads
+Surface system
+Bulk system
+FIG. 2. Prediction of Energy, force, stress (EFS) and adsorption energy Eads on the test set. (a) EFS and Eads MAEs for
+five models trained under different conditions. Model names indicate the quantities learned during pretraining (pretrain) and
+fine-tuning (FT); EFSH denotes joint learning of EFS and Hamiltonian matrix elements, and “EFS pretrain + EFS FT” is the
+standalone MLIP. (b)–(d) Comparison of CatHamIP predictions with DFT. (b) Binding energy of atoms (270 structures). (c)
+Atomic force components (15609 surface and 4473 bulk). (d) Eads (139 reactions).
+216 of the 269 structures (Table S5(a) and Fig. S3 [39]).
+When εd was evaluated over the top two layers or over
+all metal layers, CatHamIP also had smaller MAEs than
+this model (Table S5(c) [39]). Thus, the training proce-
+dure with knowledge distillation of Hamiltonian matrices
+improved the prediction accuracy of electronic structure.
+The above results show that CatHamIP predicted both
+interatomic interactions and electronic structure with
+accuracy close to that of the corresponding standalone
+models. This indicates that the features from the local
+atomic environment can be shared within a single neu-
+ral network. Moreover, by combining knowledge distilla-
+tion from an existing general-purpose machine-learning
+Hamiltonian model with fine-tuning on spin-polarized
+DFT data, we extended the knowledge of a teacher
+model for non-magnetic systems to predicting the elec-
+tronic structure of magnetic surfaces. This training strat-
+egy could be an effective way to develop unified models
+for specific classes of materials from existing machine-
+learning models, without constructing new large-scale
+DFT datasets of Hamiltonian matrices.
+C.
+Accuracy of adsorption energies and d-band
+centers on external datasets
+To examine the accuracy for adsorption structures not
+seen during training, we evaluated CatHamIP on two
+external adsorption datasets. FCC5-Ads, used to vali-
+date SevenNet-Omni, comprises adsorption structures on
+the (100) and (111) surfaces of five fcc metals (120 reac-
+tions) [48, 64], and AlloyMix-Ads consists predominantly
+
+
+9
+1
+3
+10
+30
+MAE (meV/matrix element)
+CatHamIP
+(EFSH pretrain + EFSH FT)
+EFS pretrain + EFSH FT
+No pretraining
+(EFSH FT data only)
+H pretrain + H FT
+Before FT
+(EFSH pretrain)
+H0 only
+Uni-HamGNN
+(a)
+Intersite ΔH
+0.01
+0.1
+1
+10
+MAE (eV)
+Band energies, all
+0.01
+0.03
+0.1
+0.3
+1
+MAE (eV)
+Surface d-band center
+−4
+−3
+−2
+DFT d-band center (eV)
+−4
+−3
+−2
+Predicted d-band center (eV)
+(b)
+Surface d-band center
+0
+1
+2
+DFT εd ↓−εd ↑ (eV)
+0
+1
+2
+Predicted εd ↓−εd ↑ (eV)
+(c)
+Exchange splitting
+Adsorbed surface
+Clean surface
+−6
+−4
+−2
+0
+2
+4
+E −μe (eV)
+−2
+−1
+0
+1
+2
+Co d PDOS (states/eV)
+(d)
+Co beneath H on Co(0001)
+DFT
+CatHamIP
+Before FT
+FIG. 3. Electronic structure predictions on the test set. (a) MAEs for the intersite matrix elements of ∆H, band energies,
+and d-band centers for CatHamIP and the comparison models. Model names follow Fig. 2(a), and “H pretrain + H FT” is
+the standalone Hamiltonian model. Band energy MAEs were evaluated for all 269 structures after aligning the energy origin of
+each structure with a shift common to both spins (Sec. II F). (b) CatHamIP and DFT d-band centers for outermost-layer metal
+atoms (170 structures). (c) CatHamIP and DFT exchange splittings on magnetic surfaces (66 structures: 54 adsorbed and 12
+clean surfaces). (d) Spin-resolved d-orbital PDOS of the H-adsorbing Co atoms for the H-Co(0001) system (Co–H distance
+1.51 Å). Spin-up and spin-down PDOS are plotted in the positive and negative directions. Energies are relative to µe (dotted
+line), with Gaussian broadening of width 0.1 eV.
+of adsorption structures on alloy surfaces selected from
+AQCat25 (133 reactions, Sec. S7 [39]) [11].
+For both
+datasets, we held the geometries relaxed in the original
+datasets fixed and obtained Eads from single-point calcu-
+lations with our DFT and CatHamIP (Sec. II F).
+The Eads MAEs of CatHamIP were 0.086 eV for FCC5-
+Ads and 0.169 eV for AlloyMix-Ads [Figs. 4(a)–4(c) and
+Table I]. These MAEs were close to those of the stan-
+dalone MLIP (0.098 and 0.143 eV), whereas the unified
+model with no pretraining gave 0.270 and 0.985 eV. In ad-
+dition to Eads, we also evaluated the prediction of the lo-
+cal electronic structure at adsorption sites. The εd MAEs
+of metal atoms forming the adsorption site were 0.147 eV
+for FCC5-Ads and 0.147 eV for AlloyMix-Ads [Figs. 4(d)–
+4(f) and Table I]. The unified model with EFS-only pre-
+training gave MAEs of 0.113 eV and 0.447 eV, respec-
+tively.
+Compared with this model, CatHamIP had a
+larger MAE on FCC5-Ads but an MAE approximately
+one-third as large on the predominantly alloy dataset
+AlloyMix-Ads.
+Like the unified model with EFS-only
+pretraining, the unified model with no pretraining had a
+smaller MAE than CatHamIP on FCC5-Ads (0.088 eV)
+and a larger MAE on AlloyMix-Ads (0.338 eV). There-
+fore, the training procedure with knowledge distillation of
+Hamiltonian matrices substantially improved the predic-
+tion of εd on the predominantly alloy dataset AlloyMix-
+Ads.
+In catalytic materials search, it is important not only
+to select candidate materials on the basis of Eads but
+also to understand how composition and local structure
+affect adsorption properties in terms of electronic struc-
+ture. In alloy catalysts in particular, the combinations
+
+
+10
+0.01
+0.1
+1
+MAE (eV)
+CatHamIP
+(EFSH pretrain + EFSH FT)
+EFS pretrain + EFSH FT
+No pretraining
+(EFSH FT data only)
+EFS pretrain + EFS FT
+H pretrain + H FT
+Before FT
+(EFSH pretrain)
+(a)
+Eads
+0.01
+0.03
+0.1
+0.3
+MAE (eV)
+CatHamIP
+(EFSH pretrain + EFSH FT)
+EFS pretrain + EFSH FT
+No pretraining
+(EFSH FT data only)
+EFS pretrain + EFS FT
+H pretrain + H FT
+Before FT
+(EFSH pretrain)
+(d)
+d-band center
+−2
+0
+2
+4
+DFT Eads (eV)
+−2
+0
+2
+4
+Predicted Eads (eV)
+(b)
+FCC5-Ads (n = 120)
+−4
+−2
+0
+2
+DFT Eads (eV)
+−4
+−2
+0
+2
+Predicted Eads (eV)
+(c)
+AlloyMix-Ads (n = 133)
+−4.0
+−3.2
+−2.4
+−1.6
+DFT d-band center (eV)
+−4.0
+−3.2
+−2.4
+−1.6
+Predicted d-band center (eV)
+(e)
+FCC5-Ads (n = 120)
+−4
+−2
+0
+2
+DFT d-band center (eV)
+−4
+−2
+0
+2
+Predicted d-band center (eV)
+(f)
+AlloyMix-Ads (n = 133)
+FCC5-Ads
+AlloyMix-Ads
+H*
+C*
+CH*
+CO*
+N*
+NH*
+NO*
+O*
+OH*
+FIG. 4. Predictions of adsorption energies (Eads) and d-band centers (εd) on external datasets. (a) Eads MAEs and (d) εd
+MAEs for CatHamIP and the comparison models. Model names follow Figs. 2(a) and 3(a); models without a bar do not
+predict that quantity. (b), (e) FCC5-Ads (120 reactions on the (100) and (111) surfaces of Cu, Pd, Pt, Ag, and Au). (c), (f)
+AlloyMix-Ads (133 reactions, predominantly on alloy surfaces). DFT values were calculated in this work at the geometries
+relaxed in the original datasets. (b), (c) Eads. (e), (f) εd of surface metal atoms forming the adsorption site.
+TABLE I. Prediction errors (MAEs) of CatHamIP and the comparison models on external datasets. A dash indicates a quantity
+that a model does not predict, and where a row label lists two items separated by a slash, the entries give the corresponding
+values in the same order.
+We obtained Eads from single-point calculations at the fixed geometries relaxed in the original
+datasets. The d-band center is that of the surface metal atoms forming the adsorption site.
+EFS-only
+No
+Standalone
+Standalone
+Before
+Metric
+CatHamIP
+pretraining
+pretraining
+MLIP
+Hamiltonian model
+fine-tuning
+Eads, FCC5-Ads/AlloyMix-Ads
+(eV, 120/133 reactions)
+0.086/0.169
+0.092/0.151
+0.270/0.985
+0.098/0.143
+—
+0.129/0.303
+d-band center,
+FCC5-Ads/AlloyMix-Ads (eV,
+120/133 reactions)
+0.147/0.147
+0.113/0.447
+0.088/0.338
+—
+0.143/0.172
+0.230/0.148
+of elements and their spatial arrangements create diverse
+local chemical environments. The ability to simultane-
+ously predict Eads and electronic structure for elemental
+metal or alloy surfaces is therefore particularly useful.
+D.
+Relationship between the d-band center and
+adsorption energy
+On transition-metal surfaces, adsorption is generally
+stronger when εd lies closer to µe [13, 16]. We examined
+this relationship by comparing CatHamIP predictions
+with literature values for the dataset reported by An-
+
+
+11
+dersen et al. for six adsorbates (C*, CH*, CO*, H*, O*,
+and OH*) on elemental metal, single-atom-alloy, and AB-
+alloy surfaces (1046 data points, Fig. 5 and Sec. S7 [39])
+[59].
+The published Eads and εd were obtained from
+DFT calculations with Quantum ESPRESSO and the
+Bayesian error estimation functional with van der Waals
+correlation (BEEF-vdW) [65–67]. For CatHamIP, we ob-
+tained Eads from single-point calculations with the ge-
+ometries of both the adsorbed and clean surfaces held
+fixed at the literature structures, and we evaluated εd
+(Sec. II F).
+CatHamIP reproduced negative slopes for all six adsor-
+bates, as well as the differences among adsorbates: the
+slope was steepest for C*, and the correlation was weak-
+est for OH* (Fig. 5). Table S7(b) [39] gives the slopes,
+intercepts, and coefficients of determination of the regres-
+sion lines. Although these trends agreed with the liter-
+ature, the absolute Eads and εd of CatHamIP differed
+systematically from the literature values. For 1046 data
+points, the CatHamIP εd values correlated strongly with
+literature values (correlation coefficient 0.99) but were
+lower by 0.24 eV on average, and Eads values were gener-
+ally higher than the published values for CO* and O* and
+lower for H*. To clarify the origin of these differences,
+we performed DFT calculations with the same settings as
+for the CatHamIP training data for 16 structures of each
+of the six adsorbates and for 44 clean surfaces. For the
+CO*, H*, and O* Eads and εd, our DFT values also de-
+viated from the literature values in the same directions,
+and CatHamIP and our DFT differed by MAEs of 0.07–
+0.10 eV and 0.05 eV, respectively (Sec. S7, Fig. S5, and
+Table S7(c) [39]).
+Therefore, for these quantities, the
+differences from the literature values are likely to arise
+primarily from the DFT settings.
+From separate predictions of Eads and εd, CatHamIP
+reproduced the known physicochemical correlation be-
+tween them, such as the slope of the regression line. This
+suggests that CatHamIP can be used not only to predict
+individual quantities but also to analyze the relationships
+among them.
+E.
+Reaction path search and electronic structure
+analysis
+Reaction path analysis is important for obtaining acti-
+vation barriers of catalytic reactions and for understand-
+ing how the electronic structure changes as a reaction
+proceeds. We therefore examined the H2 dissociative ad-
+sorption on Cu(111), which is a widely studied surface
+reaction [68–72]. We located the reaction path from H2
+above a surface Cu atom (IS) to H atoms adsorbed at the
+adjacent fcc and hcp sites (FS) by climbing-image NEB
+calculations with CatHamIP and analyzed the electronic
+structure along the path with the same model [Fig. 6(a)
+and Sec. II G] [62].
+At the TS, the H2 center of mass was above a bridge
+site, with an H–H distance of 1.05 Å and 1.16 Å adsorp-
+tion height. The Hessian at the TS had only one negative
+eigenvalue (imaginary frequency 824i cm−1), confirming
+a first-order saddle point. The activation energy relative
+to gas-phase H2 and the clean surface was 0.417 eV, which
+is close to literature PBE values of 0.47–0.49 eV [72]. The
+DFT single-point energies of all NEB images also peaked
+at the CatHamIP TS image, at 0.432 eV [Fig. 6(b)]. The
+mean absolute difference between the two methods over
+all images was 0.09 eV, and the difference up to the TS
+was at most 0.08 eV. The shape of the energy profile af-
+ter the TS, including the intermediate minimum and the
+small barrier, also agreed with DFT. Beyond the TS, the
+CatHamIP image energies were up to 0.16 eV higher than
+the DFT values.
+To examine the change in electronic structure during
+H–H bond breaking, we next examined the occupation of
+the anti-bonding σ∗orbital of H2 along the path. The
+occupation obtained from the Hamiltonian matrix pre-
+dicted by CatHamIP remained about 0.01–0.02 up to a
+reaction coordinate of about 2 Å, rose sharply just be-
+fore the TS, and reached 1.00 at the TS and 1.77 at
+the FS [Fig. 6(c)]. The DFT occupation changed simi-
+larly, reaching 0.85 at the TS and 1.75 at the FS, and
+the two methods differed by at most 0.01 before the TS.
+Because occupying the anti-bonding σ∗orbital weakens
+the H–H bond, the increase in σ∗occupation near the
+TS reflects the weakening and breaking of the H–H bond
+in the electronic structure, consistent with the orbital-
+interaction picture of H2 dissociation [73]. In the H s-
+orbital PDOS, the σ level of H2, about 6.5 eV below µe at
+the IS, shifted to lower energies as H2 approached the sur-
+face. The σ level also appeared at the TS as a sharp level
+at −10 eV, below the Cu d band [Fig. 6(d)]. After H–H
+bond cleavage, the H s states spread over −8 to −6 eV
+and hybridized with Cu states. The DFT PDOS showed
+a similar change [Fig. 6(e)], and CatHamIP thus repro-
+duced the change in the electronic structure of H during
+the reaction.
+The σ level at the TS was at −10.0 eV
+with CatHamIP and −9.45 eV with DFT. The occupa-
+tion of the bonding σ orbital of H2 and εd of the Cu
+atom beneath H2 in the IS also followed the DFT ten-
+dency (Sec. S8, Fig. S6, and Table S8 [39]).
+CatHamIP thus provides both the reaction path and
+the changes in electronic structure along it. Analyzing
+the electronic structure along a path obtained with an
+MLIP usually requires additional DFT calculations for
+the structures on the path, whereas CatHamIP performs
+both tasks with a single model.
+Such analysis could
+help explain differences in activation barriers in terms of
+electronic structure for systems in which local electronic
+structure controls reactivity.
+F.
+Structural fluctuations and local electronic
+structure of a catalyst surface at finite temperature
+To examine how structural fluctuations at finite tem-
+perature change the local electronic structure of a cat-
+
+
+12
+−4
+−3
+−2
+1.5
+3.0
+4.5
+6.0
+7.5
+Eads (eV)
+(a)
+C*
+Literature  R2 = 0.85
+CatHamIP  R2 = 0.80
+−4
+−3
+−2
+1.5
+3.0
+4.5
+6.0
+(b)
+CH*
+Literature  R2 = 0.81
+CatHamIP  R2 = 0.77
+−4
+−3
+−2
+1
+2
+3
+4
+(c)
+CO*
+Literature  R2 = 0.77
+CatHamIP  R2 = 0.77
+−4
+−3
+−2
+d-band center (eV)
+−0.5
+0.0
+0.5
+1.0
+Eads (eV)
+(d)
+H*
+Literature  R2 = 0.85
+CatHamIP  R2 = 0.78
+−4
+−3
+−2
+d-band center (eV)
+0
+1
+2
+3
+4
+(e)
+O*
+Literature  R2 = 0.68
+CatHamIP  R2 = 0.62
+−4
+−3
+−2
+d-band center (eV)
+−0.8
+0.0
+0.8
+1.6
+(f)
+OH*
+Literature  R2 = 0.33
+CatHamIP  R2 = 0.31
+FIG. 5. Relationship between d-band center and adsorption energy on elemental metal and alloy surfaces. (a) C*, (b) CH*,
+(c) CO*, (d) H*, (e) O*, and (f) OH*. The horizontal axis gives the d-band center of the metal atoms forming the adsorption
+site on the clean surface, relative to the chemical potential µe. The vertical axis gives the adsorption energy Eads relative to
+gas-phase CH4, H2O, and H2, as listed in Table S7(a) [39]; CO* is therefore referenced to CH4 + H2O −3H2, unlike in Fig. 4,
+where it is referenced to CO. “Literature” denotes the DFT (BEEF-vdW) values reported by Andersen et al. [59], and lines
+are least-squares linear fits.
+alyst surface, we studied O-covered Co(0001), a surface
+not used for training.
+We ran MD simulations at 300
+K with CatHamIP and, for structures from the trajecto-
+ries, calculated the d-band exchange splitting of surface
+Co atoms and the spin-resolved PDOS from the spin-
+polarized Hamiltonian matrices predicted by the same
+model (Fig. 7 and Sec. II H).
+The results are summarized in Fig. 7. The MD results
+show that O remained near the hcp site in all four trajec-
+tories (Sec. S9 [39]). Averaged over the 300 K trajecto-
+ries, the exchange splittings of Co atoms bonded directly
+to O were approximately 0.14 eV smaller than those of Co
+atoms far from O, and the change in the spin-polarized
+electronic structure upon O adsorption was concentrated
+near the adsorption site [Figs. 7(b) and 7(c)]. The mean
+magnetic moment of Co atoms bonded directly to O was
+also smaller, 1.56 µB compared with 1.73 µB for Co atoms
+far from O (Sec. S9 [39]).
+For Co atoms bonded to O, the exchange splitting de-
+creased as the Co–O distance shortened through thermal
+motion, with a correlation coefficient of 0.86 [Fig. 7(d)].
+DFT calculations on six frames of the O-covered surface
+and one frame of the clean surface extracted from the
+MD trajectories also showed a decrease in the exchange
+splitting of O-bonded Co atoms and a positive correla-
+tion with the Co–O distance (Sec. S9 [39]). CatHamIP
+reproduced the positive correlation, and for the frames
+calculated with DFT, its slope of exchange splitting with
+respect to Co–O distance was 88% of the DFT slope.
+The results also show that thermal fluctuations af-
+fected the PDOS; in the PDOS averaged over structures
+from the 300 K MD trajectories, the main O 2p peak,
+approximately 5–6 eV below µe, was less intense and
+broader than in the relaxed 0 K structure [Fig. 7(e)].
+The main shape of the 3d PDOS of O-bonded Co was
+retained [Fig. 7(f)].
+The above results show that integrated prediction of
+interatomic interactions and electronic structure is use-
+ful for analyzing catalyst surfaces at finite temperature.
+CatHamIP makes it possible to compute the electronic
+
+
+13
+(a)
+IS
+TS
+FS
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+−0.6
+−0.4
+−0.2
+0.0
+0.2
+0.4
+Energy (eV)
+IS
+TS
+FS
+(b)
+CatHamIP
+DFT
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+0.0
+0.5
+1.0
+1.5
+2.0
+σ * occupation (e)
+(c)
+CatHamIP
+DFT
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+−10
+−8
+−6
+−4
+−2
+0
+2
+E −μe (eV)
+(d)
+CatHamIP
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+(e)
+DFT
+0
+1
+2
+3
+4
+H s PDOS (states/eV)
+FIG. 6. Reaction path and electronic structure for the dissociative adsorption of H2 on Cu(111). (a) Top (upper) and side
+(lower) views of the IS, TS, and FS obtained by NEB with CatHamIP. (b) Energy along the reaction coordinate, relative to
+the sum of gas-phase H2 and the clean surface. DFT values are single-point calculations for the same structures. The reaction
+coordinate is the cumulative magnitude of the displacement of all atoms between adjacent images.
+(c) Occupation of the
+out-of-phase combination of the s orbitals of the two H atoms (σ∗). (d), (e) H s-orbital PDOS along the reaction coordinate
+from CatHamIP (d) and DFT (e). In (d) and (e), energies are relative to the chemical potential µe, shown by the horizontal
+dashed lines. In (c)–(e), the vertical dashed lines mark the TS.
+structure of each frame along an MD trajectory, obtain
+its mean and fluctuations, and relate the statistical dis-
+tribution of structures to changes in electronic structure,
+without self-consistent DFT calculations for individual
+frames.
+This feature is useful in analyzing electronic
+structure properties at finite temperatures.
+IV.
+CONCLUSIONS
+We developed CatHamIP, a unified machine-learning
+model that predicts energy, forces, and stress (EFS) and
+spin-polarized Kohn–Sham Hamiltonian matrices from a
+single equivariant graph neural network. We validated it
+on metal surfaces and adsorbates. With 42% fewer pa-
+rameters than the combination of the standalone MLIP
+and Hamiltonian models, CatHamIP achieved accuracy
+close to that of the standalone models for both EFS and
+electronic structure, with MAEs of about 0.1 eV or less
+for adsorption energies, band energies, and d-band cen-
+ters on surface test structures. The training procedure
+that includes knowledge distillation of Hamiltonian ma-
+trices also enabled CatHamIP to predict the d-band cen-
+ters of adsorption sites on a predominantly alloy external
+dataset with an MAE of 0.147 eV.
+Using the same model, we reproduced the trends of
+the literature values or DFT for the correlation between
+adsorption energies and d-band centers on metal and al-
+loy surfaces, the increase in σ∗occupation along the H2
+dissociation path on Cu(111), and the correlation be-
+tween Co–O distance fluctuations and exchange splitting
+on O-covered Co(0001). These results show that the elec-
+tronic structure along geometry optimizations, reaction
+paths, and MD trajectories can be analyzed with the
+
+
+14
+(a)
+Side view
+(b)
+Top view
+1.5
+1.6
+1.7
+Surface Co εd ↓−εd ↑ (eV)
+Clean
+Bonded
+Second
+Far
+1.4
+1.5
+1.6
+1.7
+εd ↓−εd ↑ (eV)
+(c)
+1.8
+1.9
+2.0
+2.1
+Co–O distance (Å)
+1.44
+1.52
+1.60
+1.68
+εd ↓−εd ↑ (eV)
+(d)
+CatHamIP (all MD)
+CatHamIP (DFT frames)
+DFT
+−10
+−5
+0
+5
+E −μe (eV)
+−1
+0
+1
+Spin PDOS (states/(eV atom))
+(e)
+O 2p
+−10
+−5
+0
+5
+E −μe (eV)
+−1.5
+−1.0
+−0.5
+0.0
+0.5
+1.0
+1.5
+Spin PDOS (states/(eV atom))
+(f)
+Co 3d
+↑
+↓
+300 K
+0 K
+±SD
+FIG. 7. Local electronic structure of O-covered Co(0001) along 300 K MD trajectories. (a), (b) Side (a) and top (b) views
+of the 3 × 3 Co(0001) cell with one O atom at an hcp site (coverage of 1/9 ML); (a) shows the relaxed initial structure of
+the MD simulations. Outermost-layer Co atoms are colored according to the mean exchange splitting at 300 K; deeper Co
+atoms are gray, and O is red. In (b), dashed lines mark the cell boundaries, and pale atoms are periodic images. (c) Exchange
+splitting at 300 K for the clean surface and for Co atoms bonded to O (Bonded), in the next shell (Second), and far from O
+(Far) (Sec. II H). Boxes show the median and interquartile range (IQR); whiskers extend to the most extreme values within 1.5
+IQR, and outliers are omitted. (d) Exchange splitting vs. Co–O distance for O-bonded Co atoms in 200 structures extracted
+from the 300 K MD trajectories. For the six frames calculated with DFT (18 Co–O pairs), vertical lines connect CatHamIP
+and DFT values. (e), (f) Spin-resolved PDOS projected onto the O 2p orbitals and onto the 3d orbitals of O-bonded Co. The
+300 K curves are means over the 200 structures, with standard deviations (SD) shaded, and the 0 K curves are for the relaxed
+structure. Energies are relative to µe of each structure (dotted line).
+same model without additional DFT calculations.
+Our validation focused on transition metal elements
+and their alloy surfaces. Because the inputs of CatHamIP
+are limited to element types and atomic structure, the
+current model cannot distinguish configurations of the
+same structure that differ in spin orientation, such as fer-
+romagnetic and antiferromagnetic orderings. Extending
+the training data and the scope of the model is expected
+to enable applications to a wider range of catalytic mate-
+rials, such as metal oxide surfaces, metal–support inter-
+faces, and catalyst nanoparticles. CatHamIP provides a
+computational foundation that connects the exploration
+of catalytic materials based on atomic structure and en-
+ergetics with electronic structure analysis.
+ACKNOWLEDGMENTS
+This study was carried out using the TSUBAME4.0
+supercomputer at the Institute of Science Tokyo.
+
+
+15
+DATA AVAILABILITY
+The external datasets used in this study are publicly
+available: bulk structures from MatPES [37], structures
+of AlloyMix-Ads from AQCat25 [11], structures of FCC5-
+Ads from the SevenNet-Omni datasets [48, 64], and the
+structures and literature values of Andersen et al. [59, 61].
+The weights of the teacher model Uni-HamGNN are also
+publicly available [27, 44]. The teacher Hamiltonian ma-
+trices used for knowledge distillation and the DFT data
+used for fine-tuning and evaluation will be made pub-
+licly available upon publication. CatHamIP is publicly
+available on the authors’ GitHub [74].
+[1] J. Behler and M. Parrinello, Generalized Neural-Network
+Representation of High-Dimensional Potential-Energy
+Surfaces, Physical Review Letters 98, 146401 (2007).
+[2] A. P. Bartók, M. C. Payne, R. Kondor, and G. Csányi,
+Gaussian Approximation Potentials:
+The Accuracy of
+Quantum Mechanics, without the Electrons, Physical Re-
+view Letters 104, 136403 (2010).
+[3] I. Batatia et al., A foundation model for atomistic ma-
+terials chemistry, The Journal of Chemical Physics 163,
+184110 (2025).
+[4] O. T. Unke, S. Chmiela, H. E. Sauceda, M. Gastegger,
+I. Poltavsky, K. T. Schütt, A. Tkatchenko, and K.-R.
+Müller, Machine Learning Force Fields, Chemical Re-
+views 121, 10142 (2021).
+[5] C. Chen and S. P. Ong, A universal graph deep learn-
+ing interatomic potential for the periodic table, Nature
+Computational Science 2, 718 (2022).
+[6] B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J.
+Bartel, and G. Ceder, CHGNet as a pretrained universal
+neural network potential for charge-informed atomistic
+modelling, Nature Machine Intelligence 5, 1031 (2023).
+[7] I. Batatia, C. Lin, J. Hart, E. Kasoar, A. M. Elena, S. W.
+Norwood, T. Wolf, and G. Csányi, Cross Learning be-
+tween Electronic Structure Theories for Unifying Molec-
+ular, Surface, and Inorganic Crystal Foundation Force
+Fields, arXiv:2510.25380.
+[8] B. M. Wood, M. Dzamba, X. Fu, M. Gao, M. Shuaibi,
+L. Barroso-Luque, K. Abdelmaqsoud, V. Gharakhanyan,
+J. R. Kitchin, D. S. Levine, K. Michel, A. Sriram, T. Co-
+hen, A. Das, A. Rizvi, S. J. Sahoo, Z. W. Ulissi, and C. L.
+Zitnick, UMA: A Family of Universal Models for Atoms,
+Advances in Neural Information Processing Systems 38,
+143528 (2025).
+[9] L. Chanussot, A. Das, S. Goyal, T. Lavril, M. Shuaibi,
+M. Riviere, K. Tran, J. Heras-Domingo, C. Ho, W. Hu,
+A. Palizhati, A. Sriram, B. Wood, J. Yoon, D. Parikh,
+C. L. Zitnick, and Z. Ulissi, Open Catalyst 2020 (OC20)
+Dataset and Community Challenges, ACS Catalysis 11,
+6059 (2021).
+[10] J. Lan, A. Palizhati, M. Shuaibi, B. M. Wood, B. Wan-
+der, A. Das, M. Uyttendaele, C. L. Zitnick, and Z. W.
+Ulissi, AdsorbML: a leap in efficiency for adsorption en-
+ergy calculations using generalizable machine learning
+potentials, npj Computational Materials 9, 172 (2023).
+[11] O. Allam, B. Wander, S. Kim, R. Plesch, T. Sours,
+J.-M. Chu, T. Ludwig, J. Kim, R. Wang, S. Agarwal,
+A. Rask, A. Fleury, C. Wang, A. Wildman, T. Mustard,
+K. Ryczko, P. Abruzzo, A. Nish, and A. R. Singh, AQ-
+Cat25: unlocking spin-aware, high-fidelity machine learn-
+ing potentials for heterogeneous catalysis, npj Computa-
+tional Materials 12, 226 (2026).
+[12] Z. Wu, L. Zhou, P. Hou, Y. Liu, R. Wang, T. Guo, and J.-
+C. Liu, A Machine Learning Interatomic Potential Data
+Set and Model for Catalysis with Local Fine-Tuning to
+Chemical Accuracy, JACS Au 5, 6151 (2025).
+[13] B. Hammer and J. K. Nørskov, Electronic factors deter-
+mining the reactivity of metal surfaces, Surface Science
+343, 211 (1995).
+[14] B. Hammer, Y. Morikawa, and J. K. Nørskov, CO
+Chemisorption at Metal Surfaces and Overlayers, Physi-
+cal Review Letters 76, 2141 (1996).
+[15] J. R. Kitchin, J. K. Nørskov, M. A. Barteau, and J. G.
+Chen, Modification of the surface electronic and chemical
+properties of Pt(111) by subsurface 3d transition metals,
+The Journal of Chemical Physics 120, 10240 (2004).
+[16] J. K. Nørskov, F. Abild-Pedersen, F. Studt, and T. Bli-
+gaard, Density functional theory in surface chemistry and
+catalysis, Proceedings of the National Academy of Sci-
+ences 108, 937 (2011).
+[17] B. C. Yeo, D. Kim, C. Kim, and S. S. Han, Pattern
+Learning Electronic Density of States, Scientific Reports
+9, 5879 (2019).
+[18] V. Fung, P. Ganesh, and B. G. Sumpter, Physically In-
+formed Machine Learning Prediction of Electronic Den-
+sity of States, Chemistry of Materials 34, 4848 (2022).
+[19] J. R. Lunger, J. Karaguesian, H. Chun, J. Peng, Y. Tseo,
+C. H. Shan, B. Han, Y. Shao-Horn, and R. Gómez-
+Bombarelli, Towards atom-level understanding of metal
+oxide catalysts for the oxygen evolution reaction with
+machine learning, npj Computational Materials 10, 80
+(2024).
+[20] K. T. Schütt, M. Gastegger, A. Tkatchenko, K.-R.
+Müller, and R. J. Maurer, Unifying machine learning and
+quantum chemistry with a deep neural network for molec-
+ular wavefunctions, Nature Communications 10, 5024
+(2019).
+[21] H. Li, Z. Wang, N. Zou, M. Ye, R. Xu, X. Gong,
+W. Duan, and Y. Xu, Deep-learning density functional
+theory Hamiltonian for efficient ab initio electronic-
+structure calculation, Nature Computational Science 2,
+367 (2022).
+[22] X. Gong, H. Li, N. Zou, R. Xu, W. Duan, and Y. Xu,
+General framework for E(3)-equivariant neural network
+representation of density functional theory Hamiltonian,
+Nature Communications 14, 2848 (2023).
+[23] Y. Zhong, H. Yu, M. Su, X. Gong, and H. Xiang, Trans-
+ferable equivariant graph neural networks for the Hamil-
+tonians of molecules and solids, npj Computational Ma-
+terials 9, 182 (2023).
+[24] C. Qian, V. Vitartas, J. R. Kermode, and R. J. Mau-
+rer, Equivariant electronic Hamiltonian prediction with
+many-body message passing, npj Computational Materi-
+als 12, 169 (2026).
+
+
+16
+[25] H. J. Kulik et al., Roadmap on Machine learning in elec-
+tronic structure, Electronic Structure 4, 023004 (2022).
+[26] Y. Wang, Y. Li, Z. Tang, H. Li, Z. Yuan, H. Tao, N. Zou,
+T. Bao, X. Liang, Z. Chen, S. Xu, C. Bian, Z. Xu,
+C. Wang, C. Si, W. Duan, and Y. Xu, Universal ma-
+terials model of deep-learning density functional theory
+Hamiltonian, Science Bulletin 69, 2514 (2024).
+[27] Y. Zhong, R. Wang, X. Gong, and H. Xiang, A univer-
+sal spin–orbit-coupled Hamiltonian model for accelerated
+quantum material discovery, Nature Machine Intelligence
+8, 403 (2026).
+[28] M. Kaniselvan, B. K. Miller, M. Gao, J. Nam, and
+D. S. Levine, Learning from the electronic structure of
+molecules across the periodic table, arXiv:2510.00224.
+[29] Y. Zhong, X. Li, X. Gong, and H. Xiang, Physics-
+Informed Long-Range Coulomb Correction for Machine-
+learning Hamiltonians, arXiv:2603.20007.
+[30] B.
+Liu,
+Y.
+Zhong,
+Z.-X.
+Guo,
+X.-G.
+Gong,
+and
+H.
+Xiang,
+Linear-Scaling
+Quantum
+Transport
+from
+Machine-Learning Density Functional Theory Hamilto-
+nians, arXiv:2609.37058.
+[31] S.-H. Wang, H. S. Pillai, S. Wang, L. E. K. Achenie,
+and H. Xin, Infusing theory into deep learning for inter-
+pretable reactivity prediction, Nature Communications
+12, 5288 (2021).
+[32] N. Hertl, Z. Koczor-Benda, and R. J. Maurer, First-
+principles Newns–Anderson Hamiltonian construction for
+chemisorbed hydrogen at metal surfaces, The Journal of
+Chemical Physics 165, 064105 (2026).
+[33] M.-k. Choi, D. Palmer, S. Sharma, and H. T. John-
+son, Unified Learning of Interatomic Potentials and Elec-
+tronic Hamiltonians, with Applications in 2D Materials,
+arXiv:2510.16605.
+[34] S. Kim, C. Lee, Y. Kim, S. Yun, H. Kim, N. Kim,
+C. Park, S. Han, S. Lim, and S. Ahn, Machine Learn-
+ing Hamiltonians are Accurate Energy-Force Predictors,
+Proceedings of the 43rd International Conference on Ma-
+chine Learning (PMLR) 306, 58218 (2026).
+[35] H. Li, Z. Tang, X. Gong, N. Zou, W. Duan, and Y. Xu,
+Deep-learning electronic-structure calculation of mag-
+netic superstructures, Nature Computational Science 3,
+321 (2023).
+[36] H. Yu, Y. Hu, Y. Chen, Y. Cheng, Y. Chen, X. Gong,
+Y. Zhong, and H. Xiang, U-HamGNN: a universal model
+for magnetic Hamiltonians conditioned on spin and Hub-
+bard U, arXiv:2611.20035.
+[37] A. D. Kaplan, R. Liu, J. Qi, T. W. Ko, B. Deng, J. Riebe-
+sell, G. Ceder, K. A. Persson, and S. P. Ong, A Founda-
+tional Potential Energy Surface Dataset for Materials,
+arXiv:2503.04070.
+[38] G. Hinton, O. Vinyals, and J. Dean, Distilling the Knowl-
+edge in a Neural Network, arXiv:1503.02531.
+[39] See Supplemental Material at [URL will be inserted by
+publisher] for initial magnetic moments, reference solu-
+tions, and basis sets; the datasets and their splits; details
+of the model architecture and training conditions; vali-
+dation errors after pretraining; fine-tuning details; bulk
+property benchmarks; details of the external adsorption
+benchmarks and the d-band center relationship; the re-
+action path for H2 dissociation on Cu(111); MD sim-
+ulations of O on Co(0001) and their comparison with
+DFT; and definitions of the d-band centers, which in-
+cludes Refs. [75–84].
+[40] X. Fu, B. M. Wood, L. Barroso-Luque, D. S. Levine,
+M. Gao, M. Dzamba, and C. L. Zitnick, Learning Smooth
+and Expressive Interatomic Potentials for Physical Prop-
+erty Prediction, Proceedings of the 42nd International
+Conference on Machine Learning (PMLR) 267, 17875
+(2025).
+[41] S. Passaro and C. L. Zitnick, Reducing SO(3) Convo-
+lutions to SO(2) for Efficient Equivariant GNNs, Pro-
+ceedings of the 40th International Conference on Machine
+Learning (PMLR) 202, 27420 (2023).
+[42] A. Paszke et al., PyTorch: An Imperative Style, High-
+Performance Deep Learning Library, Advances in Neural
+Information Processing Systems 32 (2019).
+[43] T. Ozaki and H. Kino, Efficient projector expansion for
+the ab initio LCAO method, Physical Review B 72,
+045121 (2005).
+[44] Y. Zhong, The code and network weights of the uni-
+versal SOC Hamiltonian model (Uni-HamGNN), Zenodo
+(2025), https://doi.org/10.5281/zenodo.17239078.
+[45] D. Y. Shin, Y.-J. Shin, M.-S. Kim, J. A. Kwon, and D.-
+H. Lim, Density functional theory–based design of a Pt-
+skinned PtNi catalyst for the oxygen reduction reaction
+in fuel cells, Applied Surface Science 565, 150518 (2021).
+[46] A. H. Larsen et al., The atomic simulation environment—
+a Python library for working with atoms, Journal of
+Physics: Condensed Matter 29, 273002 (2017).
+[47] S. Han, S. Lysgaard, T. Vegge, and H. A. Hansen, Rapid
+mapping of alloy surface phase diagrams via Bayesian
+evolutionary multitasking, npj Computational Materials
+9, 139 (2023).
+[48] J. Kim, J. You, Y. Park, Y. Lim, Y. Kang, J. Kim,
+H. Jeon, S. Ju, D. Hong, S. Y. Lee, S. Choi, Y. Kim,
+J. W. Lee, and S. Han, Optimizing cross-domain trans-
+fer for universal machine learning interatomic potentials,
+Nature Communications 17, 3432 (2026).
+[49] E. Bitzek, P. Koskinen, F. Gähler, M. Moseler, and
+P. Gumbsch, Structural Relaxation Made Simple, Phys-
+ical Review Letters 97, 170201 (2006).
+[50] I. Loshchilov and F. Hutter, Decoupled Weight De-
+cay Regularization, International Conference on Learning
+Representations (ICLR) (2019).
+[51] S. J. Reddi, S. Kale, and S. Kumar, On the Convergence
+of Adam and Beyond, International Conference on Learn-
+ing Representations (ICLR) (2018).
+[52] P. J. Huber, Robust Estimation of a Location Parameter,
+The Annals of Mathematical Statistics 35, 73 (1964).
+[53] Z. Chen, V. Badrinarayanan, C.-Y. Lee, and A. Rabi-
+novich, GradNorm: Gradient Normalization for Adaptive
+Loss Balancing in Deep Multitask Networks, Proceedings
+of the 35th International Conference on Machine Learn-
+ing (PMLR) 80, 794 (2018).
+[54] T. Ozaki et al., OpenMX (Open source package for Ma-
+terial eXplorer), Software, version 4.0 (2026), https:
+//www.openmx-square.org/.
+[55] T. Ozaki, Variationally optimized atomic orbitals for
+large-scale electronic structures, Physical Review B 67,
+155108 (2003).
+[56] T. Ozaki and H. Kino, Numerical atomic basis orbitals
+from H to Kr, Physical Review B 69, 195113 (2004).
+[57] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized
+Gradient Approximation Made Simple, Physical Review
+Letters 77, 3865 (1996).
+[58] T. Ozaki and H. Kawai, Database (2019) of opti-
+mized VPS and PAO, Database (2019), https://www.
+
+
+17
+openmx-square.org/vps_pao2019/.
+[59] M. Andersen,
+S. V. Levchenko,
+M. Scheffler, and
+K. Reuter, Beyond Scaling Relations for the Description
+of Catalytic Materials, ACS Catalysis 9, 2752 (2019).
+[60] R.
+S.
+Mulliken,
+Electronic
+Population
+Analysis
+on
+LCAO–MO Molecular Wave Functions. I, The Journal
+of Chemical Physics 23, 1833 (1955).
+[61] M. Andersen, NOMAD Repository Entry, NOMAD
+Repository 10.17172/NOMAD/2019.02.22-1 (2019).
+[62] G. Henkelman, B. P. Uberuaga, and H. Jónsson, A climb-
+ing image nudged elastic band method for finding saddle
+points and minimum energy paths, The Journal of Chem-
+ical Physics 113, 9901 (2000).
+[63] O. Cohen, J. Riebesell, R. Goodall, A. Kolluru, S. Fall-
+etta, J. Krause, J. Colindres, G. Ceder, and A. S. Gan-
+gan, TorchSim: an efficient atomistic simulation engine
+in PyTorch, AI for Science 1, 025003 (2025).
+[64] J. Kim, J. You, Y. Park, Y. Lim, G. Kim, D. Hong,
+and S. Han, Domain-bridging datasets and DFT results
+for “Optimizing Cross-Domain Transfer for Universal Ma-
+chine Learning Interatomic Potentials”, Figshare (2026),
+https://doi.org/10.6084/m9.figshare.30399814.v3.
+[65] P. Giannozzi et al., QUANTUM ESPRESSO: a modular
+and open-source software project for quantum simula-
+tions of materials, Journal of Physics: Condensed Matter
+21, 395502 (2009).
+[66] P. Giannozzi et al., Advanced capabilities for materi-
+als modelling with Quantum ESPRESSO, Journal of
+Physics: Condensed Matter 29, 465901 (2017).
+[67] J. Wellendorff, K. T. Lundgaard, A. Møgelhøj, V. Pet-
+zold, D. D. Landis, J. K. Nørskov, T. Bligaard, and
+K. W. Jacobsen, Density functionals for surface science:
+Exchange-correlation model development with Bayesian
+error estimation, Physical Review B 85, 235149 (2012).
+[68] B. Hammer, M. Scheffler, K. W. Jacobsen, and J. K.
+Nørskov, Multidimensional Potential Energy Surface for
+H2 Dissociation over Cu(111), Physical Review Letters
+73, 1400 (1994).
+[69] C. Díaz, E. Pijper, R. A. Olsen, H. F. Busnengo, D. J.
+Auerbach, and G. J. Kroes, Chemically Accurate Simula-
+tion of a Prototypical Surface Reaction: H2 Dissociation
+on Cu(111), Science 326, 832 (2009).
+[70] G.-J. Kroes, J. I. Juaristi, and M. Alducin, Vibrational
+Excitation of H2 Scattering from Cu(111): Effects of Sur-
+face Temperature and of Allowing Energy Exchange with
+the Surface, The Journal of Physical Chemistry C 121,
+13617 (2017).
+[71] K. Doblhoff-Dier, J. Meyer, P. E. Hoggan, and G.-J.
+Kroes, Quantum Monte Carlo Calculations on a Bench-
+mark Molecule–Metal Surface Reaction: H2 + Cu(111),
+Journal of Chemical Theory and Computation 13, 3208
+(2017).
+[72] T. Tchakoua, N. Gerrits, E. W. F. Smeets, and G.-J.
+Kroes, SBH17: Benchmark Database of Barrier Heights
+for Dissociative Chemisorption on Transition Metal Sur-
+faces, Journal of Chemical Theory and Computation 19,
+245 (2023).
+[73] S. M. Simpson and D. M. Mulvey, Tools for Under-
+standing Molecular Orbital Interactions of Molecules on
+Surfaces—Density Functional Theory Calculations of H2
+Adsorbed on Cu(111) and Pd/Cu(111), Industrial & En-
+gineering Chemistry Research 65, 12097 (2026).
+[74] CatHamIP, GitHub repository, https://github.com/
+ishikawa-group/cathamip.
+[75] R. Liu, E. Liu, J. Riebesell, J. Qi, S. P. Ong, and T. W.
+Ko, MatCalc, Software, version 0.5.1 (2026), https://
+github.com/materialyzeai/matcalc.
+[76] J. Riebesell, R. E. A. Goodall, P. Benner, Y. Chiang,
+B. Deng, G. Ceder, M. Asta, A. A. Lee, A. Jain, and
+K. A. Persson, A framework to evaluate machine learning
+crystal stability predictions, Nature Machine Intelligence
+7, 836 (2025).
+[77] B. Póta, P. Ahlawat, G. Csányi, and M. Simoncelli, Ther-
+mal conductivity predictions with foundation atomistic
+models, Nature Communications 17, 10566 (2026).
+[78] H.-C. Wang, S. Botti, and M. A. L. Marques, Predicting
+stable crystalline compounds using chemical similarity,
+npj Computational Materials 7, 12 (2021).
+[79] A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D. Richards,
+S. Dacek, S. Cholia, D. Gunter, D. Skinner, G. Ceder,
+and K. A. Persson, Commentary: The Materials Project:
+A materials genome approach to accelerating materials
+innovation, APL Materials 1, 011002 (2013).
+[80] M. de Jong, W. Chen, T. Angsten, A. Jain, R. Notes-
+tine, A. Gamst, M. Sluiter, C. K. Ande, S. van der Zwaag,
+J. J. Plata, C. Toher, S. Curtarolo, G. Ceder, K. A. Pers-
+son, and M. Asta, Charting the complete elastic proper-
+ties of inorganic crystalline compounds, Scientific Data
+2, 150009 (2015).
+[81] T. Cavignac, J. Schmidt, P.-P. D. Breuck, A. Loew,
+T. F. T. Cerqueira, H.-C. Wang, A. Bochkarev, Y. Lyso-
+gorskiy, A. H. Romero, R. Drautz, S. Botti, and M. A. L.
+Marques, AI-Driven expansion and application of the
+Alexandria database, Journal of Physics: Materials 9,
+025014 (2026).
+[82] A. Loew, D. Sun, H.-C. Wang, S. Botti, and M. A. L.
+Marques, Universal machine learning interatomic poten-
+tials are ready for phonons, npj Computational Materials
+11, 178 (2025).
+[83] A. Togo, L. Chaput, and I. Tanaka, Distributions of
+phonon lifetimes in Brillouin zones, Physical Review B
+91, 094306 (2015).
+[84] A. Seko, A. Togo, H. Hayashi, K. Tsuda, L. Chaput,
+and I. Tanaka, Prediction of Low-Thermal-Conductivity
+Compounds with First-Principles Anharmonic Lattice-
+Dynamics
+Calculations
+and
+Bayesian
+Optimization,
+Physical Review Letters 115, 205901 (2015).
+
+
+Supplemental Material for “CatHamIP: A Unified Machine Learning Interatomic
+Potential and Electronic Hamiltonian Model for Heterogeneous Catalysis”
+Taishiro Wakamiya and Atsushi Ishikawa
+Department of Transdisciplinary Science and Engineering,
+School of Environment and Society, Institute of Science Tokyo, Meguro-ku, Tokyo, Japan
+S1.
+INITIAL MAGNETIC MOMENTS, REFERENCE SOLUTIONS, AND BASIS SETS
+For fine-tuning structures calculated from more than one initial magnetic configuration, the converged DFT solution
+with the lowest total energy was used as the reference. By default, the initial atomic magnetic moments were parallel,
+with 3.5 µB/atom for Fe, 2.0 for Co, 1.0 for Ni, 5.0 for Cr, Mn, Mo, V, W, and Ce, and 0.6 for all other elements.
+Bulk calculations used only this configuration. For clean elemental-metal and ordered-alloy surfaces containing Fe,
+Co, or Ni, we also used a parallel configuration with 5.0, 3.0, and 2.0 µB/atom for Fe, Co, and Ni, respectively. For
+near-surface-alloy, skin-alloy, and Pt-based surface structures containing Cr or Mn, we also used a configuration in
+which the initial magnetic moments on roughly half of the Cr and Mn atoms pointed in each direction. Table S1 gives
+the PAO basis, pseudopotential, and number of valence electrons for each element.
+TABLE S1. PAO basis, pseudopotential, and number of valence electrons for each of the 77 elements. We used the hard
+pseudopotentials for Fe, Co, Ni, Cu, and Zn.
+Element PAO basis
+Pseudopotential
+Valence
+electrons
+Element PAO basis
+Pseudopotential
+Valence
+electrons
+H
+H6.0-s2p1
+H_PBE19
+1
+Zr
+Zr7.0-s3p2d2
+Zr_PBE19
+12
+He
+He8.0-s2p1
+He_PBE19
+2
+Nb
+Nb7.0-s3p2d2
+Nb_PBE19
+13
+Li
+Li8.0-s3p2
+Li_PBE19
+3
+Mo
+Mo7.0-s3p2d2
+Mo_PBE19
+14
+Be
+Be7.0-s2p2
+Be_PBE19
+2
+Tc
+Tc7.0-s3p2d2
+Tc_PBE19
+15
+B
+B7.0-s2p2d1
+B_PBE19
+3
+Ru
+Ru7.0-s3p2d2
+Ru_PBE19
+14
+C
+C6.0-s2p2d1
+C_PBE19
+4
+Rh
+Rh7.0-s3p2d2
+Rh_PBE19
+15
+N
+N6.0-s2p2d1
+N_PBE19
+5
+Pd
+Pd7.0-s3p2d2
+Pd_PBE19
+16
+O
+O6.0-s2p2d1
+O_PBE19
+6
+Ag
+Ag7.0-s3p2d2
+Ag_PBE19
+17
+F
+F6.0-s2p2d1
+F_PBE19
+7
+Cd
+Cd7.0-s3p2d2
+Cd_PBE19
+12
+Ne
+Ne9.0-s2p2d1
+Ne_PBE19
+8
+In
+In7.0-s3p2d2
+In_PBE19
+13
+Na
+Na9.0-s3p2d1
+Na_PBE19
+9
+Sn
+Sn7.0-s3p2d2
+Sn_PBE19
+14
+Mg
+Mg9.0-s3p2d1
+Mg_PBE19
+8
+Sb
+Sb7.0-s3p2d2
+Sb_PBE19
+15
+Al
+Al7.0-s2p2d1
+Al_PBE19
+3
+Te
+Te7.0-s3p2d2f1
+Te_PBE19
+16
+Si
+Si7.0-s2p2d1
+Si_PBE19
+4
+I
+I7.0-s3p2d2f1
+I_PBE19
+7
+P
+P7.0-s2p2d1
+P_PBE19
+5
+Xe
+Xe11.0-s3p2d2
+Xe_PBE19
+8
+S
+S7.0-s2p2d1
+S_PBE19
+6
+Cs
+Cs12.0-s3p2d2
+Cs_PBE19
+9
+Cl
+Cl7.0-s2p2d1
+Cl_PBE19
+7
+Ba
+Ba10.0-s3p2d2
+Ba_PBE19
+10
+Ar
+Ar9.0-s2p2d1
+Ar_PBE19
+8
+La
+La8.0-s3p2d2f1
+La_PBE19
+11
+K
+K10.0-s3p2d1
+K_PBE19
+9
+Ce
+Ce8.0-s3p2d2f1
+Ce_PBE19
+12
+Ca
+Ca9.0-s3p2d1
+Ca_PBE19
+10
+Pr
+Pr8.0-s3p2d2f1
+Pr_PBE19
+13
+Sc
+Sc9.0-s3p2d1
+Sc_PBE19
+11
+Nd
+Nd8.0-s3p2d2f1 Nd_PBE19
+14
+Ti
+Ti7.0-s3p2d1
+Ti_PBE19
+12
+Pm
+Pm8.0-s3p2d2f1 Pm_PBE19
+15
+V
+V6.0-s3p2d1
+V_PBE19
+13
+Sm
+Sm8.0-s3p2d2f1 Sm_PBE19
+16
+Cr
+Cr6.0-s3p2d1
+Cr_PBE19
+14
+Dy
+Dy8.0-s3p2d2f1 Dy_PBE19
+20
+Mn
+Mn6.0-s3p2d1
+Mn_PBE19
+15
+Ho
+Ho8.0-s3p2d2f1 Ho_PBE19
+21
+Fe
+Fe5.5H-s3p2d1 Fe_PBE19H
+16
+Lu
+Lu8.0-s3p2d2f1 Lu_PBE19
+11
+Co
+Co6.0H-s3p2d1 Co_PBE19H
+17
+Hf
+Hf9.0-s3p2d2f1
+Hf_PBE19
+12
+Ni
+Ni6.0H-s3p2d1 Ni_PBE19H
+18
+Ta
+Ta7.0-s3p2d2f1
+Ta_PBE19
+13
+Cu
+Cu6.0H-s3p2d1 Cu_PBE19H
+19
+W
+W7.0-s3p2d2f1
+W_PBE19
+12
+Zn
+Zn6.0H-s3p2d1 Zn_PBE19H
+20
+Re
+Re7.0-s3p2d2f1 Re_PBE19
+15
+Ga
+Ga7.0-s3p2d2
+Ga_PBE19
+13
+Os
+Os7.0-s3p2d2f1 Os_PBE19
+14
+Ge
+Ge7.0-s3p2d2
+Ge_PBE19
+4
+Ir
+Ir7.0-s3p2d2f1
+Ir_PBE19
+15
+As
+As7.0-s3p2d2
+As_PBE19
+15
+Pt
+Pt7.0-s3p2d2f1
+Pt_PBE19
+16
+
+
+2
+TABLE S1. (Continued)
+Element PAO basis
+Pseudopotential
+Valence
+electrons
+Element PAO basis
+Pseudopotential
+Valence
+electrons
+Se
+Se7.0-s3p2d2
+Se_PBE19
+6
+Au
+Au7.0-s3p2d2f1 Au_PBE19
+17
+Br
+Br7.0-s3p2d2
+Br_PBE19
+7
+Hg
+Hg8.0-s3p2d2f1 Hg_PBE19
+18
+Kr
+Kr10.0-s3p2d2
+Kr_PBE19
+8
+Tl
+Tl8.0-s3p2d2f1
+Tl_PBE19
+19
+Rb
+Rb11.0-s3p2d2 Rb_PBE19
+9
+Pb
+Pb8.0-s3p2d2f1 Pb_PBE19
+14
+Sr
+Sr10.0-s3p2d2
+Sr_PBE19
+10
+Bi
+Bi8.0-s3p2d2f1
+Bi_PBE19
+15
+Y
+Y10.0-s3p2d2
+Y_PBE19
+11
+S2.
+DATASETS AND SPLITS
+Table S2(a) gives the numbers of structures in each dataset and split.
+TABLE S2(a). Number of structures in the fine-tuning and evaluation datasets and number of atoms per structure. The full
+dataset contains 77 elements, and the surface systems contain 21 (H, C, N, O, Fe, Co, Ni, Cu, Ru, Rh, Pd, Ag, Ir, Pt, Au, Cr,
+Mn, Mo, W, Re, and Os). The 16 gas-phase species are H2, H2O, N2, NH3, NH2, CO, CO2, CH4, CH3, C2H4, CHO, COOH,
+NO, O2, OH, and OOH.
+Type
+Training Validation Test Total Atoms (median)
+Adsorbed surfaces
+1508
+152
+139
+1799
+17–42 (27)
+Clean surfaces
+199
+27
+31
+257
+16–36 (24)
+Bulk
+800
+100
+100
+1000
+1–32 (13)
+Gas-phase molecules
+16
+0
+0
+16
+2–6 (3)
+Total
+2523
+279
+270
+3072
+Table S2(b) gives the composition of the surface systems. For elemental-metal and ordered-alloy surfaces and for
+near-surface and skin alloys, structures in which the adsorbate desorbed or its intramolecular bonds changed during
+the SevenNet-Omni relaxation (Sec. II B of the main text) were excluded from the candidates. Structures on elemental-
+metal and ordered-alloy surfaces were sampled from the candidates on elemental and binary ordered-alloy surfaces of
+11 metals, excluding fcc(211) surfaces, by stratification over surface, adsorbate, and adsorbate height. Near-surface
+alloys are surfaces in which the second layer of the (111) and (100) surfaces of Pt, Pd, Ir, Rh, Au, Ag, and Cu is
+replaced by another metal. Skin alloys are L12- and L10-ordered alloys of Pt or Pd with Cr, Mn, Fe, Co, Ni, Ru,
+Rh, or Ir, with an outermost layer of Pt or Pd. Near-surface and skin alloys were sampled together by stratification
+over host, substituent metal, facet, cell size, adsorbate, and adsorbate height. Pt-based surfaces comprise clean and
+adsorbed structures of Pt, Pt-alloy, and Pt skin-alloy surfaces, all included in the training set.
+TABLE S2(b). Number of surface structures by surface type.
+Surface type
+Structure Training Validation Test Total
+Elemental-metal and ordered-alloy surfaces
+Adsorbed
+1045
+100
+90
+1235
+Clean
+78
+14
+18
+110
+Near-surface alloys
+Adsorbed
+292
+36
+33
+361
+Clean
+73
+9
+9
+91
+Skin alloys
+Adsorbed
+119
+16
+16
+151
+Clean
+30
+4
+4
+38
+Pt-based surfaces (Pt, Pt alloys, and Pt skin alloys) Adsorbed
+52
+0
+0
+52
+Clean
+18
+0
+0
+18
+Total
+1707
+179
+170
+2056
+For the elemental-metal and ordered-alloy surfaces, we split the data by parent surface, defined by the metal or
+compound, phase, and Miller indices. Of the 56 parent surfaces, the training, validation, and test sets contain 40, 7,
+and 9, respectively. The 9 test parent surfaces were Co(0001), Ni(111), Au(111), Cu(110), Ir(111), Ru(0001), Au3Pd,
+
+
+3
+Cu3Pd, and Fe3Pd [all alloys were (111) surfaces]. The validation parent surfaces were Fe(110), Pd(111), Pt(110),
+Rh(111), CoPt3, CuPt7, and FePd. For the near-surface and skin alloys, the unit of splitting was the clean surface,
+defined by host, substituent metal, facet, and cell (103 training, 13 validation, and 13 test surfaces). The test surfaces
+of the near-surface alloys were Ag–Co(100), Ag–Os(111), Au–Fe(100), Au–Ir(111), Cu–Os(111), Cu–Rh(100), Pd–
+Mn(100), Pd–Ru(111), and Rh–Fe(111), with the host followed by the second-layer metal. Those of the skin alloys
+were Pd3Cr(111), Pt3Cr(100), Pt3Rh(100), and PtRu(100).
+TABLE S2(c). Gas-phase references for Eads in the fine-tuning dataset and test set.
+Adsorbate Gas-phase reference Adsorbate Gas-phase reference
+H*
+1
+2H2
+NH2*
+NH3 −1
+2H2
+C*
+CH4 −2H2
+NH3*
+NH3
+N*
+1
+2N2
+CH3*
+CH4 −1
+2H2
+O*
+1
+2O2
+CH4*
+CH4
+OH*
+H2O −1
+2H2
+CHO*
+CO + 1
+2H2
+CO*
+CO
+COOH*
+CO2 + 1
+2H2
+NO*
+NO
+OOH*
+O2 + 1
+2H2
+N2*
+N2
+C2H4*
+C2H4
+H2O*
+H2O
+For each external dataset, we followed the gas-phase references of the original dataset, AQCat25 for AlloyMix-
+Ads [1] and SevenNet-Omni for FCC5-Ads [2], as listed in Table S2(d). We computed gas-phase molecular energies
+separately with DFT and with each model. For AlloyMix-Ads, the gas-phase molecules (H2, H2O, CO, and N2) had
+the same structures as in the fine-tuning data; for FCC5-Ads, we used the gas-phase molecules of the original dataset
+(H2, H2O, and CO). The parts of the external datasets that are independent of the training data are therefore the
+structures of the adsorbed and clean surfaces. Because some gas-phase references differ from those in Table S2(c), and
+so do the contributions of gas-phase molecular errors to adsorption energy errors, Eads MAEs should be compared
+between the test set and the external datasets with care.
+TABLE S2(d). Gas-phase references for adsorption energies in the external datasets.
+Adsorbate AlloyMix-Ads
+FCC5-Ads
+H*
+1
+2H2
+1
+2H2
+N*
+1
+2N2
+—
+O*
+H2O −H2
+H2O −H2
+OH*
+H2O −1
+2H2
+H2O −1
+2H2
+CO*
+CO
+CO
+C*
+CO + H2 −H2O
+—
+CH*
+CO + 3
+2H2 −H2O —
+NH*
+1
+2N2 + 1
+2H2
+—
+NO*
+H2O + 1
+2N2 −H2
+—
+S3.
+MODEL ARCHITECTURE AND TRAINING CONDITIONS
+Figure 1(c) of the main text shows the overall CatHamIP architecture. Figure S1 details the shared GNN block, and
+Fig. S2 details the Hamiltonian and spin output heads. Table S3(a) summarizes the main settings, and Table S3(b)
+lists the training conditions of both stages.
+Atomic features and edges
+The features of atom i are xi ∈R(L+1)2×C, the real spherical harmonic coefficients ordered by ℓ. An edge from
+atom j to i has vector dij = rj −ri + T, where T is a lattice translation. The atomic graph comprises edges between
+
+
+4
+TABLE S3(a). Main model settings.
+Parameter
+Value
+Maximum angular degree L
+6 [(L + 1)2 = 49 real spherical harmonic coefficients]
+Feature channels C
+64
+Layers of the shared GNN block
+4
+Edge cutoff radius rc
+5 Å
+Coefficients kept in the edge frame
+−2 ≤m ≤2 (29)
+Radial edge basis
+64 Gaussian functions centered from 0 to 5 Å; polynomial envelope
+Pairs in the ∆H output head
+Pairs with overlapping PAOs (rij < Ri + Rj)
+Coefficients kept in the pair frame
+−4 ≤m ≤4 (43)
+Radial basis of the ∆H output head
+96 Gaussian functions centered from 0 to 12 Å
+Natural and pseudo channels
+64 each (128 output channels of the second convolution)
+Orbitals
+Up to 26 per element in 8 shells (3 s, 2 p, 2 d, and 1 f); only the orbitals in the
+basis of each element are used
+Element embeddings of the spin
+output head
+16-dimensional, separate for magnetic moments and exchange fields
+Neighbors for the exchange field
+Atoms with overlapping PAOs within 6 Å
+Radial basis of the exchange field
+32 Gaussian functions centered from 0 to 6 Å
+Multilayer perceptrons (MLPs)
+Hidden width 64 with SiLU. Radial MLPs: 2 hidden layers with LayerNorm. EFS,
+gi, and ϕ: 2 hidden layers. γi and fown: 1 hidden layer
+Trainable parameters
+10728747 (shared network 7857280, EFS output head 8385, ∆H output head
+2820928, spin difference 25592, magnetic moments 16562)
+Parameters of the standalone models
+Standalone MLIP 7865665; standalone Hamiltonian model 10720362 (total
+18586027)
+TABLE S3(b). Training conditions of CatHamIP.
+Parameter
+Pretraining
+Fine-tuning
+Epochs
+100
+40
+Optimizer
+AdamW with AMSGrad
+AdamW with AMSGrad
+Peak learning rate: shared GNN
+3 × 10−3
+3 × 10−5
+Peak learning rate: EFS and Hamiltonian heads
+3 × 10−3
+1 × 10−4
+Peak learning rate: spin head
+—
+1 × 10−3
+Warmup epochs
+2
+2
+Learning rate schedule
+Cosine decay to 1% of peak
+Cosine decay to 1% of peak
+Weight decay
+10−5
+10−5
+Gradient clipping (global L2 norm)
+2
+2
+Maximum batch size: EFS
+2048 atoms, 524288 edges
+—
+Maximum batch size: Hamiltonian matrices
+16 structures, 24576 atom pairs
+—
+Maximum batch size: atom pairs with overlapping
+PAOs
+—
+10000
+atoms with rij = |dij| below the cutoff radius rc = 5 Å. The edge features concatenate a Gaussian basis for distance
+and the element embeddings at both ends,
+fij =
+[︂
+G(rij); esrc
+Zj ; edst
+Zi
+]︂
+∈R192,
+Gk(r) = exp
+[︃
+−(r −µk)2
+2(2∆)2
+]︃
+.
+Here µk denotes the 64 centers evenly spaced from 0 to 5 Å, and ∆is their spacing. Edge contributions are multiplied
+by an envelope χ(x) = 1 −21x5 + 35x6 −15x7 for x = r/rc < 1, and 0 otherwise.
+
+
+5
+Embedding
+Atomic features are initialized as x(0)
+i
+= [eZi, 0, . . . , 0], with the element embedding in the ℓ= 0 coefficient. In the
+edge-degree embedding, m = 0 coefficients for each ℓgenerated from the edge features are transformed from the edge
+frame to the original frame and summed over neighbors:
+xi ←xi + 1
+5
+∑︂
+j
+χ(rij/rc) D⊤
+ij [MLPdeg(fij)]m=0 .
+Dij comprises the 29 rows with |m| ≤2 of the Wigner matrix for the rotation aligning the edge direction ˆdij with
+the coordinate axis.
+Shared GNN block (Fig. S1)
+Each layer comprises an edge convolution and an atom-wise transformation, each with input normalization and a
+residual connection. For normalization (RMSNorm), we subtract the channel mean of the ℓ= 0 coefficients and apply
+Norm(x)ℓmc = wℓc xℓmc
+√n + ϵ ,
+n = 1
+C
+∑︂
+c
+∑︂
+ℓm
+x2
+ℓmc
+(2ℓ+ 1)(L + 1).
+A bias is added only to the ℓ= 0 component (ϵ = 10−5). In the edge convolution, the normalized endpoint features
+h = Norm1(x) are concatenated and rotated into the edge frame, giving ˜mij = Dij[hj∥hi] ∈R29×128. The first
+SO(2) convolution multiplies by radial weights ρij = MLPrad(fij) generated from edge features, then applies a linear
+transformation for each m:
+[︁
+gij; y0
+ij
+]︁
+= W0
+(︁
+˜m0
+ij ⊙ρ0
+ij
+)︁
++ b0,
+y±m
+ij
+= Wm
+(︁
+˜m±m
+ij
+⊙ρm
+ij
+)︁
+(m = 1, 2).
+The same Wm is used for +m and −m without a term mixing them. This preserves reflection symmetry in planes
+containing the bond axis. The activation is SiLU for the ℓ= 0, m = 0 component and a gate σ(gij,ℓ), where σ is the
+sigmoid function, for the same ℓfor the other components. A second SO(2) convolution (64 to 64 channels) has no
+radial weights, and its output zij is aggregated over neighbors in the original frame:
+xi ←xi +
+∑︂
+j
+χ(rij/rc) D⊤
+ijzij.
+For the atom-wise transformation, the ℓ= 0 component of h = Norm2(x) generates a gate g = SiLU(Wsh0 + bs) ∈
+R6×64. The activation is applied between the two linear transformations W (1)
+ℓ
+and W (2)
+ℓ
+for each ℓ. SiLU and bias
+terms are used for ℓ= 0, and the gate σ(gℓ) for ℓ≥1:
+xℓ←xℓ+ W (2)
+ℓ
+Gateg
+(︂
+W (1)
+ℓ
+hℓ
+)︂
+.
+We denote the features normalized again after the 4 layers by ˜xi. The EFS, Hamiltonian, and spin output heads use
+the same ˜xi; the EFS and spin output heads use only its ℓ= 0 component.
+EFS output head
+The atomic energy is predicted from the rotationally invariant features as Ei = s MLP(˜xi,ℓ=0) + e0[Zi], where the
+global scale factor s and elemental reference energies e0 are fixed.
+∆H output head [Fig. S2(a)]
+Pair features are defined for all directed atom pairs with overlapping PAOs, rij < Ri + Rj, where Ri is the PAO
+cutoff radius of atom i, including pairs with periodic images. Endpoint features are concatenated and rotated to the
+
+
+6
+pair frame by Dpair
+ij
+, which comprises the 43 rows with |m| ≤4 of the Wigner matrix for the rotation aligning the
+pair direction with the coordinate axis. They then undergo 2 SO(2) convolutions of the same form as in the shared
+network. Radial weights are generated from 96 Gaussian distance functions centered from 0 to 12 Å and from element
+embeddings separate from those of the shared network. The natural channels are half of the output channels of the
+second convolution, and the pseudo channels are the other half transformed by J; the orbital blocks are constructed
+from both in the original frame [Table S3(a) gives the numbers of channels]. J sets the m = 0 components to zero
+and maps (x+m, x−m) ↦→(−x−m, x+m) for m ≥1. The block for orbital shells α and β, of angular momenta lα and
+lβ, is assembled as
+Bαβ
+µν =
+lα+lβ
+∑︂
+ℓ=|lα−lβ|
+∑︂
+m
+Clαlβℓ
+µνm
+∑︂
+c
+W (ℓ,κ)
+αβ,c X(κ)
+ℓmc,
+κ = (lα + lβ + ℓ) mod 2.
+Here µ and ν are the orbitals of shells α and β, C denotes the Clebsch–Gordan (CG) coefficients (real-basis Wigner
+3j symbols multiplied by
+√
+2ℓ+ 1), X(0) and X(1) are the natural and pseudo channels, respectively, and W gives
+the weights for each shell pair. Intersite and on-site blocks use separate weights, W off and W on. Intersite blocks are
+averaged with the transposed block of the reverse pair and attenuated with distance:
+∆Havg,ij(T) = 1
+2 tij
+(︁
+Bi→j(T) + Bj→i(−T)⊤)︁
+,
+tij =
+[︄
+1 −
+(︃
+rij
+Ri + Rj
+)︃2]︄2
+.
+On-site blocks are assembled from the atom’s own features, fed only to the natural channels through a linear trans-
+formation Wlift, and a sum of the pair features over the directed pairs i →j starting at atom i:
+X(0)
+i
+= Wlift ˜xi + ki
+∑︂
+j,T
+tij X(0)
+i→j(T),
+X(1)
+i
+= ki
+∑︂
+j,T
+tij X(1)
+i→j(T),
+ki =
+(︂
+1 +
+∑︂
+j,T
+t2
+ij
+)︂−1/2
+.
+We symmetrize each on-site block as 1
+2(B + B⊤). The blocks are expressed in the OpenMX real-orbital ordering as
+TBT ⊤, where T is the orthogonal transformation from the real spherical harmonic basis, and are placed in a common
+layout of up to 26 orbitals per element. Matrix elements are given in hartree (Ha).
+Spin output head [Fig. S2(b)]
+We concatenate the ℓ= 0 features with 16-dimensional element embeddings as nm
+i = [˜xi,ℓ=0; em
+Zi] for the magnetic
+moment and nu
+i = [˜xi,ℓ=0; eu
+Zi] for the exchange field, where em and eu are separate embeddings. Separate MLPs
+predict from nm
+i a signed value gi and a logit γi indicating whether a moment is present. The magnetic moment is
+mi = gi 1[γi > 0] (µB). The effective exchange field is defined for each of the 8 shells (3 s, 2 p, 2 d, and 1 f) of the
+26-orbital layout common to all elements as
+ui = 10−3
+{︂
+mi (ζZi + fown(nu
+i ))
++
+∑︂
+j∈Ni
+ϕ
+(︁
+G′(rij), nu
+i , nu
+j
+)︁[︁
+1 −(rij/6 Å)2]︁2
+mj
+}︂
+Ha.
+Here ζZ is an element-specific coefficient, fown and ϕ are MLPs, and G′ comprises 32 Gaussian basis functions centered
+from 0 to 6 Å. Ni is the set of atoms, including periodic images, whose PAOs overlap with those of atom i and that
+lie within 6 Å of it. The spin difference is proportional to the overlap matrix:
+∆Hdiff,ij[µ, ν] = 1
+2
+(︂
+us(µ)
+i
++ us(ν)
+j
+)︂
+Sij[µ, ν].
+Here s(µ) is the shell of orbital µ. With no constant term, the spin difference is linear in the signed magnetic moments.
+Reversing all moments interchanges H↑and H↓, and zero moments give exactly zero spin difference.
+
+
+7
+Calculation of H0 and the overlap matrix
+We obtain H0 and S with the same numerical integration scheme as OpenMX 4.0, from two-center integrals on the
+radial grids of the PAOs and pseudopotentials and three-center sums for the nonlocal projectors and the projector
+expansion of the neutral-atom potential.
+Notation in Fig. 1 of the main text
+The atomic features have shape Natom × (L + 1)2 × C, with L = 6, C = 64, and Natom the number of atoms. The
+matrices contain 26 × 26 blocks per pair and have shape Npair × 26 × 26, where Npair counts each atom pair with
+overlapping PAOs once, plus each atom paired with itself. In the band structure and density of states in Fig. 1(a) of
+the main text, blue and orange denote spin-up and spin-down, respectively; the solid line marks the d-band center,
+and dashed lines mark the chemical potential µe.
+(a)
+x
+RMSNorm
+Gather  [hj ‖ hi]
+Nedge × 49 × 128
+Rotate to edge frame  Dij
+Nedge × 29 × 128
+SO(2) convolution 1
+Nedge × 29 × 64
+Gate
+Nedge × 29 × 64
+SO(2) convolution 2
+Nedge × 29 × 64
+Rotate back  D ⊤
+ij
+Nedge × 49 × 64
+Envelope  χ(rij/rc)
+Nedge × 49 × 64
+Sum over j
+Natom × 49 × 64
+x
+fij = [G(rij); esrc
+Zj
+; edst
+Zi
+]
+Radial MLP
+⊙ρij
+gij
+(b)
+x
+RMSNorm
+Linear  W
+(1)
+ℓ
+Natom × 49 × 64
+Gate
+Natom × 49 × 64
+Linear  W
+(2)
+ℓ
+h
+x
+Natom × 49 × 64
+hℓ= 0
+Linear + SiLU
+g
+FIG. S1. Shared GNN block (1 of 4 layers). (a) Edge convolution. Atomic features at both endpoints are rotated into the edge
+frame. After a radially weighted SO(2) convolution, gating, and a second SO(2) convolution, the features are rotated back,
+multiplied by the envelope, and summed over neighbors. (b) Atom-wise transformation. Symbols beside arrows give array
+shapes (Nedge is the number of edges). ⊕denotes addition to the input.
+
+
+8
+(a)̃
+xi,̃ xj
+Gather  [̃xi ‖̃ xj]
+Ndir
+pair × 49 × 128
+Rotate to pair frame  D
+pair
+ij
+Ndir
+pair × 43 × 128
+SO(2) convolution 1
+Ndir
+pair × 43 × 64
+Gate
+Ndir
+pair × 43 × 64
+SO(2) convolution 2
+[G(rij); eZj; eZi]
+Radial MLP
+⊙ρij
+gij
+Ndir
+pair × 43 × 128
+Natural
+Pseudo  J
+Rotate back  D
+pair ⊤
+ij
+Rotate back  D
+pair ⊤
+ij
+Ndir
+pair × 49 × 64
+Intersite
+On-site
+Block assembly  (CG, Woff)
+1
+2 tij (Bi →j + B ⊤
+j →i)
+X
+(0)
+i
+= Wlift̃ xi + ki∑tij X
+(0)
+i →j
+X
+(1)
+i
+= ki∑tij X
+(1)
+i →j̃
+xi
+On-site assembly  (CG, Won)
+1
+2 (B + B ⊤)
+Basis change  TBT ⊤
+Npair × 26 × 26
+ΔHavg
+(b)
+nm
+i = [̃xi, ℓ= 0; em
+Zi
+]
+Moment MLP
+Gate MLP
+gi
+γi
+mi = gi 𝟙[γi > 0]
+m   (Natom)
+Exchange field  ui
+G′(rij)
+nu
+j , mj
+nu
+i
+u   (Natom × 8)
+1
+2 (u
+s(μ)
+i
++ u
+s(ν)
+j
+) Sij[μ, ν]
+Npair × 26 × 26
+ΔHdiff
+H0, S
+S
+H0
+H ↑↓= H0 + ΔHavg ± ΔHdiff
+H ↑, H ↓
+Npair × 26 × 26
+FIG. S2. Hamiltonian and spin output heads. (a) ∆Havg output head. For each pair with overlapping PAOs, the endpoint
+features are rotated into the pair frame. Two SO(2) convolutions are applied, and orbital shell-pair blocks are assembled from
+natural and pseudo channels. Intersite blocks are averaged with the reverse pair and attenuated with distance. On-site blocks
+combine the atom’s own features and a sum over neighboring pairs. (b) Spin output head. The ℓ= 0 features predict atomic
+magnetic moments. A shell-wise effective exchange field u combines with the overlap matrix S to give ∆Hdiff. Addition to H0
+with the spin-averaged correction then gives H↑and H↓. N dir
+pair = 2(Npair −Natom) is the number of directed intersite pairs.
+S4.
+VALIDATION ERRORS AFTER PRETRAINING
+To check whether the unified model learned both EFS and the Hamiltonian matrix elements during pretraining,
+Table S4 compares its validation errors after pretraining with those of the models pretrained on EFS alone and on
+∆H alone.
+
+
+9
+TABLE S4. Validation errors after pretraining (100 epochs). EFS errors are evaluated on the MatPES validation set, and ∆H
+errors are evaluated against the teacher (Uni-HamGNN) labels on 128 structures sampled in the same stratified manner from
+the MatPES validation set, none of which were used for pretraining.
+Model
+E (meV/atom) F (meV/Å) Stress (GPa)
+On-site ∆H
+(meV per
+matrix element)
+Intersite ∆H
+(meV per
+matrix element)
+Joint (CatHamIP before
+fine-tuning)
+19.83
+95.38
+0.493
+16.69
+6.80
+EFS only
+19.67
+95.32
+0.498
+—
+—
+∆H only
+—
+—
+—
+13.24
+5.41
+S5.
+FINE-TUNING DETAILS AND TEST-SET ERRORS
+For the unified model with EFS-only pretraining, the learning rate of the Hamiltonian output head added during
+fine-tuning was 10−3. The unified model with no pretraining was trained from random initialization with a peak
+learning rate of 10−3 for all parameters. Comparisons among the unified models in the main text therefore reflect
+differences in the overall training procedure, including these learning rates, rather than in the pretraining alone.
+For the auxiliary loss Laux, at each update we sampled at most one periodic structure and at most one molecule
+uniformly from the minibatch and averaged over the sampled structures with p > 0 at the Γ point. No gradient was
+propagated through X.
+Table S5(a) gives the MAEs of CatHamIP and the comparison models on the test set.
+TABLE S5(a). Prediction errors (MAEs) of CatHamIP and the comparison models on the test set (270 structures). H denotes
+Hamiltonian matrix elements, and a dash indicates a quantity that a model does not predict. The model before fine-tuning
+lacks the spin output head added at fine-tuning, so its magnetic moment error is evaluated with moments set to 0. Band
+energies were compared after aligning the energy origin of each structure, common to both spins (Sec. II F of the main text).
+Where a row label lists two items separated by a slash, the entries give the corresponding values in the same order.
+Metric
+CatHamIP
+EFS-only
+pretraining
+No
+pretraining
+Standalone
+MLIP
+Standalone
+Hamiltonian
+model
+Before
+fine-tuning
+Pretraining targets
+EFS and H
+EFS
+—
+EFS
+H
+EFS and H
+Fine-tuning targets
+EFS and H
+EFS and H
+EFS and H
+EFS
+H
+—
+Energy, bulk/surface
+(meV/atom)
+34.3/13.8
+35.3/12.0
+203.2/31.4
+34.8/10.6
+—
+213.2/268.8
+Forces, bulk/surface (meV/Å)
+68.1/46.6
+71.4/44.7
+202.8/60.3
+67.9/41.7
+—
+132.3/81.4
+Bulk stress (GPa)
+0.39
+0.41
+1.21
+0.42
+—
+0.93
+Eads (eV, 139 reactions)
+0.103
+0.096
+0.270
+0.088
+—
+0.183
+∆H, intersite/on-site (meV per
+matrix element)
+4.50/10.5
+7.33/19.1
+6.07/16.8
+—
+4.51/12.4
+6.60/30.2
+Magnetic moment (µB/atom)
+0.0685
+0.0663
+0.0698
+—
+0.0789
+0.3750
+Band energies, all (eV, 269
+structures)
+0.116
+0.231
+0.184
+—
+0.115
+0.347
+Band energies, bulk/surface
+(eV, 99/170 structures)
+0.347/0.083
+1.054/0.114
+0.840/0.091
+—
+0.332/0.084
+0.539/0.320
+Surface d-band center (eV)
+0.055
+0.111
+0.065
+—
+0.068
+0.189
+Table S5(b) compares CatHamIP with the standalone models in more detail.
+Sharing one network gives CatHamIP 42.3% fewer parameters than the 2 standalone models combined [Table S3(a)].
+For surface band energies and d-band centers, the unified model with no pretraining had smaller MAEs than the
+unified model with EFS-only pretraining (Table S5(a)).
+In per-structure band energy MAEs on the test set, CatHamIP had smaller errors than the unified model with
+EFS-only pretraining on 216 of the 269 structures (Fig. S3).
+In the main text, the d-band centers of the test set are those of the metal atoms in the outermost layer. Table S5(c)
+compares them with the d-band centers of the metal atoms in the top two layers and in all layers of the slab (4 or
+6 layers) for CatHamIP and the unified model with EFS-only pretraining. The layers were identified by sorting the
+
+
+10
+TABLE S5(b). MAEs of CatHamIP and the standalone models on the test set and external datasets. Section II C of the main
+text gives the training conditions of the standalone models. Where a row label lists two items separated by a slash, the entries
+give the corresponding values in the same order, as in Table S5(a).
+Metric
+CatHamIP
+Standalone model
+Standalone
+model MAE
+Energy, bulk/surface (meV/atom)
+34.28/13.78
+MLIP
+34.77/10.60
+Forces, bulk/surface (meV/Å)
+68.11/46.57
+MLIP
+67.91/41.70
+Bulk stress (GPa)
+0.3934
+MLIP
+0.4157
+Eads, test set (eV, 139 reactions)
+0.1029
+MLIP
+0.0880
+Eads, FCC5-Ads/AlloyMix-Ads (eV, 120/133 reactions)
+0.0862/0.1694
+MLIP
+0.0981/0.1433
+Band energies, all (eV)
+0.1159
+Hamiltonian
+0.1147
+Band energies, bulk/surface (eV)
+0.3469/0.0832
+Hamiltonian
+0.3316/0.0839
+Surface d-band center (eV)
+0.0549
+Hamiltonian
+0.0680
+∆H, intersite/on-site (meV per matrix element)
+4.497/10.548
+Hamiltonian
+4.508/12.387
+Spin-difference ∆H (meV per matrix element)
+0.548
+Hamiltonian
+0.564
+Magnetic moment (µB/atom)
+0.0685
+Hamiltonian
+0.0789
+Magnetic surfaces, spin-up/spin-down d-band center (eV,
+66 structures)
+0.0697/0.0609
+Hamiltonian
+0.0858/0.0769
+Magnetic surfaces, exchange splitting (eV)
+0.0374
+Hamiltonian
+0.0530
+Magnetic surfaces, magnetic moment (µB/atom)
+0.1411
+Hamiltonian
+0.1562
+metal atoms by height along the surface normal and dividing them equally into the number of layers of the slab. For
+several layers, the d-band center was obtained from the sum of the d PDOS of all their atoms, with the same energy
+range, k-point mesh, and reduced basis as in the main text. CatHamIP had smaller MAEs than the unified model
+with EFS-only pretraining for all three choices. For every single layer counted from the top (layers 5 and 6 exist only
+in the 98 six-layer slabs), the MAEs were 0.055–0.076 eV for CatHamIP and 0.111–0.134 eV for the unified model
+with EFS-only pretraining. The DFT d-band center itself differed from the outermost-layer value by 0.22 eV (top two
+layers) and 0.16 eV (all layers) on average, so the d-band center of a slab depends on which layers are included.
+TABLE S5(c). d-band center MAEs (eV) on the test set (170 surface structures) for different choices of the metal atoms. The
+last column is the mean absolute difference between the DFT d-band center and the DFT outermost-layer value for the same
+structure.
+Metal atoms
+CatHamIP
+EFS-only pretraining
+DFT, difference from outermost layer
+Outermost layer
+0.055
+0.111
+—
+Top two layers
+0.045
+0.098
+0.22
+All layers
+0.034
+0.092
+0.16
+
+
+11
+0.01
+0.1
+1
+10
+EFS pretrain + EFSH FT MAE (eV)
+0.01
+0.1
+1
+10
+CatHamIP MAE (eV)
+Surface system
+Bulk system
+FIG. S3. Per-structure band energy MAEs on the test set (269 structures) for the unified model with EFS-only pretraining
+(horizontal axis) and CatHamIP (vertical axis), calculated as in Fig. 3(a) of the main text. Points below the dashed line are
+structures for which CatHamIP has the smaller error.
+S6.
+BULK PROPERTIES
+To check the accuracy of bulk properties after fine-tuning centered on surfaces and adsorbates, we evaluated the
+models on bulk property benchmarks (formation energy, elastic moduli, heat capacity, and lattice thermal conduc-
+tivity) [3–5] (Fig. S4 and Table S6). The CatHamIP MAEs were 0.075 eV/atom for formation energy and 15.0 and
+14.9 GPa for bulk and shear moduli, with a thermal conductivity metric κSRME of 0.50. The differences from the
+unified model with EFS-only pretraining and from the standalone MLIP were small. Compared with the model before
+fine-tuning, the errors were larger except for the shear modulus. The unified model with no pretraining had larger
+errors than the four pretrained models for all properties, and its lattice thermal conductivity could not be obtained
+because of imaginary frequencies for 33 of 103 crystals, compared with 3 for CatHamIP. The unified model with no
+pretraining learned bulk structures only from the 800 structures calculated with our DFT. The reference values are
+from VASP PBE, whose DFT settings differ from those of our DFT used to fine-tune CatHamIP.
+We used the MatCalc benchmarks [3]. For formation energy, the structures and references were the WBM (Wang–
+Botti–Marques) compounds [4, 6]. For elastic moduli, they were binary systems from the Materials Project [7, 8].
+For heat capacity, they were entries from Alexandria [9, 10]. For lattice thermal conductivity, they were crystals from
+PhononDB [11, 12], evaluated against the 300 K values released by Matbench Discovery [5].
+
+
+12
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+1.50
+|ΔEf| (eV/atom)
+(a)
+Formation energy
+−125
+−100
+−75
+−50
+−25
+0
+25
+Error in KVRH (%)
+(b)
+Bulk modulus
+−150
+−100
+−50
+0
+50
+100
+Error in GVRH (%)
+(c)
+Shear modulus
+−20
+−10
+0
+10
+20
+30
+Error in CV (%)
+(d)
+Heat capacity (300 K)
+0.0
+0.5
+1.0
+1.5
+2.0
+κSRE
+(e)
+Thermal conductivity (300 K)
+CatHamIP
+EFS pretrain + EFSH FT
+No pretraining
+EFS pretrain + EFS FT
+Before FT
+FIG. S4. Distribution of per-material errors on the bulk property benchmarks. (a) Absolute formation energy errors. (b),
+(c) Bulk and shear modulus errors [Voigt–Reuss–Hill (VRH) averages], respectively, as percentages of the reference values.
+(d) Constant-volume heat capacity errors at 300 K, also as percentages of the reference values. (e) Symmetric relative error
+κSRE = 2|κ −κref|/(κ + κref) in lattice thermal conductivity at 300 K, with 2 assigned to crystals whose thermal conductivity
+could not be obtained [5]. Blue (no hatching) denotes CatHamIP, orange (diagonal hatching) the unified model with EFS-only
+pretraining, green (dots) the unified model with no pretraining, yellow (reverse diagonal hatching) the standalone MLIP, and
+gray (crosshatching) the model before fine-tuning. Boxes show the interquartile range and median, and whiskers extend to
+the most extreme values within 1.5 times the interquartile range from the box edges; outliers are not shown. Each benchmark
+supplies its own DFT reference (VASP PBE).
+TABLE S6. Bulk property benchmarks with VASP PBE references. Parentheses give the number of materials for which values
+were obtained out of the total number of materials. κSRME is the symmetric relative mean error used by Matbench Discovery
+[5], calculated from mode-resolved contributions; it differs from κSRE in Fig. S4(e). Following the evaluation rule, crystals
+whose thermal conductivity could not be obtained were assigned an error of 2. The unified model with no pretraining was
+trained on the same 2523 structures as CatHamIP. “Before fine-tuning” denotes the model at the end of pretraining.
+Metric
+CatHamIP
+EFS-only
+pretraining
+No
+pretraining
+Standalone
+MLIP
+Before
+fine-tuning
+Formation energy MAE
+(eV/atom)
+0.0751 (958/972)
+0.0748 (961/972)
+0.5474 (932/972)
+0.0728 (960/972)
+0.0603 (958/972)
+Bulk modulus MAE
+(GPa)
+14.98 (3950/3953) 14.64 (3945/3953)
+99.12 (3905/3953)
+14.61 (3949/3953) 13.33 (3950/3953)
+Shear modulus MAE
+(GPa)
+14.93 (3950/3953) 14.50 (3945/3953)
+36.82 (3905/3953)
+16.77 (3949/3953) 18.66 (3950/3953)
+Heat capacity MAE at
+300 K (J/(mol K))
+4.442 (1170/1170) 5.140 (1170/1170) 46.676 (1164/1170) 5.090 (1170/1170) 3.973 (1169/1170)
+κSRME
+0.4989 (100/103)
+0.4750 (102/103)
+1.8007 (70/103)
+0.4747 (103/103)
+0.4341 (99/103)
+Materials with negative
+predicted bulk modulus
+2
+1
+121
+2
+2
+Materials with negative
+predicted shear modulus
+43
+61
+103
+61
+58
+
+
+13
+S7.
+EXTERNAL ADSORPTION BENCHMARKS (FCC5-Ads AND AlloyMix-Ads) AND THE d-BAND
+CENTER RELATIONSHIP
+This section gives the structures of the external datasets evaluated in Secs. III C and III D of the main text and
+details of the relationship between the d-band center and adsorption energy.
+Structures used for evaluation
+AlloyMix-Ads consists of 133 reactions from the relaxed systems in AQCat25 that meet all of the following conditions
+[1]: (1) the clean surface contains at most 80 atoms, all transition metals, and was calculated with spin polarization;
+(2) the adsorbate is H*, C*, N*, O*, NO*, CO*, OH*, CH*, or NH*; (3) no adsorbate dissociation, desorption,
+subsurface incorporation, or substantial surface reconstruction occurs, and the force convergence criterion is met;
+(4) our DFT gives an SCF-converged solution, and no metal atom more than 2.5 Å from the adsorbate changes its
+magnetic moment by 0.5 µB or more between the clean and adsorbed surfaces (excluding atoms below 0.5 µB on both
+surfaces and treating a global spin flip of the slab as the same state); and (5) the maximum force on an unconstrained
+atom is 5 eV/Å or less. FCC5-Ads comprises the 120 adsorption reactions of H*, O*, OH*, and CO* on the (100)
+and (111) surfaces of Cu, Pd, Pt, Ag, and Au used for SevenNet-Omni validation [2, 13]. For both benchmarks, we
+held the structures of the original datasets fixed and performed single-point DFT calculations with the same settings
+as for the fine-tuning data.
+d-band center and adsorption energy in the data of Andersen et al.
+For Fig. 5 of the main text, we used 1046 data points for the six adsorbates [Table S7(a)] reported by Andersen
+et al. [14]. The surfaces comprise the fcc(211), (111), (100), and (110) facets of 9 pure metals (Ag, Au, Cu, Ir, Ni,
+Pd, Pt, Rh, and Ru), the (211) facets of 4 single-atom alloys in which one step atom was replaced by another metal
+(Ag@Cu, Au@Ni, Pd@Ir, and Pt@Rh), and the (211) facets of 4 AB alloys (AgAu, AgPd, IrRu, and PtRh).
+TABLE S7(a). Number of data points by surface type in the dataset of Andersen et al. and gas-phase references for adsorption
+energies.
+Adsorbate
+Data
+points
+Pure metal
+(211)
+Single-atom
+alloy (211)
+AB alloy
+(211)
+Pure metal
+(111)
+Pure metal
+(100)
+Pure metal
+(110)
+Gas-phase
+reference
+C*
+140
+44
+36
+33
+9
+9
+9
+CH4 −2H2
+CH*
+159
+50
+38
+44
+9
+9
+9
+CH4 −3
+2H2
+CO*
+220
+80
+66
+47
+9
+9
+9
+CH4 + H2O −3H2
+H*
+134
+45
+35
+27
+9
+9
+9
+1
+2H2
+O*
+143
+44
+35
+37
+9
+9
+9
+H2O −H2
+OH*
+250
+81
+71
+71
+9
+9
+9
+H2O −1
+2H2
+For each adsorbate, we performed linear least-squares regression of the adsorption energy on the d-band center with
+an intercept, separately for the literature values and for CatHamIP, and compared the slopes and R2 (Table S7(b)).
+Comparison of literature values with our DFT
+To investigate the adsorbate-specific offsets in Fig. 5 of the main text, we performed single-point DFT (PBE)
+calculations on a subset of the structures of Andersen et al.
+under the same conditions as the fine-tuning data
+and compared them with literature values (BEEF-vdW) and CatHamIP [Fig. S5 and Table S7(c)]. We used the
+same coordinates as for CatHamIP, namely the adsorbed and clean surfaces relaxed in the original work and gas-
+phase molecules in a cell with side length 20 Å. The targets were the adsorption energies of the 6 adsorbates for 16
+structures each and d-band centers for 388 sites on 44 clean surfaces. The 16 structures of each adsorbate are on
+the same surfaces: the (211) facets of 9 pure metals [Ni, Pd, Pt, Cu, Ag, Au, Ir, Rh, and Ru; 2 sites on Pt(211)],
+Cu(111), Ag(100), Au(110), and the (211) facets of Ag@Cu, AgPd, and PtRh. Adsorption sites were the same across
+adsorbates where the original data allowed, and the CO* structures include top, bridge, and hollow sites. We obtained
+d-band centers by processing the DFT Hamiltonian and overlap matrices in the same way as for CatHamIP. Thus, for
+
+
+14
+TABLE S7(b). Slopes, intercepts, and coefficients of determination R2 of the least-squares lines in Fig. 5 of the main text
+(adsorption energy vs d-band center).
+Adsorbate
+Data points
+Method
+Slope
+Intercept (eV)
+R2
+C*
+140
+Literature (BEEF-vdW)
+−1.60
+−0.64
+0.85
+CatHamIP
+−1.70
+−1.21
+0.80
+CH*
+159
+Literature (BEEF-vdW)
+−1.30
+−0.81
+0.81
+CatHamIP
+−1.38
+−1.37
+0.77
+CO*
+220
+Literature (BEEF-vdW)
+−0.70
+−0.09
+0.77
+CatHamIP
+−0.88
+0.01
+0.77
+H*
+134
+Literature (BEEF-vdW)
+−0.33
+−0.77
+0.85
+CatHamIP
+−0.35
+−1.16
+0.78
+O*
+143
+Literature (BEEF-vdW)
+−0.81
+−0.60
+0.68
+CatHamIP
+−0.86
+−0.75
+0.62
+OH*
+250
+Literature (BEEF-vdW)
+−0.30
+−0.22
+0.33
+CatHamIP
+−0.32
+−0.36
+0.31
+the d-band centers, differences between our DFT and CatHamIP reflect only differences in the Hamiltonian matrices
+themselves.
+Table S7(c) summarizes the comparison, and the main text discusses CO*, H*, and O*. The offsets of the adsorption
+energies from the literature varied with structure (Fig. S5). For CO*, they ranged from +0.42 eV on Ni(211) to +1.01
+eV on Ag(211) for our DFT and from +0.38 eV on Pd(211) to +0.99 eV on Ag(211) for CatHamIP; for both, the
+offsets were largest on Ag(211), Cu(211), and Au(211). For H*, they ranged from −0.42 eV on Ni(211) to −0.18 eV
+on Ru(211) for our DFT and from −0.42 eV on Ag(100) to −0.03 eV on Ru(211) for CatHamIP. For C* and CH*, our
+DFT and CatHamIP differed by larger MAEs of 0.20 and 0.17 eV. The mean CatHamIP errors relative to our DFT
+(−0.16 and −0.14 eV) were opposite in sign to the offsets due to the DFT settings (+0.21 and +0.08 eV) and partly
+canceled them. As a result, the mean differences between CatHamIP and the literature values (+0.05 and −0.06 eV)
+were small [Table S7(c)].
+TABLE S7(c). MAEs and mean differences (eV) for each pair in Fig. S5. Each entry gives the MAE, with the mean difference
+in parentheses; for A →B, the mean difference is B −A. Rows for adsorbates give adsorption energies. N is the number of
+structures for adsorbates and the number of sites for the d-band center.
+Quantity
+N
+Literature →our DFT
+Literature →CatHamIP
+Our DFT →CatHamIP
+C*
+16
+0.21 (+0.21)
+0.16 (+0.05)
+0.20 (−0.16)
+CH*
+16
+0.10 (+0.08)
+0.14 (−0.06)
+0.17 (−0.14)
+CO*
+16
+0.76 (+0.76)
+0.70 (+0.70)
+0.09 (−0.06)
+H*
+16
+0.25 (−0.25)
+0.27 (−0.27)
+0.07 (−0.02)
+O*
+16
+0.12 (+0.11)
+0.15 (+0.15)
+0.10 (+0.04)
+OH*
+16
+0.05 (−0.01)
+0.08 (−0.01)
+0.08 (0.00)
+d-band center
+388
+0.24 (−0.24)
+0.24 (−0.23)
+0.05 (+0.01)
+
+
+15
+0
+2
+4
+6
+Literature (eV)
+0
+2
+4
+6
+DFT (PBE) (eV)
+(a)
+Eads
+C*
+CH*
+CO*
+H*
+O*
+OH*
+0
+2
+4
+6
+Literature (eV)
+0
+2
+4
+6
+CatHamIP (eV)
+(b)
+Eads
+0
+2
+4
+6
+DFT (PBE) (eV)
+0
+2
+4
+6
+CatHamIP (eV)
+(c)
+Eads
+−4
+−3
+−2
+−1
+Literature (eV)
+−4
+−3
+−2
+−1
+DFT (PBE) (eV)
+(d)
+d-band center
+−4
+−3
+−2
+−1
+Literature (eV)
+−4
+−3
+−2
+−1
+CatHamIP (eV)
+(e)
+d-band center
+−4
+−3
+−2
+−1
+DFT (PBE) (eV)
+−4
+−3
+−2
+−1
+CatHamIP (eV)
+(f)
+d-band center
+FIG. S5. Comparison of literature values (BEEF-vdW), our DFT (PBE), and CatHamIP for the structures of Andersen et al.
+(a)–(c) Adsorption energies Eads of the 6 adsorbates for 16 structures each [gas-phase references in Table S7(a)]. (d)–(f) d-band
+centers relative to the chemical potential µe at 388 sites on 44 clean surfaces. “Literature” on the axes denotes the literature
+values (BEEF-vdW). Table S7(c) gives the MAE and mean difference for each pair.
+S8.
+REACTION PATH FOR H2 DISSOCIATIVE ADSORPTION ON Cu(111)
+This section gives the values at the IS, TS, and FS and details of the electronic structure along the reaction path
+in Sec. III E of the main text.
+Energies and electronic structure at the IS, TS, and FS
+Table S8 gives the energies, activation energies, and electronic structure values at the IS, TS, and FS. The DFT
+values are single-point calculations for the structures obtained by NEB with CatHamIP. The IS, TS, and FS were
+characterized by the number of negative eigenvalues of the mass-weighted Hessian, obtained by central differences of
+the forces on the unconstrained atoms (18 Cu and 2 H) with displacements of ±0.005 Å.
+The σ and σ∗occupations were obtained as
+n± =
+∑︂
+η,k,n
+wk f(εη
+nk) |v†
+±S(k) cη
+nk|2
+v†
+±S(k) v±
+,
+v± = eA ± eB,
+where eA and eB are unit vectors that select the first s radial function of each H atom (the first of the two s functions
+of H6.0-s2p1; Table S1), cη
+nk are the eigenvectors normalized with S(k), f is the Fermi–Dirac distribution at 300 K,
+and wk are the k-point weights; n+ and n−are the σ and σ∗occupations. Each occupation is the expected occupation
+
+
+16
+of a normalized orbital and lies between 0 and 2. Unlike Mulliken populations, these occupations do not partition
+electrons among atoms, so their sum is not the number of electrons on H and can exceed 2, as at the FS, where both
+combinations are largely occupied (Table S8).
+TABLE S8. Energies and electronic structure at the IS, TS, and FS for the dissociative adsorption of H2 on Cu(111). Energies
+are relative to the sum of the clean surface and gas-phase H2. Activation energies are the TS energy minus the sum of gas-phase
+H2 and the clean surface, or minus the IS energy. The σ and σ∗occupations are defined in the text above. The σ and σ∗levels
+are the peak positions of the PDOS projected onto each orbital [Figs. S6(c)–S6(f)], relative to the chemical potential µe; for σ∗
+at the TS and FS, the largest peak below µe is given. The Cu d-band center is that of the outermost-layer Cu atom beneath
+H2 in the IS (spins summed, relative to µe). The numbers of negative Hessian eigenvalues were obtained for the CatHamIP
+structures (Sec. II G of the main text).
+Quantity
+Method
+IS
+TS
+FS
+Energy (eV)
+DFT
+−0.109
+0.432
+−0.487
+CatHamIP −0.055
+0.417
+−0.360
+Activation energy relative to gas-phase H2 and
+the clean surface (eV)
+DFT
+—
+0.432
+—
+CatHamIP
+—
+0.417
+—
+Activation energy relative to the IS (eV)
+DFT
+—
+0.541
+—
+CatHamIP
+—
+0.472
+—
+σ occupation
+DFT
+1.967
+1.944
+1.790
+CatHamIP
+1.969
+1.921
+1.818
+σ∗occupation
+DFT
+0.009
+0.845
+1.749
+CatHamIP
+0.009
+0.997
+1.771
+σ level (eV)
+DFT
+−6.40
+−9.45
+−7.45
+CatHamIP
+−6.55
+−10.00
+−7.55
+σ∗level (eV)
+DFT
+5.90
+−4.65
+−6.25
+CatHamIP
+5.85
+−4.60
+−6.35
+Cu d-band center (eV)
+DFT
+−2.77
+−3.25
+−3.12
+CatHamIP
+−2.87
+−3.06
+−2.98
+Number of negative Hessian eigenvalues
+CatHamIP
+0
+1
+0
+Electronic structure along the path
+With both methods, the occupation of the bonding σ orbital of H2 stayed close to 2 up to the TS and decreased
+beyond it [Fig. S6(a) and Table S8]. With both methods, the d-band center of the Cu atom beneath H2 in the IS
+shifted to lower energies near the TS and partly recovered after H–H bond cleavage [Fig. S6(b)]. The change along
+the path with CatHamIP followed the same trend as DFT; the CatHamIP value was about 0.1 eV lower than DFT
+at the IS, and its decrease at the TS was smaller than in DFT.
+Figures S6(c)–S6(h) show the PDOS projected onto the σ and σ∗orbitals and the d PDOS of the Cu atom beneath
+H2 in the IS along the reaction coordinate. As in the H s-orbital PDOS [Figs. 6(d) and 6(e) of the main text], the σ
+level shifted to lower energies toward the TS [Figs. S6(c) and S6(d)]. The σ∗level was above µe and nearly unoccupied
+at the IS; it shifted to lower energies as H2 approached the surface and appeared below µe at the TS [Figs. S6(e)
+and S6(f)]. This corresponds to the increase in the σ∗occupation near the TS [Fig. 6(c) of the main text]. At the
+FS, both the σ and σ∗levels lie below µe, which can be understood in terms of the broken H–H bond (Table S8).
+With both methods, the Cu d PDOS remained about 1.7–4.5 eV below µe along the whole path, and its lower edge
+extended slightly to lower energies near the TS [Figs. S6(g) and S6(h)].
+
+
+17
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+1.80
+1.85
+1.90
+1.95
+σ occupation (e)
+(a)
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+−3.2
+−3.0
+−2.8
+Cu d-band center (eV)
+(b)
+−12
+−8
+−4
+0
+4
+8
+12
+E −μe (eV)
+(c)
+CatHamIP
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+−12
+−8
+−4
+0
+4
+8
+12
+E −μe (eV)
+(d)
+DFT
+0
+1
+2
+3
+4
+σ PDOS (states/eV)
+(e)
+CatHamIP
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+(f)
+DFT
+0
+1
+2
+σ * PDOS (states/eV)
+(g)
+CatHamIP
+0
+2
+4
+6
+8
+Reaction coordinate (Å)
+(h)
+DFT
+0
+2
+4
+6
+Cu d PDOS (states/eV)
+CatHamIP
+DFT
+FIG. S6. Electronic structure along the path of the dissociative adsorption of H2 on Cu(111). (a) Occupation of the σ orbital of
+H2. (b) d-band center of the outermost-layer Cu atom beneath H2 in the IS (spins summed, relative to µe). In (a) and (b), blue
+circles denote CatHamIP, and black open squares denote DFT single-point calculations for the same structures. (c)–(h) PDOS
+projected onto the σ (c), (d) and σ∗(e), (f) orbitals and d PDOS of the same Cu atom as in (b) (g), (h) along the reaction
+coordinate. The top row (c), (e), (g) shows CatHamIP and the bottom row (d), (f), (h) shows DFT. The σ and σ∗PDOS
+use the same overlap-normalized projection weights as the occupations, and the Cu d PDOS uses Mulliken projection weights;
+all were broadened with Gaussian functions of width 0.1 eV (spins summed). Energies are relative to the chemical potential
+µe, and the horizontal dashed lines mark µe. In (a)–(h), the vertical dashed lines mark the TS. The reaction coordinate is the
+same as in Fig. 6 of the main text.
+S9.
+MD SIMULATIONS OF O ON Co(0001) AND COMPARISON WITH DFT
+This section gives details of the MD simulations in Sec. III F of the main text and compares CatHamIP predictions
+with DFT for the same structures.
+
+
+18
+Simulation conditions and structures
+Section II H of the main text gives the simulation conditions. The mean kinetic temperatures of the unconstrained
+atoms over the 10 ps runs, averaged over the 4 trajectories, were 313 K for the clean surface and 303 K for the
+O-covered surface. O remained bonded to 3 Co atoms in every trajectory and never stayed at another site for 100 fs
+or longer. The nearest Co–O distance ranged from 1.68 to 1.97 Å.
+Comparison with DFT
+We compared single-point DFT and CatHamIP results at the same coordinates for 8 structures: the 0 K structure
+and 6 structures from the 300 K trajectories of the O-covered surface, and 1 structure from the 300 K trajectories of
+the clean surface. The 300 K structures of the O-covered surface were divided into three groups by the shortest Co–O
+distance, and two structures were selected from each group. DFT magnetic moments are SCF Mulliken moments,
+and CatHamIP moments are model predictions. For both, exchange splittings were obtained on the same 6 × 6 × 1
+k-point mesh in the reduced basis.
+Over all Co atoms of the 8 structures combined (288 in total), the magnetic moment MAE was 0.046 µB [Fig. S7(d)].
+For outermost-layer Co (72 in total), the MAEs were 0.019 µB for magnetic moment and 0.040 eV for exchange splitting
+[Figs. S7(d) and S7(e)]. For Co below the outermost layer (216 in total), CatHamIP moments were on average 0.06
+µB larger than those from DFT.
+We compared the spin-resolved PDOS of O 2p and of the 3d orbitals of O-bonded Co on identical structures
+(Figs. S8 and S9). Averaged over the 6 structures at 300 K, the most intense O 2p peak relative to µe was at −5.80
+eV with DFT and −5.90 eV with CatHamIP for spin-up, and at −5.25 eV with both methods for spin-down.
+Co–O distance and local magnetism
+For the 200 O-covered structures at 300 K, CatHamIP gave mean magnetic moments and exchange splittings of
+1.56 µB and 1.53 eV for O-bonded Co, 1.73 µB and 1.67 eV for Co far from O (Far), and 1.77 µB and 1.71 eV for the
+outermost layer of the clean surface. Across the 600 values for O-bonded Co, the Pearson correlation coefficients with
+the Co–O distance were 0.86 for exchange splitting [Fig. 7(d) of the main text] and 0.81 for magnetic moment.
+We compared the changes in local magnetism with DFT as the mean differences between bonded Co and either Co
+far from O or outermost-layer Co on the clean surface [Table S9(a)]. For the 6 O-covered structures at 300 K, the
+CatHamIP differences relative to Co far from O were 93% of the DFT differences for magnetic moment and 84% for
+exchange splitting; relative to outermost-layer Co on the clean surface, they were 115% and 107%, respectively.
+TABLE S9(a). Differences between bonded Co and either Co far from O or outermost-layer Co on the clean surface. Differences
+between group means were taken for each structure; the 300 K values are averaged over 6 structures, and the 0 K values are
+for 1 structure.
+Structures Reference
+Method
+Magnetic moment
+difference (µB)
+Exchange splitting
+difference (eV)
+300 K
+Co far from O
+DFT
+−0.192
+−0.173
+CatHamIP
+−0.178
+−0.145
+300 K
+Clean outermost layer DFT
+−0.188
+−0.171
+CatHamIP
+−0.216
+−0.183
+0 K
+Co far from O
+DFT
+−0.196
+−0.177
+CatHamIP
+−0.180
+−0.147
+For the 18 pairs of bonded Co and O in the 300 K structures, we fitted slopes with respect to distance [Table S9(b)
+and Fig. 7(d) of the main text]. With both DFT and CatHamIP, shorter distances gave smaller magnetic moments
+and exchange splittings, and the CatHamIP slopes were 90% (magnetic moment) and 88% (exchange splitting) of
+the DFT slopes. In a leave-one-structure-out analysis, the DFT slopes were all positive, at +0.85 to +0.98 µB/Å for
+magnetic moment and +0.82 to +0.91 eV/Å for exchange splitting.
+The d-band centers of bonded Co were 0.10–0.13 eV higher with CatHamIP than with DFT [Table S9(c)]. The
+exchange-splitting slope was smaller than in DFT mainly because the slope of the spin-up d-band center was overes-
+timated; the spin-down slope was close to that in DFT.
+
+
+19
+(a)
+Side view (O)
+(b)
+Top view (O)
+(c)
+Top view (clean)
+1.50
+1.65
+1.80
+DFT
+1.50
+1.65
+1.80
+CatHamIP
+(d)
+Co moment (μB)
+1.5
+1.6
+1.7
+DFT
+1.5
+1.6
+1.7
+CatHamIP
+(e)
+Co εd ↓−εd ↑ (eV)
+Bonded
+Second
+Far
+Clean
+Subsurface
+O
+FIG. S7. Atom-resolved comparison for the 8 structures evaluated with DFT. (a)–(c) Example structures. Side (a) and top
+(b) views of the O-covered 0 K structure (3 × 3 cell, 4 Co layers) and (c) top view of the clean surface. Co outline colors and
+the symbols at the atom centers denote groups comprising outermost-layer Co bonded to O (Bonded), next-shell Co (Second),
+Co far from O (Far), outermost-layer Co on the clean surface (Clean), and Co below the outermost layer (Subsurface). Red
+denotes O, and dashed lines mark the cell boundaries. DFT (horizontal) and CatHamIP (vertical) values are given for (d) all
+Co magnetic moments (288 in total over the 8 structures) and (e) outermost-layer Co exchange splittings (72 in total). Symbol
+colors and shapes denote the groups in (a)–(c).
+TABLE S9(b). Slopes and correlation coefficients with respect to Co–O distance for bonded Co in the 6 structures at 300 K
+(18 pairs).
+Method
+Magnetic moment
+slope (µB/Å)
+Correlation
+coefficient
+Exchange splitting
+slope (eV/Å)
+Correlation
+coefficient
+DFT
++0.924
+0.88
++0.871
+0.91
+CatHamIP
++0.835
+0.83
++0.766
+0.86
+O adsorption decreased the summed magnetic moment of the 9 outermost-layer Co atoms by 0.49 µB with DFT and
+0.78 µB with CatHamIP (per O atom, mean over 6 structures at 300 K), an overestimate by a factor of approximately
+1.6. The difference between the methods originates mainly from Co atoms not bonded to O. Averaged over the 300 K
+structures, the moments of these atoms are 1.758–1.777 µB with DFT, comparable to or slightly larger than those on
+the clean surface (1.755 µB), but 1.733–1.766 µB with CatHamIP, smaller than those on the clean surface (1.772 µB).
+
+
+20
+−10
+−8
+−6
+−4
+−2
+0
+2
+4
+E −μe (eV)
+−1.0
+−0.5
+0.0
+0.5
+1.0
+Spin PDOS (states/(eV atom))
+(a)
+O 2p
+−10
+−8
+−6
+−4
+−2
+0
+2
+4
+E −μe (eV)
+−1.5
+−1.0
+−0.5
+0.0
+0.5
+1.0
+1.5
+(b)
+O-bonded Co 3d
+DFT
+CatHamIP
+FIG. S8. Spin-resolved PDOS for the 300 K structures (mean over 6 structures). (a) O 2p on the O-covered surface and (b)
+3d of O-bonded Co on that surface. Black solid lines denote DFT and blue dashed lines denote CatHamIP. Spin-up is plotted
+positive and spin-down negative. Energies are relative to the chemical potential µe of each structure and method (dotted line),
+and values are per atom.
+−10
+−8
+−6
+−4
+−2
+0
+2
+4
+E −μe (eV)
+−2
+−1
+0
+1
+2
+Spin PDOS (states/(eV atom))
+(a)
+O 2p
+−10
+−8
+−6
+−4
+−2
+0
+2
+4
+E −μe (eV)
+−1
+0
+1
+(b)
+O-bonded Co 3d
+DFT
+CatHamIP
+FIG. S9. Spin-resolved PDOS for the relaxed 0 K structure of the O-covered surface. (a) O 2p and (b) 3d of O-bonded Co.
+Black solid lines denote DFT and blue dashed lines denote CatHamIP. Spin-up is plotted positive and spin-down negative.
+Energies are relative to the chemical potential µe of each method (dotted line), and values are per atom.
+TABLE S9(c). Spin-resolved d-band centers of bonded Co, relative to each method’s chemical potential µe, and their slopes
+with respect to Co–O distance in the 6 structures at 300 K.
+Spin
+Method
+d-band center
+(eV)
+Slope with
+distance (eV/Å)
+Spin-up
+DFT
+−2.231
++0.037
+CatHamIP
+−2.103
++0.182
+Spin-down DFT
+−0.676
++0.908
+CatHamIP
+−0.577
++0.948
+
+
+21
+Scope of interpretation
+Because CatHamIP obtains the exchange splitting from a Hamiltonian matrix constructed from the predicted
+magnetic moments, the magnetic moments and exchange splittings are not independent tests. With magnetic moments
+obtained from the Hamiltonian and overlap matrices, the difference between bonded Co and Co far from O in the 300
+K structures was −0.188 µB with DFT and −0.133 µB with CatHamIP, 71% of the DFT value. With both methods,
+next-shell Co atoms (Second) have larger magnetic moments than Co far from O, and the model cannot quantify
+the magnetization change of the whole surface. The values in Fig. 7 of the main text describe the static electronic
+structure for the atomic configuration at each time and do not represent spin dynamics or electronic excitations. The
+600 atom–time pairs come from 4 trajectories and are not independent samples.
+
+
+22
+S10.
+DEFINITIONS OF THE d-BAND CENTERS
+Table S10 summarizes the target atoms and settings of the d-band centers in each figure and table. In all cases,
+the d-band center is the energy centroid weighted by the Mulliken projection onto d orbitals.
+TABLE S10. Target atoms and settings of the d-band centers in each figure and table. Figure numbers without S refer to the
+main text.
+Figure or
+table
+Target atoms
+Surface
+Aggregation
+Energy range
+(relative to the
+chemical
+potential)
+k-point
+mesh
+Figs. 3(b) and
+3(c) (test set)
+All metal atoms in
+the outermost layer
+Adsorbed
+and clean
+Centroid of the summed
+d PDOS of all atoms
+[spins summed in
+Fig. 3(b); spin-resolved
+in Fig. 3(c)]
+−10 to +5 eV
+Same as the
+DFT SCF
+Table S5(c)
+(test set)
+All metal atoms in
+the top two layers
+or in all layers
+Adsorbed
+and clean
+Centroid of the summed
+d PDOS of all atoms
+(spins summed)
+−10 to +5 eV
+Same as the
+DFT SCF
+Figs. 4(e) and
+4(f) (external
+datasets)
+Metal atoms of the
+adsorption site
+(within 1.25 times
+the sum of covalent
+radii from the
+binding atom)
+Adsorbed
+Centroid of the summed
+d PDOS of the site
+atoms (spins summed)
+−10 to +5 eV
+Same as the
+DFT SCF
+Fig. 5 (data of
+Andersen et al.)
+Metal atoms of the
+adsorption site
+Clean
+Atom-resolved centers
+averaged over the site
+atoms
+Original definition
+(tetrahedron
+method; up to
+where the PDOS
+divided by the
+atomic volume falls
+below 0.01 Å−3/eV
+on the unoccupied
+side). Set in this
+work: from −10 eV;
+atomic volume
+d3
+NN/
+√
+2, with dNN
+the fcc
+nearest-neighbor
+distance of the
+original work
+14 × 14
+(14 × 21 for
+AB alloys)
+Fig. S6(b)
+(reaction path)
+Outermost-layer Cu
+atom beneath H2 in
+the IS
+Each image
+along the
+path
+Spins summed
+−10 to +5 eV
+5 × 5 × 1
+Fig. 7 (MD)
+Each
+outermost-layer Co
+atom
+O-covered
+and clean
+Atom-resolved and
+spin-resolved
+−10 to +5 eV
+6 × 6 × 1
+[1] O. Allam, B. Wander, S. Kim, R. Plesch, T. Sours, J.-M. Chu, T. Ludwig, J. Kim, R. Wang, S. Agarwal, A. Rask, A. Fleury,
+C. Wang, A. Wildman, T. Mustard, K. Ryczko, P. Abruzzo, A. Nish, and A. R. Singh, AQCat25: unlocking spin-aware,
+high-fidelity machine learning potentials for heterogeneous catalysis, npj Computational Materials 12, 226 (2026).
+[2] J. Kim, J. You, Y. Park, Y. Lim, Y. Kang, J. Kim, H. Jeon, S. Ju, D. Hong, S. Y. Lee, S. Choi, Y. Kim, J. W. Lee, and
+S. Han, Optimizing cross-domain transfer for universal machine learning interatomic potentials, Nature Communications
+17, 3432 (2026).
+[3] R. Liu, E. Liu, J. Riebesell, J. Qi, S. P. Ong, and T. W. Ko, MatCalc, Software, version 0.5.1 (2026), https://github.
+com/materialyzeai/matcalc.
+
+
+23
+[4] J. Riebesell, R. E. A. Goodall, P. Benner, Y. Chiang, B. Deng, G. Ceder, M. Asta, A. A. Lee, A. Jain, and K. A. Persson,
+A framework to evaluate machine learning crystal stability predictions, Nature Machine Intelligence 7, 836 (2025).
+[5] B. Póta, P. Ahlawat, G. Csányi, and M. Simoncelli, Thermal conductivity predictions with foundation atomistic models,
+Nature Communications 17, 10566 (2026).
+[6] H.-C. Wang, S. Botti, and M. A. L. Marques, Predicting stable crystalline compounds using chemical similarity, npj
+Computational Materials 7, 12 (2021).
+[7] A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D. Richards, S. Dacek, S. Cholia, D. Gunter, D. Skinner, G. Ceder, and
+K. A. Persson, Commentary: The Materials Project: A materials genome approach to accelerating materials innovation,
+APL Materials 1, 011002 (2013).
+[8] M. de Jong, W. Chen, T. Angsten, A. Jain, R. Notestine, A. Gamst, M. Sluiter, C. K. Ande, S. van der Zwaag, J. J.
+Plata, C. Toher, S. Curtarolo, G. Ceder, K. A. Persson, and M. Asta, Charting the complete elastic properties of inorganic
+crystalline compounds, Scientific Data 2, 150009 (2015).
+[9] T. Cavignac, J. Schmidt, P.-P. D. Breuck, A. Loew, T. F. T. Cerqueira, H.-C. Wang, A. Bochkarev, Y. Lysogorskiy, A. H.
+Romero, R. Drautz, S. Botti, and M. A. L. Marques, AI-Driven expansion and application of the Alexandria database,
+Journal of Physics: Materials 9, 025014 (2026).
+[10] A. Loew, D. Sun, H.-C. Wang, S. Botti, and M. A. L. Marques, Universal machine learning interatomic potentials are
+ready for phonons, npj Computational Materials 11, 178 (2025).
+[11] A. Togo, L. Chaput, and I. Tanaka, Distributions of phonon lifetimes in Brillouin zones, Physical Review B 91, 094306
+(2015).
+[12] A. Seko, A. Togo, H. Hayashi, K. Tsuda, L. Chaput, and I. Tanaka, Prediction of Low-Thermal-Conductivity Compounds
+with First-Principles Anharmonic Lattice-Dynamics Calculations and Bayesian Optimization, Physical Review Letters
+115, 205901 (2015).
+[13] J. Kim, J. You, Y. Park, Y. Lim, G. Kim, D. Hong, and S. Han, Domain-bridging datasets and DFT results for “Optimizing
+Cross-Domain Transfer for Universal Machine Learning Interatomic Potentials”, Figshare (2026), https://doi.org/10.
+6084/m9.figshare.30399814.v3.
+[14] M. Andersen, S. V. Levchenko, M. Scheffler, and K. Reuter, Beyond Scaling Relations for the Description of Catalytic
+Materials, ACS Catalysis 9, 2752 (2019).

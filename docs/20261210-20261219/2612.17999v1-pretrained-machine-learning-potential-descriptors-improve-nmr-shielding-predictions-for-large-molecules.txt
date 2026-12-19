@@ -1,0 +1,2486 @@
+ 
+1 
+Pretrained Machine Learning Potential Descriptors Improve 
+NMR Shielding Predictions for Large Molecules 
+ 
+Ryoichi Uchiyamaa, Yuya Nakajimab,c, Yuta Tanakac, Junji Seinoa,b,* 
+ 
+a Department of Chemistry and Biochemistry, Graduate School of Advanced 
+Science and Engineering, Waseda University, Tokyo, 169-8555, Japan 
+b Waseda Research Institute for Science and Engineering, Waseda University, 
+Tokyo, 169-8555, Japan 
+c AI Innovation Department, ENEOS Holdings, Inc., 8, Chidoricho, Nakaku, 
+Yokohama, Kanagawa, 231-0815, Japan 
+ 
+E-mail: j-seino@aoni.waseda.jp 
+ 
+Abstract 
+To predict isotropic ¹³C and ¹H nuclear magnetic resonance (NMR) shielding constants 
+in larger molecules, we trained an E(n)-equivariant graph neural network (EGNN) on 
+small molecules from QM9NMR, using atomic descriptors from pretrained machine 
+learning interatomic potentials as node features and pairwise descriptor similarities and 
+distances as edge features. With descriptors from the equivariant Smooth Energy Network 
+(eSEN), the model gave a lower mean absolute error (MAE) than the EGNN without 
+descriptors for both nuclei on the QM9NMR test set and all four external data sets, 
+reducing the ¹³C MAE from 16.33 to 1.69 ppm for 12 drug molecules. Against density 
+functional theory reference values calculated here for 17 molecules with 25–136 heavy 
+atoms, EGNN-eSEN gave smaller errors for both nuclei in every molecule (per-molecule 
+¹³C MAEs averaged over two training runs, 1.7–20.4 ppm versus 34.5–327 ppm for the 
+EGNN without descriptors). EGNN-eSEN gave ¹³C MAEs below 6 ppm for 14 molecules, 
+including gramicidin A (136 heavy atoms), and lower ¹³C MAEs than a baseline with local 
+edges and local geometric features for all 17 molecules, whereas the local baseline gave 
+lower ¹H MAEs for 11. 
+ 
+1. Introduction 
+Nuclear magnetic resonance (NMR) chemical shifts reflect the chemical environment 
+of each atom and help determine molecular structures. Density functional theory (DFT) 
+can be used to calculate nuclear magnetic shielding constants and predict the 
+corresponding chemical shifts.1–3 Comparing the predicted shifts with experimental 
+values helps evaluate the proposed structures and stereochemistry of natural products and 
+
+
+ 
+2 
+synthetic intermediates.4–6 Geometry optimization and shielding calculations require 
+more time as the molecule becomes larger.7 The cost increases further when several 
+isomers or conformers must be considered. Faster methods for predicting NMR properties 
+are therefore needed when studying large molecules or comparing many candidate 
+structures. 
+Machine learning methods have been developed to reduce the cost of predicting DFT 
+shielding constants and experimental chemical shifts.8 Several methods combine 
+descriptors of atomic environments with kernel regression.9–11 The QM9NMR data set12 
+contains shielding constants for approximately 130,000 QM9 molecules and has been 
+used to train kernel regression models.12,13 Experimental chemical shifts from 
+nmrshiftdb214 have been used to train graph neural networks (GNNs),15,16 and other 
+GNNs have been trained on chemical shifts calculated from DFT shielding constants.17 
+For example, ChemicAl Shift CAlculation with DEep learning (CASCADE)17 was 
+trained on three-dimensional molecular structures and DFT-derived ¹H and ¹³C chemical 
+shifts, with additional transfer learning on experimental ¹³C shifts. Comparing the 
+CASCADE predictions with experimental values has also helped distinguish candidate 
+structures, including stereoisomers. NMRNet18 is a transformer model pretrained on 
+molecular structures and then fine-tuned on NMR data. It predicts both shielding 
+constants in QM9NMR and experimental chemical shifts in nmrshiftdb2 with high 
+accuracy. 
+A test set drawn from the same distribution as the training data measures prediction 
+accuracy within the size range represented by those data. A test on larger molecules 
+examines how well the model extrapolates beyond that range. QM9 molecules contain at 
+most nine heavy atoms. Kernel regression models trained on QM9NMR showed larger 
+errors in ¹³C shielding constants when tested on external data sets that included drug 
+molecules with up to 23 heavy atoms.12,13,19 GNNs trained on small graphs can also lose 
+accuracy when applied to larger graphs.20 DFT reference values for molecules larger than 
+those studied previously would allow us to test how accurately a model trained on small 
+molecules predicts shielding constants for individual atoms. 
+Atomic representations learned from other properties may extend the range of NMR 
+models trained on small molecules. For example, machine learning interatomic potentials 
+(MLIPs) pretrained on large sets of first-principles calculations provide atomic 
+descriptors that have been used to predict other properties.21,22 In our previous study, we 
+used atomic representations from the PreFerred Potential (PFP)23 as node features in an 
+E(n)-equivariant graph neural network (EGNN).24 The resulting EGNN-PFP model 
+improved the accuracy of molecular property predictions for QM9 molecules and 
+
+
+ 
+3 
+transition metal complexes.22 For NMR prediction, atomic representations from MACE-
+OFF23 and the Materials 3-body Graph Network (M3GNet) have been used in kernel 
+regression models trained on QM9NMR and tested on drug molecules.19 Another study 
+used MACE-OFF23 atomic representations in a GNN with edges between covalently 
+bonded atoms to predict experimental ¹³C chemical shifts.25 MLIP representations of local 
+environments in proteins have also been used to predict chemical shifts.26 These studies 
+show that MLIP representations learned from energies and forces encode three-
+dimensional structure relevant to NMR prediction. The EGNN used here also takes 
+interatomic distances as direct inputs during message passing. The Open Molecules 2025 
+(OMol25) data set27 was used to train two of the potentials examined here: the equivariant 
+Smooth Energy Network (eSEN)28 and the Universal Models for Atoms (UMA).29 We 
+examined how accurately the combination of atomic representations and interatomic 
+distances predicts the shielding constants for molecules larger than those in the NMR 
+training data. 
+In this study, we extended EGNN-PFP from the prediction of molecular properties to 
+the prediction of shielding constants for individual atoms. The model can use atomic 
+representations from PFP, eSEN, UMA, or MACE-OFF.30 The EGNN used atomic 
+descriptors as node features to pass information about atomic environments between 
+atoms. The edge features included the distance between two atoms and the similarity 
+between their descriptors. We applied the models trained on QM9NMR to four external 
+data sets and to 17 molecules with 25–136 heavy atoms. For the 17 molecules, we 
+calculated DFT reference shielding constants at the same level of theory used for 
+QM9NMR. We compared the predictions with those of the baseline EGNN without 
+descriptors and with those of NMRNet,18 which was fine-tuned on the same data split. 
+We also used smooth overlap of atomic positions (SOAP)31 and atom-centered symmetry 
+functions (ACSF)32 as descriptors in the same EGNN to examine how the choice of 
+descriptor and molecular size affect the prediction errors. 
+
+
+ 
+4 
+2. Methods 
+2.1. Model Overview 
+The model predicts the isotropic nuclear shielding 𝜎𝑖
+iso of atom 𝑖. This shielding is 
+the mean of the diagonal elements of the nuclear shielding tensor, 
+ 
+𝜎𝑖
+iso = 1
+3(𝜎𝑖,𝑥𝑥+ 𝜎𝑖,𝑦𝑦+ 𝜎𝑖,𝑧𝑧) 
+(1) 
+where 𝜎𝑖,𝑥𝑥, 𝜎𝑖,𝑦𝑦, and 𝜎𝑖,𝑧𝑧 are the diagonal elements of the nuclear shielding tensor of 
+atom 𝑖. 
+We extended EGNN-PFP to predict the shielding of individual atoms and to use atomic 
+representations from different pretrained MLIPs. Figure 1 shows the resulting model, 
+EGNN-MLIP. The MLIP takes the three-dimensional molecular structure as input and, 
+with its parameters fixed, it provides a descriptor for each atom. This descriptor, the 
+element identity, and the geometric features form the node features. The edge features 
+describe the distance between two atoms and the similarity of their descriptors. The 
+EGNN passes messages between atoms connected by an edge. For each atom of the target 
+isotope, the node features in the final layer give the predicted isotropic shielding. 
+ 
+Figure 1. Architecture of EGNN-MLIP. The pretrained MLIP provides the atomic 
+descriptor di, and the EGNN predicts the isotropic shielding σ̂iiso of each atom of 
+the target isotope. The MLIP parameters are fixed. The expression shown is for a 
+descriptor taken from the final layer. For MACE-OFF23, the rotationally invariant 
+components from both layers are concatenated. 
+ 
+
+
+ 
+5 
+2.2. Extraction of MLIP Descriptors 
+The EGNN uses atomic descriptors from four MLIPs based on message-passing GNNs 
+(eSEN, UMA, MACE-OFF, and PFP). The node features of the MLIP and the EGNN are 
+denoted by 𝒔𝑖
+(𝑡) and 𝒉𝑖
+(𝑙), respectively. 
+In each MLIP, atoms are nodes, and edges connect each atom to its neighbors. Each 
+model selects neighbors within its cutoff radius 𝑟c. The node features depend on the  
+element. The eSEN and UMA models used here also include embeddings of the total 
+charge and spin multiplicity of the system. In UMA, the weights for message passing 
+depend on the charge, spin multiplicity, elemental composition of the whole molecule, 
+and calculation task. The task specifies the computational conditions. Starting from the 
+initial node features 𝒔𝑖
+(0), the model updates the features through 𝑇 message-passing 
+layers. The update can be written schematically as 
+ 
+𝒔𝑖
+(𝑡+1) = 𝑈(𝑡) (𝒔𝑖
+(𝑡),∑
+𝑀(𝑡) (𝒔𝑖
+(𝑡),𝒔𝑗
+(𝑡),𝒓𝑖𝑗)
+𝑗∈𝒩(𝑖)
+) 
+(2) 
+where 𝒩(𝑖) is the set of neighbors of atom 𝑖 selected by the MLIP within 𝑟c, and 𝒓𝑖𝑗 
+is the displacement vector from atom 𝑖 to atom 𝑗. At layer 𝑡, 𝑀(𝑡) gives the message 
+and 𝑈(𝑡) updates the node features. Additional inputs to these functions may include the 
+total charge, spin multiplicity, task, or elemental composition. 
+The node features differ among MLIPs. Some models include rotationally invariant 
+components as well as vector or tensor components that transform equivariantly under 
+rotation. In models that obtain the energy from the final layer, the node features give an 
+energy contribution 𝐸𝑖 for each atom. Their sum is the total energy 𝐸 of the system, 
+ 
+𝐸= ∑𝐸𝑖
+𝑖
+= ∑𝜑out(𝒔𝑖
+(𝑇))
+𝑖
+ 
+(3) 
+where 𝜑out is the function that gives the energy contribution of each atom. In an energy-
+conserving MLIP, the force on an atom is the negative gradient of 𝐸 with respect to its 
+coordinates. Direct-force models, including the version of eSEN-md used here, predict 
+forces separately from the energy. 
+MLIPs are trained on total energies and forces from first-principles calculations. The 
+node features used to predict the energy therefore contain information about the structure 
+around each atom. This information passes from one neighbor to the next in successive 
+layers. If the initial features depend only on the individual atom, 𝑇 layers can carry 
+information to atom 𝑖 from atoms up to about 𝑇𝑟c away. The actual range depends on 
+the initial features and the choice of neighbors. 
+
+
+ 
+6 
+For each molecular structure, we applied the pretrained MLIP and extracted the 
+rotationally invariant components of the node features used to predict the energy. These 
+components form the descriptor 𝒅𝑖 of atom 𝑖. For a model that obtains the energy from 
+its final layer, the descriptor is 
+ 
+𝒅𝑖= [𝒔𝑖
+(𝑇)]
+inv
+ 
+(4) 
+where [·]inv selects the rotationally invariant components. Models such as MACE-OFF 
+obtain the total energy by summing the contributions from all layers and adding the 
+atomic reference energies. For these models, we concatenated the rotationally invariant 
+components from all layers to form 𝒅𝑖. 
+The MLIP parameters remained fixed during descriptor extraction and EGNN training. 
+For each molecule, we calculated the descriptors 𝒅𝑖 once and stored them for training 
+and prediction. 
+2.3. Molecular Graphs and Input Features 
+For each isotope, 𝑟max was the largest distance between two atoms in the same 
+molecule over its entire training set. All atoms, including hydrogen, were nodes of the 
+EGNN graph. An edge connected two atoms if their separation was at most 𝑟max. Thus, 
+𝑟max defines the EGNN graph, and 𝑟c  defines the neighbors within the MLIP. We 
+applied the training-set value of 𝑟max to the validation and evaluation sets. The baseline 
+and all the EGNN models with descriptors used this rule in the main analysis. Section 3 
+describes an additional baseline with a smaller cutoff. 
+By construction, each training molecule has a fully connected graph. Nearly all atom 
+pairs in the QM9 validation and test molecules also lie within 𝑟max. Thus, for QM9, the 
+graphs are essentially the same as the fully connected graphs used in EGNN-PFP. Atom 
+pairs separated by more than 𝑟max  occur mainly in larger molecules. The largest 
+interatomic distance among the 17 large molecules was 31.73 Å (Table S1). Connecting 
+all atom pairs in these molecules added edges longer than any in the training set. This 
+substantially increased the ¹H prediction error for some models, so we retained the 
+training-set distance threshold. Figure S1 and Tables S2 and S3 show the results for fully 
+connected graphs. 
+
+
+ 
+7 
+The input vector 𝒖𝑖 of atom 𝑖 combines the MLIP descriptor, the element encoding, 
+and the geometric features, 
+ 
+𝒖𝑖= 𝒅𝑖⊕𝒛𝑖⊕𝒈𝑖 
+(5) 
+where ⊕ denotes vector concatenation. The vector 𝒅𝑖 is the MLIP descriptor defined 
+in Section 2.2, and 𝒛𝑖 is a five-dimensional one-hot vector for H, C, N, O, and F. The 
+four components of 𝒈𝑖 are the distance to the molecular center of mass, the distance to 
+the nearest atom, the mean distance to all other atoms, and the number of neighbors within 
+3 Å. 
+As in EGNN-PFP, each edge has four features: the interatomic distance, the cosine 
+similarity of the two atomic descriptors, the Euclidean (L₂) distance between the 
+descriptors, and the product of the interatomic distance and the cosine similarity. The 
+descriptor-free baseline omits 𝒅𝑖 from eq 5. It retains the element encoding 𝒛𝑖 and 
+geometric features 𝒈𝑖 at each node and uses only the interatomic distance at each edge. 
+2.4. Isotropic Shielding of Individual Atoms 
+A linear layer with no activation function converts the input vector 𝒖𝑖 in eq 5 into the 
+initial 128-dimensional node features 𝒉𝑖
+(0). The EGNN uses the same message-passing 
+layers as EGNN-PFP. The atomic coordinates remain fixed. At each atom, the model 
+weights the incoming messages by attention and takes their mean (Table 1). The other 
+settings follow EGNN-PFP. 
+For each atom of the target isotope, the EGNN predicts the isotropic shielding from the 
+node features 𝒉𝑖
+(𝐿) in its final layer 𝐿, 
+ 
+𝜎̂𝑖
+iso = 𝜑head(𝜑dec (𝒉𝑖
+(𝐿))) 
+(6) 
+where 𝜑dec is the node decoder used in the EGNN-PFP and 𝜑head  is a multilayer 
+perceptron (MLP) with two layers, as in the EGNN-PFP graph decoder. In the EGNN-
+PFP, the outputs of 𝜑dec are pooled over all atoms before the graph decoder predicts a 
+molecular property. In the present model, 𝜑head acts separately on the output for each 
+atom to give its shielding. 
+
+
+ 
+8 
+Separate models were trained for ¹³C and ¹H. The loss is the mean squared error over 
+the set 𝐴 of target atoms, 
+ 
+ℒ=
+1
+|𝐴| ∑
+(𝜎̂𝑖
+iso −𝜎𝑖
+iso)
+2
+𝑖∈𝐴
+ 
+(7) 
+where 𝐴 contains all the atoms of the target isotope (¹³C or ¹H) in a minibatch of 
+molecules, and |𝐴| is the number of these atoms. The quantities 𝜎̂𝑖
+iso and 𝜎𝑖
+iso are the 
+predicted and reference isotropic shielding values for atom 𝑖, respectively. 
+3. Computational Details 
+The training data were the gas-phase isotropic shielding values from QM9NMR.12 
+These values were calculated for QM9 molecules with the gauge-including atomic orbital 
+(GIAO) method at the mPW1PW91/6-311+G(2d,p) level. For each isotope, we first 
+excluded molecules that contained no target atoms. We then divided the molecules at 
+random into five folds using seed 42. Three folds were used for training, one for validation, 
+and one for testing. After the split, we excluded from each set any molecule in which a 
+target atom met the prespecified criterion 𝜎𝑖
+iso < −50 ppm for ¹³C or 𝜎𝑖
+iso < 0 ppm 
+for ¹H. The training, validation, and test sets contained 78,479, 26,158, and 26,156 
+molecules for ¹³C and 78,474, 26,158, and 26,157 molecules for ¹H, respectively. The test 
+sets contained 166,056 carbon atoms and 241,139 hydrogen atoms. 
+We evaluated extrapolation on four external data sets and a set of large molecules for 
+which we calculated reference shielding values. Gupta et al.12 provided 40drugs (40 
+molecules), GDB (200 molecules with 10–17 heavy atoms), and 12drugs (12 molecules), 
+and Das and Ramakrishnan13 provided the pyrimidinone set (208 molecules). After 
+excluding molecules also present in QM9, 38, 200, 12, and 113 molecules remained, 
+respectively. For all four sets, we used the published geometries optimized at the 
+B3LYP/6-31G(2df,p) level. The corresponding gas-phase shielding values were 
+calculated at the same level as in QM9NMR. 
+Atomic descriptors were obtained from eSEN, UMA, MACE-OFF23, and PFP. For 
+eSEN,28 we used the direct-force version of eSEN-md trained on OMol25.27 The model 
+has 10 layers. For each atom, it selects up to 30 neighbors within 6 Å, starting with the 
+nearest. After root-mean-square (RMS) normalization of the final-layer node features, we 
+extracted the rotationally invariant ℓ = 0 components. This gave a 128-dimensional 
+descriptor. The total charge was set to 0 and the spin multiplicity to 1. 
+For UMA,29 we used the uma-s-1p2p1 model with the omol task. This model has four 
+layers and a cutoff radius of 6 Å. As for eSEN-md, the rotationally invariant components 
+
+
+ 
+9 
+of the RMS-normalized final-layer node features gave a 128-dimensional descriptor. We 
+used the total charge of each molecule and set the spin multiplicity to 1. 
+The small MACE-OFF23 model30 has two layers and a cutoff radius of 4.5 Å. Each 
+layer has 96 rotationally invariant channels. Concatenating the node features from the two 
+layers gave a 192-dimensional descriptor. 
+For PFP,23 we used version 933 in PFP-WB97XD mode, which corresponds to the 
+ωB97X-D functional. This gave a 256-dimensional descriptor. All four MLIP descriptors 
+were used as EGNN inputs without standardization. 
+The descriptor-free EGNN defined in Section 2.3 served as the baseline. For the main 
+comparison, the baseline and the EGNN models with MLIP descriptors used the same 
+graph construction rule and training conditions. 
+For comparison, we used two local descriptors, SOAP31 and ACSF,32 in the same 
+EGNN architecture. Both describe the arrangement of atoms directly and require no MLIP. 
+They were calculated with DScribe34,35 (version 2.1.2) for the elements H, C, N, O, and 
+F. 
+The SOAP cutoff radius was 5.0 Å. We standardized the descriptors using atoms from 
+molecules common to the ¹³C and ¹H training sets. Principal component analysis (PCA) 
+was performed on 400,000 atoms selected at random from these molecules. The first 256 
+components accounted for 97.6% of the variance and were retained. 
+The ACSF cutoff radius was 6.0 Å. Eight parameter sets for the radial functions 𝐺2 
+and eight for the angular functions 𝐺4  gave a 165-dimensional descriptor. We 
+standardized this using the same atoms as for SOAP. Both isotopes used the same 
+standardization and PCA coefficients for SOAP and the same standardization coefficients 
+for ACSF. These coefficients were also applied to the validation, test, and extrapolation 
+sets. We used the resulting descriptors as node inputs and to calculate the cosine similarity 
+and Euclidean distance for each edge. Table S4 lists the descriptor settings. 
+To examine the contribution of the geometric features, we also trained and evaluated 
+EGNN-eSEN and the baseline EGNN after removing 𝒈𝑖 from the node inputs. 
+We used two further baselines to examine the effects of restricting the edges and 
+geometric features to nearby atoms. In the first, we connected only atom pairs within 5 
+Å. The second used the same edges and only two geometric features, the distance to the 
+nearest atom and the number of neighbors within 3 Å. Both models used the interatomic 
+distance as the sole edge feature, as in the main baseline. The second model is referred to 
+as the local baseline (Table S5). 
+
+
+ 
+10 
+Table 1 gives the architecture and training conditions for the EGNN models. For each 
+isotope (¹³C and ¹H), every model was trained twice on the same data split, using training 
+seeds 42 and 43. For the main comparison, the largest intramolecular distance in the 
+QM9NMR training set gave the graph cutoff 𝑟max, which was 11.86 Å for ¹³C and 12.04 
+Å for ¹H. The same cutoff for each isotope was applied to its validation, test, and 
+extrapolation sets. Table S1 lists the maximum distances. 
+ 
+Table 1. Architecture and training conditions of the EGNN models. The baseline 
+used element identity and geometric features at the nodes and only interatomic 
+distance at the edges. 
+Parameter 
+QM9NMR (¹³C, ¹H) 
+Node features 
+𝒅𝑖 ⊕ 𝒛𝑖 ⊕ 𝒈𝑖 
+Edge feature dimension 
+4 (baseline: 1) 
+Graph 
+Pairs within rmax (fully connected for the training 
+molecules) 
+Message aggregation 
+Mean (with attention) 
+Coordinate update 
+OFF 
+Readout 
+Each atom 
+Hidden dimension 
+128 
+EGNN layers 
+7 
+Target normalization 
+None 
+Optimizer 
+Adam (weight decay 10⁻⁸) 
+Initial learning rate 
+5×10⁻⁴ 
+Learning rate scheduler 
+Cosine annealing (𝜂min = 10⁻⁷) 
+Gradient clipping 
+1.0 
+Batch size 
+32 
+Epochs 
+500 
+Loss function 
+MSE 
+Model selection 
+Lowest validation MAE 
+ 
+We trained NMRNet18 as a reference model with a different architecture. This model 
+used the same QM9NMR molecules and the same training, validation, and test sets as the 
+EGNN models. Starting from Uni-Mol weights pretrained on molecular structures,36 we 
+
+
+ 
+11 
+fine-tuned all the layers separately for ¹³C and ¹H. Each model was trained twice, using 
+seeds 42 and 43. For each run, we selected the epoch with the lowest mean absolute error 
+(MAE) on the validation set. Table S6 gives the training conditions. 
+Reference isotropic shielding values were calculated for 17 molecules with 25–136 
+heavy atoms to test extrapolation beyond the size of the training molecules. Table 2 lists 
+the molecules and their atom counts. We used Gaussian 16 Revision A.0337 to optimize 
+each geometry first at the B3LYP-D3(BJ)/6-31G* level38 and then at the B3LYP-
+D3(BJ)/6-31G(2df,p) level. The QM9 geometries39 were optimized at the B3LYP/6-
+31G(2df,p) level. Our final optimization included the D3(BJ) dispersion correction. We 
+confirmed that the bond connectivity of each molecule was the same before and after 
+optimization. For the optimized geometries, gas-phase GIAO shielding values were 
+calculated at the mPW1PW91/6-311+G(2d,p) level used for QM9NMR. 
+ 
+
+
+ 
+12 
+Table 2. Atom counts of the 17 large molecules used to evaluate extrapolation. 
+Molecule 
+Atoms 
+Heavy atoms 
+¹³C atoms 
+¹H atoms 
+Strychnine 
+47 
+25 
+21 
+22 
+Nirmatrelvir 
+67 
+35 
+23 
+32 
+Sotorasib 
+71 
+41 
+30 
+30 
+Atorvastatin 
+76 
+41 
+33 
+35 
+Erythromycin 
+118 
+51 
+37 
+67 
+Paclitaxel 
+113 
+62 
+47 
+51 
+4CzIPN 
+94 
+62 
+56 
+32 
+Rapamycin 
+144 
+65 
+51 
+79 
+β-Cyclodextrin 
+147 
+77 
+42 
+70 
+Cucurbit[7]uril 
+126 
+84 
+42 
+42 
+γ-Cyclodextrin 
+168 
+88 
+48 
+80 
+Valinomycin 
+168 
+78 
+54 
+90 
+Cyclosporin A 
+196 
+85 
+62 
+111 
+Gramicidin A 
+276 
+136 
+99 
+140 
+Zervamicin IIB 
+270 
+131 
+90 
+139 
+Trichotoxin A50E 
+255 
+119 
+78 
+136 
+Chrysospermin C 
+278 
+136 
+91 
+142 
+ 
+For each isotope, the prediction accuracy was evaluated using the MAE and the 
+coefficient of determination (R2). For the QM9NMR test set and each of the four external 
+data sets, we calculated both metrics over all target atoms in that set. For the EGNN 
+models and NMRNet, we report the mean MAE ± sample standard deviation over the two 
+training seeds (42 and 43) and the mean coefficient of determination over the same seeds. 
+For the 17 large molecules, we calculated the MAE and R2 for each molecule using its 
+target atoms. For these molecules, each reported metric is the mean over the two training 
+seeds for the corresponding EGNN model or NMRNet. 
+4. Results and Discussion 
+4.1. Prediction Accuracy on the QM9NMR Test Set 
+Table 3 lists the MAE and R2 values for the QM9NMR test set with the baseline 
+EGNN, EGNNs with SOAP or ACSF descriptors, and EGNNs with MLIP descriptors. 
+NMRNet was fine-tuned on the same data split and is included for comparison. The MAE 
+
+
+ 
+13 
+is given as the mean ± sample standard deviation for two training runs with seeds 42 and 
+43. The R2 values are the means for the same two runs. Boldface indicates the best value 
+in each column. The comparison with SOAP and ACSF shows how the choice of local 
+descriptor affects prediction accuracy. 
+The baseline MAE was 0.589 ± 0.003 ppm for ¹³C and 0.0508 ± 0.0018 ppm for ¹H. 
+The corresponding MAEs for EGNN-SOAP were 0.820 ± 0.004 ppm and 0.0604 ± 0.0004 
+ppm, and those for EGNN-ACSF were 0.709 ± 0.002 ppm and 0.0530 ± 0.0020 ppm. 
+Both descriptors increased the MAE for both nuclei. SOAP and ACSF describe local 
+atomic arrangements and may therefore contain information that the EGNN already 
+obtains from interatomic distances. This overlap, together with the greater number of 
+input features, may have affected the training. 
+All four MLIP descriptors reduced the MAE for both nuclei relative to the baseline. 
+The ¹³C MAE was 0.543 ± 0.005 ppm for PFP, 0.533 ± 0.001 ppm for MACE-OFF, 0.478 
+± 0.007 ppm for UMA, and 0.426 ± 0.003 ppm for eSEN. The corresponding ¹H values 
+were 0.0457 ± 0.0009, 0.0429 ± 0.0017, 0.0394 ± 0.0013, and 0.0349 ± 0.0001 ppm. Thus, 
+eSEN gave the lowest MAE among the EGNN models for both nuclei. In each case, the 
+reduction from the baseline exceeded the variation between the two training runs. Like 
+SOAP and ACSF, the MLIP descriptors are calculated from atomic positions and 
+elemental identities. The results suggest that pretraining on energies and forces gives the 
+EGNN information about the atomic environment that is useful for predicting shielding 
+constants. 
+As shown in Table 3, NMRNet gave the lowest MAE for both nuclei, 0.358 ± 0.002 
+ppm for ¹³C and 0.0277 ± 0.0001 ppm for ¹H. For ¹³C, R2 was at least 0.999 for all 
+models. For ¹H, it was at least 0.997, except for EGNN-PFP, which gave 0.9802. The 
+ranking by R2 differed from that by MAE. For ¹³C, EGNN-UMA and NMRNet gave the 
+same highest R2 value at the precision shown (0.9998), whereas EGNN-eSEN gave the 
+highest R2 value (0.9992) for ¹H. 
+ 
+
+
+ 
+14 
+Table 3. MAE (ppm) and R² on the QM9NMR test set. 
+Model 
+¹³C 
+¹H 
+MAE 
+R² 
+MAE 
+R² 
+EGNN 
+0.589 ± 0.003 
+0.9997 
+0.0508 ± 0.0018 
+0.9982 
+EGNN-SOAP 
+0.820 ± 0.004 
+0.9993 
+0.0604 ± 0.0004 
+0.9975 
+EGNN-ACSF 
+0.709 ± 0.002 
+0.9995 
+0.0530 ± 0.0020 
+0.9981 
+EGNN-UMA 
+0.478 ± 0.007 
+0.9998 
+0.0394 ± 0.0013 
+0.9991 
+EGNN-MACE-OFF 
+0.533 ± 0.001 
+0.9997 
+0.0429 ± 0.0017 
+0.9988 
+EGNN-PFP 
+0.543 ± 0.005 
+0.9997 
+0.0457 ± 0.0009 
+0.9802 
+EGNN-eSEN 
+0.426 ± 0.003 
+0.9997 
+0.0349 ± 0.0001 
+0.9992 
+NMRNet 
+0.358 ± 0.002 
+0.9998 
+0.0277 ± 0.0001 
+0.9988 
+ 
+4.2. Extrapolation to External Data Sets 
+Table 4 compares the baseline EGNN, EGNN-SOAP, EGNN-eSEN, and NMRNet on 
+four external data sets. Here, extrapolation is assessed relative to QM9NMR, the source 
+of the shielding values used for training. The pyrimidinone and 40drugs sets contained 95 
+and 2 molecules, respectively, that also occurred in QM9. After these molecules were 
+excluded, the errors were calculated over all atoms of the target element in each set. 
+EGNN-eSEN gave the lowest ¹³C MAE among the models with MLIP descriptors, and 
+NMRNet served as a reference. The results for the two training runs are reported as in 
+Table 3. 
+For ¹³C, the baseline MAE was 1.12 ± 0.07 ppm for the pyrimidinone set, the molecules 
+of which are similar in size to those in QM9. The baseline error increased to 2.82 ± 0.41 
+ppm for 40drugs, 5.14 ± 2.92 ppm for GDB, and 16.33 ± 8.08 ppm for 12drugs, which 
+contains drug molecules larger than those in QM9. EGNN-eSEN reduced these errors to 
+0.68 ± 0.06, 1.10 ± 0.02, 1.15 ± 0.01, and 1.69 ± 0.04 ppm, respectively. For 12drugs, R2 
+increased from 0.7510 for the baseline to 0.9981 for EGNN-eSEN. For GDB, the 
+corresponding values were 0.9439 and 0.9990. EGNN-SOAP gave a larger MAE than the 
+baseline on the pyrimidinone set and 40drugs and a smaller MAE on GDB and 12drugs. 
+Its MAE exceeded that of EGNN-eSEN on all four sets, reaching 5.14 ± 0.34 ppm on 
+12drugs. Among the MLIP descriptors, UMA gave the second-lowest ¹³C MAE on all 
+four sets (Table S7). 
+For GDB and 12drugs, the ¹³C MAE of the baseline varied considerably between the 
+two training runs. For EGNN-eSEN, the sample standard deviation was at most 0.06 ppm 
+
+
+ 
+15 
+on each of the four sets. Figure S2 compares the relative reduction in MAE across the 
+four external sets and the 17 large molecules discussed below. For each molecule, the 
+MAE of each model was first averaged over the two runs. The ratio of the baseline MAE 
+to the EGNN-eSEN MAE tended to increase with the number of heavy atoms. 
+For ¹H, EGNN-eSEN gave a lower MAE than the baseline EGNN and EGNN-SOAP 
+on all four sets. The MAE ranged from 0.053 to 0.279 ppm for EGNN-eSEN and from 
+0.087 to 0.479 ppm for the baseline. Compared with NMRNet, EGNN-eSEN gave a lower 
+MAE on all four sets for ¹³C and on the pyrimidinone set, 40drugs, and GDB for ¹H. 
+NMRNet gave the lower ¹H MAE on 12drugs. Among the four MLIP descriptors, eSEN 
+gave the lowest mean ¹H MAE on 40drugs and GDB, UMA on the pyrimidinone set, and 
+MACE-OFF on 12drugs (Tables 4 and S7). 
+ 
+Table 4. MAE (ppm) and R² on the external data sets. Boldface indicates the best 
+value among the four models shown for each data set. Results for the remaining 
+models are given in Table S7. 
+Test set 
+Model 
+¹³C 
+¹H 
+MAE 
+R² 
+MAE 
+R² 
+Pyrimidinone 
+EGNN 
+1.12 ± 0.07 0.9991 0.087 ± 0.002 
+0.9963 
+ 
+EGNN-SOAP 
+2.35 ± 0.01 0.9960 0.163 ± 0.018 
+0.9853 
+ 
+EGNN-eSEN 
+0.68 ± 0.06 0.9997 0.053 ± 0.005 
+0.9986 
+ 
+NMRNet 
+1.08 ± 0.05 0.9990 0.092 ± 0.001 
+0.9954 
+40drugs 
+EGNN 
+2.82 ± 0.41 0.9945 0.226 ± 0.008 
+0.9755 
+ 
+EGNN-SOAP 
+3.45 ± 0.33 0.9851 0.255 ± 0.005 
+0.9603 
+ 
+EGNN-eSEN 
+1.10 ± 0.02 0.9992 0.135 ± 0.010 
+0.9920 
+ 
+NMRNet 
+1.86 ± 0.05 0.9963 0.174 ± 0.005 
+0.9740 
+GDB 
+EGNN 
+5.14 ± 2.92 0.9439 0.211 ± 0.000 
+0.9750 
+ 
+EGNN-SOAP 
+3.18 ± 0.02 0.9850 0.208 ± 0.005 
+0.9701 
+ 
+EGNN-eSEN 
+1.15 ± 0.01 0.9990 0.114 ± 0.001 
+0.9937 
+ 
+NMRNet 
+1.78 ± 0.08 0.9969 0.130 ± 0.003 
+0.9883 
+12drugs 
+EGNN 
+16.33 ± 8.08 0.7510 0.479 ± 0.031 
+0.9358 
+ 
+EGNN-SOAP 
+5.14 ± 0.34 0.9788 0.367 ± 0.004 
+0.9536 
+ 
+EGNN-eSEN 
+1.69 ± 0.04 0.9981 0.279 ± 0.022 
+0.9780 
+ 
+NMRNet 
+3.18 ± 0.17 0.9907 0.253 ± 0.011 
+0.9813 
+ 
+The predictions averaged over two training runs against the DFT reference for each ¹³C 
+atom (panel a) and ¹H atom (panel b) in the four external sets are plotted in Figure 2, 
+where the baseline EGNN is shown in orange and EGNN-eSEN in light blue. Points 
+
+
+ 
+16 
+below the dashed diagonal indicate underestimated shielding. 
+For many ¹³C atoms with reference shielding constants of 100–170 ppm, the baseline 
+predictions fell well below the reference. This range includes the shielding constants of 
+sp³ carbons. The EGNN-eSEN predictions remained close to the diagonal in this range, 
+showing that the lower MAEs in Table 4 were accompanied by a reduction in large 
+underestimates. For ¹H, the EGNN-eSEN predictions also tended to lie closer to the 
+diagonal and showed less scatter than the baseline predictions. 
+ 
+Figure 2. Predicted and DFT reference isotropic shielding constants for (a) ¹³C and 
+(b) ¹H in the four external data sets. Each point represents one atom. Predicted 
+values are averaged over the two training runs. Orange and light blue denote the 
+baseline EGNN and EGNN-eSEN, respectively. The dashed line indicates equality 
+between the predicted and reference values. 
+ 
+The present and published models trained on approximately 100,000 carbon atoms are 
+compared in Table 5. For the present models, whole molecules were drawn at random 
+from the ¹³C training set described in Section 3 until the cumulative carbon count first 
+reached or exceeded 100,000. We also sampled 5,000 molecules at random from the 
+validation set. Sampling used the training seed for each run (42 or 43), giving different 
+training and validation subsets. Both runs used the full QM9NMR test set described in 
+Section 3. The published models all used kernel ridge regression (KRR). Their inputs 
+were atomic environment descriptors, including Faber–Christensen–Huang–Lilienfeld 
+(FCHL),12 aSLATM(0),13 and aBoB-RBF(4),13 or atomic representations extracted from 
+M3GNet19 and MACE-OFF23-small.19 
+The MAE and R2 values for the QM9NMR test set, 40drugs, and 12drugs are listed 
+
+
+ 
+17 
+in Table 5. The results of the present models are reported as in Table 3. Here, the sample 
+standard deviation of the MAE reflects differences in both the initial model parameters 
+and the molecules sampled for training and validation. The other values are taken from 
+the respective studies. To match the published comparisons,12,19 all molecules in the 
+40drugs and 12drugs sets were included. Thus, 40drugs contained 40 molecules with 381 
+carbon atoms, including the two molecules excluded from Table 4. The 12drugs set 
+contained the same 12 molecules and 182 carbon atoms as in Table 4. 
+Of the published models in Table 5, aBoB-RBF(4) gave the lowest MAE on the 
+QM9NMR test set (1.69 ppm). The MAEs of EGNN-eSEN were 0.838 ± 0.001 ppm for 
+QM9NMR, 1.37 ± 0.04 ppm for 40drugs, and 2.13 ± 0.01 ppm for 12drugs. Each was 
+lower than all the published values listed for that set. The baseline EGNN also gave a 
+lower MAE on QM9NMR (1.33 ± 0.03 ppm) than the published models. For 40drugs and 
+12drugs, however, its MAEs increased to 4.66 ± 0.47 and 19.1 ± 0.6 ppm, respectively, 
+exceeding the published values. 
+The aSLATM(0) and aBoB-RBF(4) models13 used PM7 geometries, whereas the 
+present models used DFT geometries. The MAEs of these two published models were 
+reported for chemical shifts. Because each shift was obtained by subtracting the shielding 
+constant from the same tetramethylsilane reference, the absolute errors are the same for 
+chemical shifts and shielding constants. The published studies used 50,000 carbon atoms 
+selected at random from QM9NMR for testing. With this atom-level split, different atoms 
+of the same molecule can appear in the training and test sets. In the present study, 
+QM9NMR was split by molecule, so the training and test sets contained different 
+molecules. The published MACE-OFF23-small model19 used a 96-dimensional 
+representation from the first layer, whereas the present model used a 192-dimensional 
+descriptor obtained by concatenating the representations from two layers. The values in 
+Table 5 therefore compare the prediction methods as a whole, with differences in input 
+geometries, data splits, descriptors, and regression models. 
+ 
+
+
+ 
+18 
+Table 5. ¹³C MAE (ppm) and R² for models trained on approximately 100,000 
+carbon atoms. 
+Model 
+QM9NMR 
+40drugs 
+12drugs 
+MAE 
+R² 
+MAE 
+R² 
+MAE 
+R² 
+FCHL12 
+1.88 
+— 
+3.7 
+— 
+4.2 
+— 
+M3GNet19 
+2.28 
+— 
+3.46 
+— 
+4.21 
+— 
+MACE-OFF23-small19 
+1.87 
+— 
+2.83 
+— 
+3.85 
+— 
+aSLATM(0)13 
+1.70 
+— 
+2.77 
+— 
+3.51 
+— 
+aBoB-RBF(4)13 
+1.69 
+— 
+2.80 
+— 
+3.43 
+— 
+EGNN (this work) 
+1.33 ± 0.03 0.9936 4.66 ± 0.47 0.9808 19.1 ± 0.6 0.7507 
+EGNN-eSEN (this work) 0.838 ± 0.001 0.9992 1.37 ± 0.04 0.9987 2.13 ± 0.01 0.9971 
+ 
+4.3. Extrapolation to Large Molecules Containing 25–136 Heavy Atoms 
+Figure 3 plots per-molecule MAE on a logarithmic scale against the number of heavy 
+atoms for the 17 molecules in Table 2 (25–136 heavy atoms). Panels a and b show the ¹³C 
+and ¹H results, respectively. Orange and light-blue circles denote the baseline EGNN and 
+EGNN-eSEN. Yellow diamonds, green squares, purple triangles, and black stars denote 
+EGNN-UMA, EGNN-MACE-OFF, EGNN-PFP, and NMRNet, respectively. Each point 
+represents the mean MAE for two training runs, and the ends of each error bar give the 
+values for the individual runs. Points for the same molecule are offset horizontally for 
+clarity. The values are listed in Tables S2 and S3 for the EGNN models and in Table S8 
+for NMRNet. 
+For ¹³C, the per-molecule MAE ranged from 34.5 to 327 ppm for the baseline EGNN 
+and from 1.7 to 20.4 ppm for EGNN-eSEN. EGNN-eSEN reduced the MAE for all 17 
+molecules. For 14 molecules, including gramicidin A (136 heavy atoms), the EGNN-
+eSEN MAE was between 1.7 and 5.9 ppm. The three largest errors occurred in peptaibols, 
+which contain 119–136 heavy atoms and are rich in α-aminoisobutyric acid residues. For 
+these molecules, the MAEs ranged from 6.7 to 10.8 ppm with seed 42 and from 18 to 30 
+ppm with seed 43 (Figure 3a). Their larger errors compared with gramicidin A at similar 
+heavy-atom counts suggest that the molecular structure also affects the extrapolation. 
+
+
+ 
+19 
+For all 17 molecules, the per-molecule ¹³C R2  averaged over the two runs was 
+negative for the baseline EGNN and positive for EGNN-eSEN (Table S9). The ¹³C MAE 
+of the local baseline described in Section 3 varied considerably between runs. Averaged 
+over the two runs, the MAE of EGNN-eSEN was lower than that of the local baseline for 
+every molecule (Table S5). In the comparison with the baseline EGNN, the graph and 
+geometric features were held fixed when the descriptors were added. The local baseline 
+also differs from EGNN-eSEN in its edge distance cutoff and geometric features. 
+Removing the geometric features from the node inputs and retraining EGNN-eSEN 
+had little effect on the ¹³C MAE for the QM9NMR test set. For the three peptaibols, 
+removing these features reduced the difference between the two training runs. For some 
+other large molecules, however, it increased the MAE (Table S10). 
+For ¹H, EGNN-eSEN also reduced the MAE for all 17 molecules. The MAE ranged 
+from 1.00 to 4.77 ppm for the baseline EGNN and from 0.25 to 1.48 ppm for EGNN-
+eSEN. Table S11 lists the per-molecule coefficients of determination. The local baseline 
+gave a lower ¹H MAE than EGNN-eSEN for 11 of the 17 molecules. Removing the 
+geometric features from the EGNN-eSEN node inputs increased the ¹H MAE for 15 of 
+the 17 molecules (Tables S5 and S10). Thus, the improvement over the local baseline was 
+more limited for ¹H than for ¹³C. These results suggest that the choice of graph and 
+geometric features, as well as the descriptor, affects the accuracy of the ¹H prediction. 
+For ¹³C, EGNN-eSEN gave a lower MAE than NMRNet for 11 of the 17 molecules, 
+although the difference was small in some cases. NMRNet gave the lower MAE for the 
+remaining six molecules, including the three peptaibols. For ¹H, the MAE of NMRNet 
+was lower than that of EGNN-eSEN for 13 of the 17 molecules (Table S8). 
+For ¹³C, UMA and MACE-OFF reduced the MAE relative to the baseline EGNN for 
+all 17 molecules, and PFP reduced it for 16. Among the four MLIP descriptors in Figure 
+3, the unrounded ¹³C MAE was lowest for eSEN in 14 molecules, UMA in 2, and MACE-
+OFF in 1. For ¹H, eSEN also gave the lowest MAE for 14 molecules. 
+For EGNN-PFP, large errors for individual atoms increased the per-molecule MAE in 
+some cases. For the cyclodextrins, gramicidin A, and the peptaibols, the ¹H MAE ranged 
+from 12 to 66 ppm with seed 43 (Figure 3b). The ¹H MAE averaged over both runs was 
+lower than that of the baseline for only seven molecules. For ¹³C, the MAEs for 
+atorvastatin and cucurbit[7]uril exceeded 100 ppm with seed 42. 
+For EGNN-ACSF, the MAE exceeded that of the baseline for both nuclei on all four 
+external sets (Tables 4 and S7). For the 17 large molecules, the ¹H errors remained large 
+even after edges longer than the maximum interatomic distance in the training set were 
+excluded (Table S3). For each descriptor component, the minimum and maximum values 
+
+
+ 
+20 
+in the ¹³C training set in Section 3 were determined separately for each element using all 
+atoms in that set. The SOAP values were taken after principal component analysis and 
+the ACSF values after standardization. In the 17 large molecules, the fraction of carbon 
+atoms with at least one component outside its training range was 0.77% for SOAP and 
+85.95% for ACSF. The corresponding fractions for hydrogen atoms were 9.63% and 
+66.33% (Table S12). 
+SOAP also reduced the ¹³C MAE relative to the baseline EGNN for all 17 molecules. 
+For ¹³C, eSEN and UMA each gave a lower MAE than SOAP for 14 molecules, MACE-
+OFF for 13, and PFP for 8. For ¹H, eSEN gave a lower MAE than SOAP for most 
+molecules, whereas UMA and PFP did so for fewer molecules. The ¹H accuracy of SOAP 
+was comparable to that of UMA and MACE-OFF. The results for SOAP show that local 
+descriptors obtained without pretraining can also reduce errors in ¹³C shielding 
+predictions for large molecules. The advantage of using pretrained MLIP representations 
+depended on the descriptor and nucleus and was more consistent for ¹³C. 
+ 
+Figure 3. Per-molecule MAE as a function of the number of heavy atoms for (a) ¹³C 
+and (b) ¹H in the 17 large molecules. Symbols denote the mean MAE for two 
+training runs, and the ends of each error bar give the two individual values. The 
+vertical axis is logarithmic. For the EGNN models, atom pairs were connected if 
+their separation was at most the maximum interatomic distance in the training set 
+for the target nucleus. Figure S1 shows the results for fully connected graphs. 
+ 
+5. Conclusions 
+We developed EGNN-MLIP to predict NMR shielding constants for individual atoms. 
+With the MLIP parameters fixed, we used atomic descriptors as node features and 
+
+
+ 
+21 
+similarities and distances between pairs of descriptors as edge features. On the QM9NMR 
+test set, all four MLIP descriptors reduced the MAE for both nuclei relative to the baseline 
+EGNN, and eSEN gave the lowest MAE among the EGNN models. On each of the four 
+external sets, EGNN-eSEN also gave a lower MAE than the baseline for both nuclei. 
+Across these sets and the 17 large molecules, the relative reduction in ¹³C MAE tended to 
+increase with the number of heavy atoms. 
+For all 17 large molecules, the ¹³C MAE averaged over the two training runs was lower 
+for EGNN-eSEN than for the local baseline, in which the graph edges and geometric 
+features were restricted to neighboring atoms. SOAP, a local descriptor calculated without 
+pretraining, also reduced the ¹³C MAE relative to the baseline EGNN. For most molecules, 
+eSEN, UMA, and MACE-OFF each gave a lower ¹³C MAE than SOAP. Of the four MLIP 
+descriptors, eSEN gave the lowest MAE for the largest number of molecules for each 
+nucleus. The gain over SOAP depended on the MLIP and the nucleus. 
+The ¹³C MAE of EGNN-eSEN was below 6 ppm for 14 molecules, including 
+gramicidin A (136 heavy atoms). For the three peptaibols of comparable size, the MAEs 
+were larger and depended on the training seed. This difference suggests that molecular 
+structure as well as size affects the accuracy of the extrapolation. Removing the geometric 
+features from the node inputs reduced the difference between runs for the peptaibols, but 
+retraining without these features increased the MAE for some other molecules. 
+For ¹H, EGNN-eSEN gave a lower MAE than the baseline EGNN for all 17 large 
+molecules. The local baseline gave a lower ¹H MAE than EGNN-eSEN for 11 of the 17 
+molecules, and removing the geometric features from EGNN-eSEN increased the error 
+for 15. These comparisons indicate that graph construction and geometric features also 
+influence ¹H prediction. 
+Atomic representations learned from energies and forces improved shielding 
+predictions for molecules larger than those used to train the EGNN, most consistently for 
+¹³C. 
+ 
+Data and Software Availability 
+We plan to make the code for training and evaluating EGNN-MLIP available at 
+https://github.com/cheminfo-waseda/EGNN-MLIP-NMR. The data/large17 directory 
+will contain the optimized geometries of the 17 large molecules and the isotropic 
+shielding constants calculated for each atom. We will also provide scripts for extracting 
+descriptors from eSEN, UMA, and MACE-OFF. PFP requires a Matlantis license, and the 
+PFP descriptor extraction script will not be distributed. QM9NMR and the four external 
+data 
+sets 
+are 
+available 
+from 
+the 
+original authors12,13 
+at 
+https://moldis-
+group.github.io/qm9nmr/. We trained NMRNet using the code from the original study18 
+
+
+ 
+22 
+(https://github.com/Colin-Jay/NMRNet). 
+ 
+Supporting Information 
+Comparison of fully connected graphs and graphs with a distance cutoff, settings for 
+the descriptors and NMRNet training, prediction results for the external data sets and the 
+17 large molecules, effects of restricting graph edges and changing geometric features, 
+and fractions of atoms with at least one descriptor component outside its training range 
+(Figures S1 and S2 and Tables S1–S12) (PDF). 
+Notes 
+Y.N. and Y.T. are employees of ENEOS Holdings, Inc., whose group company co-
+developed PFP, one of the potentials evaluated in this study. The other authors declare no 
+competing financial interest. 
+Acknowledgments 
+The calculations were performed using the facilities of the Research Center for 
+Computational Science, Okazaki, Japan (project 26-IMS-C354). 
+We used ChatGPT (OpenAI) and Claude (Anthropic) to help edit the text and write the 
+code. The authors checked all content prepared with this assistance and take responsibility 
+for the manuscript. 
+ 
+References 
+(1) Ditchfield, R. Self-Consistent Perturbation Theory of Diamagnetism: I. A Gauge-
+Invariant LCAO Method for N.M.R. Chemical Shifts. Mol. Phys. 1974, 27, 789–807. 
+https://doi.org/10.1080/00268977400100711. 
+(2) Wolinski, K.; Hinton, J. F.; Pulay, P. Efficient Implementation of the Gauge-
+Independent Atomic Orbital Method for NMR Chemical Shift Calculations. J. Am. 
+Chem. Soc. 1990, 112, 8251–8260. https://doi.org/10.1021/ja00179a005. 
+(3) Cheeseman, J. R.; Trucks, G. W.; Keith, T. A.; Frisch, M. J. A Comparison of Models 
+for Calculating Nuclear Magnetic Resonance Shielding Tensors. J. Chem. Phys. 1996, 
+104, 5497–5509. https://doi.org/10.1063/1.471789. 
+(4) Lodewyk, M. W.; Siebert, M. R.; Tantillo, D. J. Computational Prediction of ¹H and 
+¹³C Chemical Shifts: A Useful Tool for Natural Product, Mechanistic, and Synthetic 
+Organic 
+Chemistry. 
+Chem. 
+Rev. 
+2012, 
+112, 
+1839–1862. 
+https://doi.org/10.1021/cr200106v. 
+(5) Smith, S. G.; Goodman, J. M. Assigning Stereochemistry to Single Diastereoisomers 
+by GIAO NMR Calculation: The DP4 Probability. J. Am. Chem. Soc. 2010, 132, 
+12946–12959. https://doi.org/10.1021/ja105035r. 
+
+
+ 
+23 
+(6) Grimblat, N.; Zanardi, M. M.; Sarotti, A. M. Beyond DP4: An Improved Probability 
+for the Stereochemical Assignment of Isomeric Compounds Using Quantum Chemical 
+Calculations of NMR 
+Shifts. J. 
+Org. 
+Chem. 
+2015, 
+80, 
+12526–12534. 
+https://doi.org/10.1021/acs.joc.5b02396. 
+(7) Kussmann, J.; Ochsenfeld, C. Linear-Scaling Method for Calculating Nuclear 
+Magnetic Resonance Chemical Shifts Using Gauge-Including Atomic Orbitals within 
+Hartree-Fock and Density-Functional Theory. J. Chem. Phys. 2007, 127, 054103. 
+https://doi.org/10.1063/1.2749509. 
+(8) Jonas, E.; Kuhn, S.; Schlörer, N. Prediction of Chemical Shift in NMR: A Review. 
+Magn. Reson. Chem. 2022, 60, 1021–1031. https://doi.org/10.1002/mrc.5234. 
+(9) Rupp, M.; Ramakrishnan, R.; von Lilienfeld, O. A. Machine Learning for Quantum 
+Mechanical Properties of Atoms in Molecules. J. Phys. Chem. Lett. 2015, 6, 3309–
+3313. https://doi.org/10.1021/acs.jpclett.5b01456. 
+(10) Paruzzo, F. M.; Hofstetter, A.; Musil, F.; De, S.; Ceriotti, M.; Emsley, L. Chemical 
+Shifts in Molecular Solids by Machine Learning. Nat. Commun. 2018, 9, 4501. 
+https://doi.org/10.1038/s41467-018-06972-x. 
+(11) Gerrard, W.; Bratholm, L. A.; Packer, M. J.; Mulholland, A. J.; Glowacki, D. R.; 
+Butts, C. P. IMPRESSION – Prediction of NMR Parameters for 3-Dimensional 
+Chemical Structures Using Machine Learning with Near Quantum Chemical Accuracy. 
+Chem. Sci. 2020, 11, 508–515. https://doi.org/10.1039/C9SC03854J. 
+(12) Gupta, A.; Chakraborty, S.; Ramakrishnan, R. Revving up ¹³C NMR Shielding 
+Predictions across Chemical Space: Benchmarks for Atoms-in-Molecules Kernel 
+Machine Learning with New Data for 134 Kilo Molecules. Mach. Learn.: Sci. Technol. 
+2021, 2, 035010. https://doi.org/10.1088/2632-2153/abe347. 
+(13) Das, S.; Ramakrishnan, R. Enhancing NMR Shielding Predictions of Atoms-in-
+Molecules Machine Learning Models with Neighborhood-Informed Representations. 
+J. Chem. Phys. 2026, 164, 044106. https://doi.org/10.1063/5.0306349. 
+(14) Kuhn, S.; Schlörer, N. E. Facilitating Quality Control for Spectra Assignments of 
+Small Organic Molecules: nmrshiftdb2 – A Free In-House NMR Database with 
+Integrated LIMS for Academic Service Laboratories. Magn. Reson. Chem. 2015, 53, 
+582–589. https://doi.org/10.1002/mrc.4263. 
+(15) Jonas, E.; Kuhn, S. Rapid Prediction of NMR Spectral Properties with Quantified 
+Uncertainty. J. Cheminf. 2019, 11, 50. https://doi.org/10.1186/s13321-019-0374-3. 
+(16) Kwon, Y.; Lee, D.; Choi, Y.-S.; Kang, M.; Kang, S. Neural Message Passing for 
+NMR Chemical Shift Prediction. J. Chem. Inf. Model. 2020, 60, 2024–2030. 
+https://doi.org/10.1021/acs.jcim.0c00195. 
+
+
+ 
+24 
+(17) Guan, Y.; Shree Sowndarya, S. V.; Gallegos, L. C.; St. John, P. C.; Paton, R. S. Real-
+Time Prediction of ¹H and ¹³C Chemical Shifts with DFT Accuracy Using a 3D Graph 
+Neural 
+Network. 
+Chem. 
+Sci. 
+2021, 
+12, 
+12012–12026. 
+https://doi.org/10.1039/D1SC03343C. 
+(18) Xu, F.; Guo, W.; Wang, F.; Yao, L.; Wang, H.; Tang, F.; Gao, Z.; Zhang, L.; E, W.; 
+Tian, Z.-Q.; Cheng, J. Toward a Unified Benchmark and Framework for Deep 
+Learning-Based Prediction of Nuclear Magnetic Resonance Chemical Shifts. Nat. 
+Comput. Sci. 2025, 5, 292–300. https://doi.org/10.1038/s43588-025-00783-z. 
+(19) Shiota, T.; Ishihara, K.; Mizukami, W. Universal Neural Network Potentials as 
+Descriptors: Towards Scalable Chemical Property Prediction Using Quantum and 
+Classical 
+Computers. 
+Digital 
+Discovery 
+2024, 
+3, 
+1714–1728. 
+https://doi.org/10.1039/D4DD00098F. 
+(20) Yehudai, G.; Fetaya, E.; Meirom, E.; Chechik, G.; Maron, H. From Local Structures 
+to Size Generalization in Graph Neural Networks. Proc. Mach. Learn. Res. 2021, 139, 
+11975–11986. https://proceedings.mlr.press/v139/yehudai21a.html. 
+(21) Mao, Z.; Li, W.; Tan, J. Dielectric Tensor Prediction for Inorganic Materials Using 
+Latent Information from Preferred Potential. npj Comput. Mater. 2024, 10, 265. 
+https://doi.org/10.1038/s41524-024-01450-z. 
+(22) Uchiyama, R.; Nakajima, Y.; Tanaka, Y.; Seino, J. Impact of Local Descriptors 
+Derived from Machine Learning Potentials in Graph Neural Networks for Molecular 
+Property 
+Prediction. 
+arXiv 
+2026, 
+arXiv:2602.03046. 
+https://doi.org/10.48550/arXiv.2602.03046. 
+(23) Takamoto, S.; Shinagawa, C.; Motoki, D.; Nakago, K.; Li, W.; Kurata, I.; Watanabe, 
+T.; Yayama, Y.; Iriguchi, H.; Asano, Y.; Onodera, T.; Ishii, T.; Kudo, T.; Ono, H.; 
+Sawada, R.; Ishitani, R.; Ong, M.; Yamaguchi, T.; Kataoka, T.; Hayashi, A.; 
+Charoenphakdee, N.; Ibuka, T. Towards Universal Neural Network Potential for 
+Material Discovery Applicable to Arbitrary Combination of 45 Elements. Nat. 
+Commun. 2022, 13, 2991. https://doi.org/10.1038/s41467-022-30687-9. 
+(24) Satorras, V. G.; Hoogeboom, E.; Welling, M. E(n) Equivariant Graph Neural 
+Networks. 
+Proc. 
+Mach. 
+Learn. 
+Res. 
+2021, 
+139, 
+9323–9332. 
+https://proceedings.mlr.press/v139/satorras21a.html. 
+(25) Ivković, Ž.; Jover, J.; Harvey, J. Transfer Learning Based on Atomic Feature 
+Extraction for the Prediction of Experimental ¹³C Chemical Shifts. Digital Discovery 
+2024, 3, 2242–2251. https://doi.org/10.1039/D4DD00168K. 
+
+
+ 
+25 
+(26) Bojan, M.; Vedula, S.; Maddipatla, S. A.; Sellam, N.; Rzayev, A.; Napoli, F.; Schanda, 
+P.; Bronstein, A. Representing Local Protein Environments with Machine Learning 
+Force Fields. In Proceedings of the 14th International Conference on Learning 
+Representations 
+(ICLR 
+2026); 
+2026, 
+pp 
+100760–100799. 
+https://proceedings.iclr.cc/paper_files/paper/2026/hash/a42c8dec2b59aa9be9d600958
+77b384a-Abstract-Conference.html. 
+(27) Levine, D. S.; Shuaibi, M.; Spotte-Smith, E. W. C.; Taylor, M. G.; Hasyim, M. R.; 
+Michel, K.; Batatia, I.; Csányi, G.; Dzamba, M.; Eastman, P.; Frey, N. C.; Fu, X.; 
+Gharakhanyan, V.; Krishnapriyan, A. S.; Rackers, J. A.; Raja, S.; Rizvi, A.; Rosen, A. 
+S.; Ulissi, Z.; Vargas, S.; Zitnick, C. L.; Blau, S. M.; Wood, B. M. The Open Molecules 
+2025 (OMol25) Dataset, Evaluations, and Models. arXiv 2026, arXiv:2505.08762v2. 
+https://doi.org/10.48550/arXiv.2505.08762. 
+(28) Fu, X.; Wood, B. M.; Barroso-Luque, L.; Levine, D. S.; Gao, M.; Dzamba, M.; 
+Zitnick, C. L. Learning Smooth and Expressive Interatomic Potentials for Physical 
+Property Prediction. Proc. Mach. Learn. Res. 2025, 267, 17875–17893. 
+https://proceedings.mlr.press/v267/fu25h.html. 
+(29) Wood, B. M.; Dzamba, M.; Fu, X.; Gao, M.; Shuaibi, M.; Barroso-Luque, L.; 
+Abdelmaqsoud, K.; Gharakhanyan, V.; Kitchin, J. R.; Levine, D. S.; Michel, K.; Sriram, 
+A.; Cohen, T.; Das, A.; Rizvi, A.; Sahoo, S. J.; Ulissi, Z. W.; Zitnick, C. L. UMA: A 
+Family of Universal Models for Atoms. Advances in Neural Information Processing 
+Systems 2025, 38, 143528–143564. https://doi.org/10.52202/085713-4310. 
+(30) Kovács, D. P.; Moore, J. H.; Browning, N. J.; Batatia, I.; Horton, J. T.; Pu, Y.; Kapil, 
+V.; Witt, W. C.; Magdău, I.-B.; Cole, D. J.; Csányi, G. MACE-OFF: Short-Range 
+Transferable Machine Learning Force Fields for Organic Molecules. J. Am. Chem. Soc. 
+2025, 147, 17598–17611. https://doi.org/10.1021/jacs.4c07099. 
+(31) Bartók, A. P.; Kondor, R.; Csányi, G. On Representing Chemical Environments. Phys. 
+Rev. B 2013, 87, 184115. https://doi.org/10.1103/PhysRevB.87.184115. 
+(32) Behler, J. Atom-Centered Symmetry Functions for Constructing High-Dimensional 
+Neural 
+Network 
+Potentials. 
+J. 
+Chem. 
+Phys. 
+2011, 
+134, 
+074106. 
+https://doi.org/10.1063/1.3553717. 
+(33) Shintani, D.; Iwase, S.; Oshiki, J.; Shinohara, K.; Charoenphakdee, N.; Hiramatsu, 
+M.; Tsuboi, Y.; Asano, Y.; Akita, H.; Zhuang, Y.-B.; Takamoto, S.; Shinagawa, C. 
+Technical Note on Matlantis PFP v9: Extending the Element and Domain Coverage of 
+the 
+r²SCAN 
+Training 
+Data. 
+arXiv 
+2026, 
+arXiv:2611.23873. 
+https://arxiv.org/abs/2611.23873. 
+
+
+ 
+26 
+(34) Himanen, L.; Jäger, M. O. J.; Morooka, E. V.; Federici Canova, F.; Ranawat, Y. S.; 
+Gao, D. Z.; Rinke, P.; Foster, A. S. DScribe: Library of Descriptors for Machine 
+Learning in Materials Science. Comput. Phys. Commun. 2020, 247, 106949. 
+https://doi.org/10.1016/j.cpc.2019.106949. 
+(35) Laakso, J.; Himanen, L.; Homm, H.; Morooka, E. V.; Jäger, M. O. J.; Todorović, M.; 
+Rinke, P. Updates to the DScribe Library: New Descriptors and Derivatives. J. Chem. 
+Phys. 2023, 158, 234802. https://doi.org/10.1063/5.0151031. 
+(36) Zhou, G.; Gao, Z.; Ding, Q.; Zheng, H.; Xu, H.; Wei, Z.; Zhang, L.; Ke, G. Uni-Mol: 
+A Universal 3D Molecular Representation Learning Framework. In The Eleventh 
+International 
+Conference 
+on 
+Learning 
+Representations; 
+2023. 
+https://openreview.net/forum?id=6K2RM6wVqKu. 
+(37) Frisch, M. J.; Trucks, G. W.; Schlegel, H. B.; Scuseria, G. E.; Robb, M. A.; 
+Cheeseman, J. R.; Scalmani, G.; Barone, V.; Petersson, G. A.; Nakatsuji, H.; Li, X.; 
+Caricato, M.; Marenich, A. V.; Bloino, J.; Janesko, B. G.; Gomperts, R.; Mennucci, B.; 
+Hratchian, H. P.; Ortiz, J. V.; Izmaylov, A. F.; Sonnenberg, J. L.; Williams-Young, D.; 
+Ding, F.; Lipparini, F.; Egidi, F.; Goings, J.; Peng, B.; Petrone, A.; Henderson, T.; 
+Ranasinghe, D.; Zakrzewski, V. G.; Gao, J.; Rega, N.; Zheng, G.; Liang, W.; Hada, M.; 
+Ehara, M.; Toyota, K.; Fukuda, R.; Hasegawa, J.; Ishida, M.; Nakajima, T.; Honda, Y.; 
+Kitao, O.; Nakai, H.; Vreven, T.; Throssell, K.; Montgomery, J. A., Jr.; Peralta, J. E.; 
+Ogliaro, F.; Bearpark, M. J.; Heyd, J. J.; Brothers, E. N.; Kudin, K. N.; Staroverov, V. 
+N.; Keith, T. A.; Kobayashi, R.; Normand, J.; Raghavachari, K.; Rendell, A. P.; Burant, 
+J. C.; Iyengar, S. S.; Tomasi, J.; Cossi, M.; Millam, J. M.; Klene, M.; Adamo, C.; 
+Cammi, R.; Ochterski, J. W.; Martin, R. L.; Morokuma, K.; Farkas, O.; Foresman, J. 
+B.; Fox, D. J. Gaussian 16, Revision A.03; Gaussian, Inc.: Wallingford, CT, 2016. 
+https://gaussian.com/citation_a03/. 
+(38) Grimme, S.; Ehrlich, S.; Goerigk, L. Effect of the Damping Function in Dispersion 
+Corrected Density Functional Theory. J. Comput. Chem. 2011, 32, 1456–1465. 
+https://doi.org/10.1002/jcc.21759. 
+(39) Ramakrishnan, R.; Dral, P. O.; Rupp, M.; von Lilienfeld, O. A. Quantum Chemistry 
+Structures and Properties of 134 Kilo Molecules. Sci. Data 2014, 1, 140022. 
+https://doi.org/10.1038/sdata.2014.22. 
+
+
+ 
+27 
+Supporting Information 
+Pretrained Machine Learning Potential Descriptors Improve 
+NMR Shielding Predictions for Large Molecules 
+ 
+Ryoichi Uchiyamaa, Yuya Nakajimab,c, Yuta Tanakac, Junji Seinoa,b,* 
+ 
+a Department of Chemistry and Biochemistry, Graduate School of Advanced 
+Science and Engineering, Waseda University, Tokyo, 169-8555, Japan 
+b Waseda Research Institute for Science and Engineering, Waseda University, 
+Tokyo, 169-8555, Japan 
+c AI Innovation Department, ENEOS Holdings, Inc., 8, Chidoricho, Nakaku, 
+Yokohama, Kanagawa, 231-0815, Japan 
+ 
+E-mail: j-seino@aoni.waseda.jp 
+
+
+ 
+28 
+Contents 
+ 
+Figure S1. 
+Errors for the 17 large molecules with fully connected graphs. Some models 
+give substantially larger errors, particularly for ¹H (Section 2.3). 
+Figure S2. 
+Per-molecule ratio of the EGNN and EGNN-eSEN errors for the four external 
+data sets and the 17 large molecules. For ¹³C, the relative improvement with 
+eSEN tends to increase with the number of heavy atoms (Section 4.2). 
+Table S1. 
+Maximum interatomic distance in each data set and number of molecules 
+containing at least one atom pair beyond the distance cutoff (Section 3). 
+Tables S2 and S3. Per-molecule errors for ¹³C and ¹H in the 17 large molecules, with and without a 
+distance cutoff for the graph edges (Figures 3 and S1). 
+Table S4. 
+Parameters and preprocessing for the SOAP and ACSF descriptors (Section 3). 
+Table S5. 
+Baselines with edges between atom pairs within 5 Å. With only local geometric 
+features, the ¹³C errors depend strongly on the training seed. For many 
+molecules, the ¹H errors are comparable to or smaller than those of EGNN-
+eSEN (Section 4.3). 
+Table S6. 
+NMRNet training settings. Uni-Mol weights pretrained on molecular structures 
+were fine-tuned using the same data split as for EGNN (Section 3). 
+Table S7. 
+Performance of EGNN-ACSF, EGNN-UMA, EGNN-MACE-OFF, and EGNN-
+PFP on the four external data sets (supplement to Table 4). 
+Table S8. 
+Per-molecule errors of NMRNet for the 17 large molecules (Figure 3). 
+Tables S9 and S11. Per-molecule coefficients of determination for ¹³C and ¹H in the 17 large 
+molecules. For ¹³C, R² is negative for EGNN and positive for EGNN-eSEN in 
+all 17 molecules (Section 4.3). 
+Table S10. 
+Effect of removing geometric features from the node inputs. The ¹³C accuracy 
+of EGNN-eSEN on QM9NMR changes little, and the errors for the three 
+peptaibols vary less between training seeds (Section 4.3). 
+Table S12. 
+Fractions of carbon and hydrogen atoms in the 17 large molecules with at least 
+one component outside its training range, evaluated separately for SOAP and 
+ACSF (Section 4.3). 
+ 
+
+
+ 
+29 
+S1 Supporting Figures 
+ 
+Figure S1. Per-molecule mean absolute error (MAE) for (a) ¹³C and (b) ¹H shielding in the 
+17 large molecules with fully connected graphs. The horizontal axis shows the number of 
+heavy atoms, and the vertical axis shows MAE on a logarithmic scale. Each point is the mean 
+for training seeds 42 and 43. The ends of each error bar mark the individual values. Points for 
+the same molecule are offset horizontally for clarity. 
+ 
+Figure S2. Ratio of the per-molecule MAEs of EGNN and EGNN-eSEN as a function of the 
+number of heavy atoms for (a) ¹³C and (b) ¹H. Each point represents one molecule from the 
+four external data sets or the set of 17 large molecules. For each model, the MAE was first 
+averaged over the two training seeds. The ratio is the EGNN mean divided by the EGNN-
+eSEN mean. Values above the dashed line at 1 indicate a lower MAE for EGNN-eSEN. 
+
+
+ 
+30 
+S2 Supporting Tables 
+Table S1. Maximum interatomic distance in each data set and the number of molecules 
+containing at least one atom pair separated by more than rmax. 
+Data set 
+Molecules 
+Maximum 
+distance (Å) 
+Beyond rmax 
+(¹³C) 
+Beyond rmax 
+(¹H) 
+QM9NMR ¹³C, training 
+78,479 
+11.86 
+0 
+— 
+QM9NMR ¹³C, validation 
+26,158 
+11.72 
+0 
+— 
+QM9NMR ¹³C, test 
+26,156 
+12.04 
+1 
+— 
+QM9NMR ¹H, training 
+78,474 
+12.04 
+— 
+0 
+QM9NMR ¹H, validation 
+26,158 
+11.59 
+— 
+0 
+QM9NMR ¹H, test 
+26,157 
+11.74 
+— 
+0 
+Pyrimidinone 
+113 
+6.88 
+0 
+0 
+40drugs 
+38 
+13.27 
+1 
+1 
+GDB 
+200 
+13.10 
+6 
+4 
+12drugs 
+12 
+15.25 
+3 
+3 
+17 large molecules 
+17 
+31.73 
+16 
+16 
+The cutoff for each nucleus was the maximum interatomic distance in its QM9NMR training set 
+(11.86 Å for ¹³C and 12.04 Å for ¹H). A dash indicates a split defined for the other nucleus. 
+
+
+ 
+31 
+Table S2. Per-molecule MAE (ppm) for ¹³C shielding in the 17 large molecules. The two values in each cell are the means over the two training 
+seeds for the fully connected graph and the graph with distance cutoff rmax, respectively. 
+Molecule (heavy atoms) 
+EGNN 
+eSEN 
+UMA 
+MACE-OFF 
+PFP 
+SOAP 
+ACSF 
+Strychnine (25) 
+45.5 / 45.5 
+1.72 / 1.72 
+2.40 / 2.40 
+2.80 / 2.80 
+8.13 / 8.13 
+8.03 / 8.03 
+51.6 / 51.6 
+Nirmatrelvir (35) 
+73.8 / 74.0 
+2.70 / 2.70 
+2.60 / 2.60 
+2.84 / 2.84 
+5.01 / 5.00 
+7.98 / 7.98 
+42.6 / 42.6 
+Sotorasib (41) 
+54.0 / 50.7 
+3.91 / 3.79 
+6.82 / 6.69 
+6.46 / 5.76 
+6.65 / 6.83 
+11.8 / 10.7 
+37.6 / 37.8 
+Atorvastatin (41) 
+50.5 / 47.5 
+3.89 / 3.56 
+6.94 / 6.56 
+6.44 / 5.86 
+54.5 / 54.5 
+9.41 / 8.50 
+34.4 / 34.4 
+Erythromycin (51) 
+91.6 / 93.9 
+2.77 / 2.61 
+5.04 / 4.94 
+4.09 / 4.05 
+3.17 / 3.06 
+8.21 / 7.43 
+55.8 / 55.4 
+Paclitaxel (62) 
+72.7 / 72.9 
+4.70 / 4.57 
+6.53 / 6.44 
+7.17 / 6.98 
+16.2 / 14.2 
+12.3 / 11.8 
+97.5 / 98.3 
+4CzIPN (62) 
+36.7 / 34.5 
+5.03 / 4.86 
+7.77 / 7.40 
+20.0 / 19.3 
+9.08 / 9.28 
+20.1 / 20.0 
+112 / 115 
+Rapamycin (65) 
+85.8 / 88.5 
+3.51 / 3.43 
+4.88 / 4.86 
+4.82 / 4.71 
+5.31 / 4.83 
+16.8 / 16.5 
+66.4 / 61.2 
+β-Cyclodextrin (77) 
+77.4 / 83.0 
+4.09 / 3.56 
+5.14 / 5.14 
+4.73 / 4.68 
+8.40 / 5.51 
+16.7 / 11.9 
+96.6 / 95.8 
+Cucurbit[7]uril (84) 
+72.0 / 74.0 
+6.07 / 5.93 
+8.10 / 8.14 
+10.2 / 10.1 
+81.7 / 60.4 
+6.24 / 6.72 
+398 / 390 
+γ-Cyclodextrin (88) 
+76.0 / 80.6 
+4.24 / 3.62 
+5.33 / 5.60 
+4.01 / 3.96 
+9.06 / 6.30 
+18.7 / 12.7 
+107 / 108 
+Valinomycin (78) 
+89.2 / 92.8 
+2.49 / 2.50 
+4.16 / 4.04 
+4.03 / 3.93 
+7.21 / 6.82 
+8.04 / 8.60 
+70.8 / 67.7 
+Cyclosporin A (85) 
+95.1 / 107 
+4.65 / 4.40 
+7.15 / 6.48 
+6.56 / 6.25 
+27.4 / 19.4 
+11.3 / 10.4 
+108 / 111 
+Gramicidin A (136) 
+72.7 / 85.2 
+4.82 / 4.40 
+8.71 / 8.86 
+17.9 / 14.6 
+34.1 / 18.3 
+13.8 / 11.5 
+159 / 190 
+Zervamicin IIB (131) 
+269 / 281 
+17.2 / 12.4 
+13.9 / 13.6 
+16.1 / 15.6 
+106 / 17.2 
+22.7 / 11.5 
+174 / 219 
+Trichotoxin A50E (119) 
+265 / 306 
+21.1 / 16.9 
+12.9 / 12.6 
+12.1 / 12.6 
+89.0 / 13.5 
+24.4 / 13.4 
+160 / 199 
+Chrysospermin C (136) 
+342 / 327 
+23.1 / 20.4 
+15.6 / 15.2 
+19.6 / 19.1 
+135 / 15.9 
+27.6 / 12.5 
+168 / 226 
+Numbers in parentheses are heavy-atom counts. EGNN denotes the baseline without an added descriptor. The other column headings identify the descriptor 
+added to EGNN. For trichotoxin A50E, the MAEs with the distance cutoff were 12.597 ppm for MACE-OFF and 12.629 ppm for UMA. 
+
+
+ 
+32 
+Table S3. Per-molecule MAE (ppm) for ¹H shielding in the 17 large molecules. The two values in each cell are the means over the two training 
+seeds for the fully connected graph and the graph with distance cutoff rmax, respectively. 
+Molecule (heavy atoms) 
+EGNN 
+eSEN 
+UMA 
+MACE-OFF 
+PFP 
+SOAP 
+ACSF 
+Strychnine (25) 
+1.00 / 1.00 
+0.281 / 0.281 0.462 / 0.462 0.310 / 0.310 0.405 / 0.405 0.325 / 0.325 
+698 / 698 
+Nirmatrelvir (35) 
+1.08 / 1.08 
+0.254 / 0.254 0.323 / 0.323 0.352 / 0.352 0.407 / 0.407 0.411 / 0.411 
+146 / 146 
+Sotorasib (41) 
+1.95 / 1.84 
+0.881 / 0.464 0.725 / 0.605 
+1.00 / 0.582 
+0.958 / 0.430 
+2.78 / 2.79 
+140 / 130 
+Atorvastatin (41) 
+2.35 / 2.32 
+1.09 / 0.755 
+0.850 / 0.777 
+1.16 / 0.809 
+1.00 / 0.735 
+0.865 / 0.880 
+209 / 220 
+Erythromycin (51) 
+1.06 / 1.05 
+0.505 / 0.449 0.528 / 0.522 
+1.20 / 0.497 
+1.48 / 1.46 
+0.667 / 0.643 
+389 / 375 
+Paclitaxel (62) 
+2.63 / 2.62 
+1.18 / 1.09 
+1.30 / 1.28 
+1.21 / 1.13 
+2.50 / 2.48 
+0.951 / 0.940 
+872 / 867 
+4CzIPN (62) 
+4.89 / 4.77 
+1.99 / 1.48 
+1.85 / 1.70 
+1.49 / 1.26 
+1.22 / 1.19 
+1.04 / 1.07 
+5167 / 5422 
+Rapamycin (65) 
+1.67 / 1.55 
+0.820 / 0.631 0.870 / 0.844 
+2.89 / 0.780 
+2.50 / 1.63 
+0.896 / 0.754 
+1061 / 874 
+β-Cyclodextrin (77) 
+1.84 / 1.56 
+1.29 / 0.550 
+1.35 / 1.27 
+18.5 / 0.586 
+12.2 / 7.97 
+0.975 / 0.839 
+692 / 436 
+Cucurbit[7]uril (84) 
+1.79 / 1.64 
+1.48 / 0.708 
+1.16 / 1.12 
+8.92 / 1.84 
+1.30 / 1.10 
+1.02 / 0.935 
+1875 / 1155 
+γ-Cyclodextrin (88) 
+2.14 / 1.70 
+1.49 / 0.548 
+1.49 / 1.39 
+20.8 / 0.591 
+10.6 / 6.88 
+1.01 / 0.862 
+719 / 471 
+Valinomycin (78) 
+1.76 / 1.63 
+0.792 / 0.596 0.685 / 0.684 
+1.98 / 0.713 
+3.45 / 3.23 
+0.875 / 0.821 
+1077 / 1143 
+Cyclosporin A (85) 
+2.09 / 1.76 
+2.23 / 0.572 
+0.973 / 0.872 
+17.3 / 0.813 
+5.69 / 2.13 
+1.52 / 1.11 
+1277 / 1489 
+Gramicidin A (136) 
+3.41 / 3.12 
+2.99 / 1.42 
+1.74 / 1.69 
+18.0 / 1.43 
+19.8 / 13.6 
+4.28 / 1.88 
+2639 / 2337 
+Zervamicin IIB (131) 
+6.01 / 2.87 
+163 / 0.869 
+35.0 / 1.87 
+397 / 1.39 
+86.6 / 21.0 
+425 / 1.08 
+2842 / 2740 
+Trichotoxin A50E (119) 
+7.41 / 3.16 
+192 / 0.770 
+67.8 / 1.81 
+482 / 1.35 
+117 / 31.0 
+361 / 1.07 
+3177 / 3169 
+Chrysospermin C (136) 
+9.15 / 3.71 
+282 / 0.982 
+103 / 2.12 
+627 / 1.56 
+139 / 34.1 
+1016 / 1.21 
+3269 / 3164 
+Numbers in parentheses are heavy-atom counts. EGNN denotes the baseline without an added descriptor. The other column headings identify the descriptor 
+added to EGNN. 
+
+
+ 
+33 
+Table S4. Parameters and preprocessing for the SOAP and ACSF descriptors. 
+Descriptor 
+Parameter 
+Setting 
+SOAP 
+Cutoff radius 
+5.0 Å 
+ 
+nmax, lmax 
+4, 3 
+ 
+Gaussian width 
+0.5 Å 
+ 
+Standardization 
+All atoms in molecules common to the ¹³C and ¹H training sets 
+ 
+Principal component 
+analysis 
+256 components fitted to 400,000 atoms sampled at random from these training atoms (97.6% 
+cumulative explained variance) 
+ACSF 
+Cutoff radius 
+6.0 Å 
+ 
+G² (η, Rs) 
+At Rs = 0 Å, η = 0.05, 0.5, and 2 Å⁻². At η = 0.5 Å⁻², Rs = 1.5, 2.5, 3.5, 4.5, and 5.5 Å. 
+ 
+G⁴ (η, ζ, λ) 
+All combinations of η = 0.005 and 0.05 Å⁻², ζ = 1 and 4, and λ = ±1 
+ 
+Dimension 
+165 (5 elements × [1 G¹ + 8 G²] + 15 element pairs × 8 G⁴) 
+ 
+Standardization 
+Same training atoms as for SOAP 
+Both 
+Elements 
+H, C, N, O, F 
+ 
+Software 
+DScribe v2.1.2 
+ 
+Preprocessing 
+The transformations fitted to the training atoms were shared by the ¹³C and ¹H models and applied to 
+the validation, test, and extrapolation sets. 
+
+
+ 
+34 
+Table S5. MAE (ppm) for EGNN baselines retrained with edges between atom pairs within 5 Å. The cut5 model uses all four geometric features. 
+The local baseline (local5) uses only the distance to the nearest atom and the number of neighbors within 3 Å. Values are means ± sample standard 
+deviations over the two training seeds. 
+Set or molecule (heavy atoms) 
+cut5, ¹³C 
+local5, ¹³C 
+cut5, ¹H 
+local5, ¹H 
+QM9NMR test set 
+0.557 ± 0.001 
+0.598 ± 0.009 
+0.0484 ± 0.0022 
+0.0488 ± 0.0032 
+Strychnine (25) 
+17.5 ± 10.7 
+26.7 ± 19.2 
+0.629 ± 0.140 
+0.761 ± 0.035 
+Nirmatrelvir (35) 
+32.2 ± 2.9 
+15.0 ± 14.4 
+0.425 ± 0.144 
+0.576 ± 0.244 
+Sotorasib (41) 
+28.9 ± 6.7 
+10.1 ± 2.1 
+0.973 ± 0.116 
+0.792 ± 0.022 
+Atorvastatin (41) 
+40.6 ± 4.6 
+10.7 ± 8.9 
+1.35 ± 0.29 
+0.611 ± 0.049 
+Erythromycin (51) 
+245 ± 250 
+24.6 ± 21.3 
+0.852 ± 0.060 
+0.405 ± 0.108 
+Paclitaxel (62) 
+68.5 ± 24.6 
+24.5 ± 15.9 
+1.57 ± 0.09 
+0.847 ± 0.162 
+4CzIPN (62) 
+49.4 ± 18.4 
+11.4 ± 9.5 
+2.06 ± 0.24 
+1.14 ± 0.29 
+Rapamycin (65) 
+1362 ± 1803 
+17.7 ± 14.0 
+1.15 ± 0.12 
+0.409 ± 0.050 
+β-Cyclodextrin (77) 
+1846 ± 2496 
+28.3 ± 22.8 
+1.50 ± 0.28 
+0.947 ± 0.074 
+Cucurbit[7]uril (84) 
+927 ± 1207 
+40.0 ± 27.4 
+0.862 ± 0.530 
+1.46 ± 0.13 
+γ-Cyclodextrin (88) 
+2026 ± 2756 
+30.9 ± 28.0 
+1.34 ± 0.13 
+0.809 ± 0.012 
+Valinomycin (78) 
+1421 ± 1879 
+23.6 ± 19.2 
+1.25 ± 0.10 
+0.572 ± 0.192 
+Cyclosporin A (85) 
+1294 ± 1698 
+28.8 ± 16.8 
+1.15 ± 0.01 
+0.548 ± 0.161 
+Gramicidin A (136) 
+2474 ± 3377 
+26.1 ± 16.2 
+2.25 ± 0.15 
+1.11 ± 0.28 
+Zervamicin IIB (131) 
+1836 ± 2475 
+26.5 ± 18.1 
+8.41 ± 8.99 
+0.847 ± 0.198 
+Trichotoxin A50E (119) 
+1714 ± 2292 
+25.1 ± 17.9 
+6.75 ± 5.59 
+0.739 ± 0.304 
+Chrysospermin C (136) 
+1354 ± 1789 
+26.7 ± 18.3 
+9.06 ± 8.57 
+0.891 ± 0.318 
+
+
+ 
+35 
+Table S6. Training settings for NMRNet. The initial weights were taken from Uni-Mol pretrained on molecular structures alone. The learning rate, 
+batch size, warmup, number of epochs, and loss function were those used for liquid-state NMR predictions with NMRNet. NMRNet and Uni-Mol 
+are described in refs 18 and 36 of the main text, respectively. 
+Parameter 
+Setting 
+Initial weights 
+mol_pre_all_h_220816.pt (Uni-Mol pretrained on molecular structures alone, without an NMR output 
+layer) 
+Architecture 
+unimol_large (15 layers, embedding dimension 512, feed-forward hidden dimension 2,048, 64 attention 
+heads) 
+Layers updated 
+All layers 
+Input 
+All atoms, including hydrogen. Distances between all pairs of atoms were expanded in Gaussian functions 
+without a distance cutoff. 
+Loss 
+MAE over atoms of the target nucleus 
+Target scaling 
+Standardization using atoms of the target nucleus in the training set 
+Optimizer 
+Adam (β = (0.9, 0.99), ε = 10⁻⁶) 
+Peak learning rate 
+1 × 10⁻³ (¹³C), 5 × 10⁻³ (¹H) 
+Learning rate schedule 
+Linear warmup over the first 6% of training steps, followed by linear decay to zero 
+Weight decay 
+0 
+Gradient clipping 
+Maximum gradient norm of 1.0 
+Dropout rate 
+0.1 
+Batch size 
+16 
+Epochs 
+200 (¹³C), 400 (¹H) 
+Model selection 
+After training was complete, the weights from the epoch with the lowest validation MAE were selected. 
+Precision 
+fp16 
+Data split 
+Same folds and exclusions as for EGNN. Folds 0–2 were used for training, fold 3 for validation, and fold 4 
+for testing. 
+
+
+ 
+36 
+Table S7. Performance of EGNN-ACSF, EGNN-UMA, EGNN-MACE-OFF, and EGNN-PFP on the four external data sets. The MAE (ppm) is 
+given as the mean ± sample standard deviation over the two training seeds. The coefficient of determination (R²) is the mean over the same two 
+seeds. 
+Test set 
+Model 
+¹³C MAE 
+¹³C R² 
+¹H MAE 
+¹H R² 
+Pyrimidinone 
+EGNN-ACSF 
+2.06 ± 0.05 
+0.9970 
+0.173 ± 0.019 
+0.9836 
+ 
+EGNN-UMA 
+0.80 ± 0.03 
+0.9996 
+0.052 ± 0.001 
+0.9988 
+ 
+EGNN-MACE-OFF 
+0.89 ± 0.01 
+0.9995 
+0.083 ± 0.007 
+0.9963 
+ 
+EGNN-PFP 
+1.04 ± 0.06 
+0.9993 
+0.097 ± 0.003 
+0.9950 
+40drugs 
+EGNN-ACSF 
+5.85 ± 0.89 
+0.9362 
+8.403 ± 4.749 
+−676.55 
+ 
+EGNN-UMA 
+1.32 ± 0.07 
+0.9989 
+0.141 ± 0.003 
+0.9913 
+ 
+EGNN-MACE-OFF 
+1.71 ± 0.09 
+0.9981 
+0.168 ± 0.001 
+0.9830 
+ 
+EGNN-PFP 
+1.63 ± 0.03 
+0.9982 
+0.152 ± 0.007 
+0.9890 
+GDB 
+EGNN-ACSF 
+12.2 ± 6.0 
+0.7301 
+54.4 ± 40.7 
+−56788.61 
+ 
+EGNN-UMA 
+1.40 ± 0.02 
+0.9985 
+0.130 ± 0.004 
+0.9918 
+ 
+EGNN-MACE-OFF 
+1.65 ± 0.00 
+0.9979 
+0.139 ± 0.004 
+0.9905 
+ 
+EGNN-PFP 
+1.77 ± 0.02 
+0.9976 
+0.140 ± 0.005 
+0.9886 
+12drugs 
+EGNN-ACSF 
+18.8 ± 3.7 
+0.5995 
+85.0 ± 25.9 
+−11885.97 
+ 
+EGNN-UMA 
+2.06 ± 0.03 
+0.9970 
+0.264 ± 0.021 
+0.9822 
+ 
+EGNN-MACE-OFF 
+2.62 ± 0.21 
+0.9955 
+0.258 ± 0.016 
+0.9830 
+ 
+EGNN-PFP 
+3.25 ± 1.31 
+0.9419 
+0.259 ± 0.014 
+0.9794 
+
+
+ 
+37 
+Table S8. Per-molecule MAE (ppm) for NMRNet on the 17 large molecules. Values are 
+means ± sample standard deviations over the two training seeds. 
+Molecule (heavy atoms) 
+¹³C 
+¹H 
+Strychnine (25) 
+6.56 ± 0.17 
+0.299 ± 0.001 
+Nirmatrelvir (35) 
+2.77 ± 0.38 
+0.179 ± 0.002 
+Sotorasib (41) 
+5.77 ± 0.25 
+0.798 ± 0.040 
+Atorvastatin (41) 
+3.62 ± 0.06 
+0.446 ± 0.006 
+Erythromycin (51) 
+2.73 ± 0.21 
+0.257 ± 0.000 
+Paclitaxel (62) 
+3.53 ± 1.35 
+0.548 ± 0.000 
+4CzIPN (62) 
+5.42 ± 0.71 
+0.519 ± 0.018 
+Rapamycin (65) 
+2.58 ± 0.05 
+0.258 ± 0.019 
+β-Cyclodextrin (77) 
+3.69 ± 0.15 
+0.601 ± 0.003 
+Cucurbit[7]uril (84) 
+16.3 ± 0.4 
+1.41 ± 0.02 
+γ-Cyclodextrin (88) 
+3.01 ± 0.63 
+0.474 ± 0.005 
+Valinomycin (78) 
+6.62 ± 0.51 
+0.301 ± 0.015 
+Cyclosporin A (85) 
+10.4 ± 1.6 
+0.396 ± 0.014 
+Gramicidin A (136) 
+14.6 ± 2.8 
+0.986 ± 0.109 
+Zervamicin IIB (131) 
+11.6 ± 0.3 
+0.539 ± 0.010 
+Trichotoxin A50E (119) 
+10.0 ± 0.5 
+0.439 ± 0.062 
+Chrysospermin C (136) 
+11.0 ± 0.4 
+0.488 ± 0.017 
+
+
+ 
+38 
+Table S9. Per-molecule R² for ¹³C shielding in the 17 large molecules using the graph with distance cutoff rmax. Values are means over the two 
+training seeds. 
+Molecule (heavy atoms) 
+EGNN 
+eSEN 
+UMA 
+MACE-OFF 
+PFP 
+SOAP 
+ACSF 
+Strychnine (25) 
+−0.5329 
+0.9979 
+0.9940 
+0.9941 
+0.8669 
+0.8356 
+−1.1451 
+Nirmatrelvir (35) 
+−1.3803 
+0.9958 
+0.9963 
+0.9948 
+0.9673 
+0.9472 
+−0.1071 
+Sotorasib (41) 
+−0.3151 
+0.9913 
+0.9702 
+0.9748 
+0.9381 
+0.9117 
+0.0561 
+Atorvastatin (41) 
+−0.4446 
+0.9905 
+0.9652 
+0.9483 
+−45.68 
+0.9294 
+0.0168 
+Erythromycin (51) 
+−4.5442 
+0.9949 
+0.9714 
+0.9869 
+0.9923 
+0.9522 
+−1.2003 
+Paclitaxel (62) 
+−2.0038 
+0.9856 
+0.9711 
+0.9439 
+0.6701 
+0.8898 
+−5.6362 
+4CzIPN (62) 
+−15.33 
+0.6490 
+0.0086 
+−5.4609 
+−1.3213 
+−5.5641 
+−265.12 
+Rapamycin (65) 
+−2.0427 
+0.9934 
+0.9863 
+0.9865 
+0.9872 
+0.7397 
+−0.7102 
+β-Cyclodextrin (77) 
+−67.01 
+0.8375 
+0.6837 
+0.7070 
+0.6119 
+−1.0406 
+−93.42 
+Cucurbit[7]uril (84) 
+−2.6130 
+0.9779 
+0.9494 
+0.9414 
+−3.4898 
+0.9561 
+−130.06 
+γ-Cyclodextrin (88) 
+−66.86 
+0.8101 
+0.5568 
+0.7551 
+0.2685 
+−2.2836 
+−128.62 
+Valinomycin (78) 
+−1.9326 
+0.9971 
+0.9938 
+0.9928 
+0.9702 
+0.9651 
+−0.9240 
+Cyclosporin A (85) 
+−3.3512 
+0.9894 
+0.9803 
+0.9808 
+−0.1610 
+0.9298 
+−4.7385 
+Gramicidin A (136) 
+−2.1749 
+0.9898 
+0.9591 
+0.8501 
+0.6206 
+0.9399 
+−16.24 
+Zervamicin IIB (131) 
+−65.06 
+0.7750 
+0.8963 
+0.8427 
+0.6697 
+0.9463 
+−21.40 
+Trichotoxin A50E (119) 
+−55.13 
+0.6550 
+0.9390 
+0.8772 
+0.8797 
+0.9397 
+−14.58 
+Chrysospermin C (136) 
+−66.09 
+0.5469 
+0.9133 
+0.7999 
+0.8146 
+0.9401 
+−20.31 
+Numbers in parentheses are heavy-atom counts. EGNN denotes the baseline without an added descriptor. The other column headings identify the descriptor 
+added to EGNN. The highest R² for each molecule is indicated in bold font. 
+
+
+ 
+39 
+Table S10. MAE (ppm) for EGNN-eSEN and EGNN trained without the four geometric node features. Values for the QM9NMR test set and the 
+17 large molecules are given as means ± sample standard deviations over the two training seeds. 
+Set or molecule (heavy atoms) 
+eSEN, ¹³C 
+EGNN, ¹³C 
+eSEN, ¹H 
+EGNN, ¹H 
+QM9NMR test set 
+0.422 ± 0.004 
+0.583 ± 0.009 
+0.0339 ± 0.0016 
+0.0471 ± 0.0003 
+Strychnine (25) 
+1.69 ± 0.17 
+41.6 ± 0.2 
+0.382 ± 0.029 
+1.16 ± 0.18 
+Nirmatrelvir (35) 
+2.34 ± 0.05 
+82.4 ± 16.2 
+0.347 ± 0.043 
+0.824 ± 0.132 
+Sotorasib (41) 
+3.20 ± 0.12 
+47.3 ± 0.4 
+0.659 ± 0.021 
+1.85 ± 0.49 
+Atorvastatin (41) 
+3.28 ± 0.20 
+40.4 ± 2.8 
+0.987 ± 0.004 
+2.62 ± 0.46 
+Erythromycin (51) 
+4.56 ± 1.33 
+93.0 ± 12.8 
+0.424 ± 0.072 
+0.698 ± 0.213 
+Paclitaxel (62) 
+4.71 ± 0.21 
+50.8 ± 2.9 
+1.52 ± 0.08 
+2.34 ± 0.22 
+4CzIPN (62) 
+3.77 ± 0.10 
+25.0 ± 9.9 
+2.52 ± 0.07 
+3.99 ± 1.92 
+Rapamycin (65) 
+3.14 ± 0.28 
+80.2 ± 9.9 
+0.668 ± 0.050 
+0.981 ± 0.026 
+β-Cyclodextrin (77) 
+4.32 ± 0.03 
+78.2 ± 8.9 
+0.668 ± 0.291 
+1.67 ± 0.74 
+Cucurbit[7]uril (84) 
+7.82 ± 1.77 
+72.3 ± 18.1 
+0.531 ± 0.098 
+1.27 ± 0.58 
+γ-Cyclodextrin (88) 
+5.27 ± 0.96 
+78.1 ± 11.2 
+0.673 ± 0.337 
+1.78 ± 0.72 
+Valinomycin (78) 
+5.20 ± 1.82 
+87.7 ± 10.3 
+0.725 ± 0.229 
+0.921 ± 0.058 
+Cyclosporin A (85) 
+7.19 ± 0.90 
+89.3 ± 10.5 
+0.750 ± 0.226 
+1.14 ± 0.16 
+Gramicidin A (136) 
+8.47 ± 1.89 
+61.9 ± 3.6 
+1.96 ± 0.07 
+3.15 ± 0.85 
+Zervamicin IIB (131) 
+7.00 ± 1.07 
+71.5 ± 7.9 
+1.22 ± 0.02 
+1.73 ± 0.13 
+Trichotoxin A50E (119) 
+6.75 ± 1.60 
+83.7 ± 9.0 
+0.937 ± 0.050 
+1.16 ± 0.00 
+Chrysospermin C (136) 
+7.20 ± 1.64 
+71.4 ± 6.9 
+1.32 ± 0.03 
+1.60 ± 0.14 
+
+
+ 
+40 
+Table S11. Per-molecule R² for ¹H shielding in the 17 large molecules using the graph with distance cutoff rmax. Values are means over the two 
+training seeds. 
+Molecule (heavy atoms) 
+EGNN 
+eSEN 
+UMA 
+MACE-OFF 
+PFP 
+SOAP 
+ACSF 
+Strychnine (25) 
+0.6578 
+0.9680 
+0.9334 
+0.9600 
+0.9362 
+0.9428 
+−5.95 × 10⁵ 
+Nirmatrelvir (35) 
+0.3002 
+0.9566 
+0.9308 
+0.9058 
+0.8557 
+0.8758 
+−5.06 × 10⁴ 
+Sotorasib (41) 
+0.0651 
+0.9428 
+0.9106 
+0.9257 
+0.9566 
+−38.30 
+−1.34 × 10⁴ 
+Atorvastatin (41) 
+−0.0098 
+0.8863 
+0.8765 
+0.8876 
+0.8803 
+0.7075 
+−1.09 × 10⁵ 
+Erythromycin (51) 
+−0.0462 
+0.8249 
+0.7119 
+0.7875 
+−6.3324 
+0.1751 
+−4.32 × 10⁵ 
+Paclitaxel (62) 
+−0.4424 
+0.7478 
+0.6491 
+0.7704 
+−14.69 
+0.7760 
+−2.99 × 10⁵ 
+4CzIPN (62) 
+−48.11 
+−5.7436 
+−6.9983 
+−3.4055 
+−3.6448 
+−3.4368 
+−1.50 × 10⁸ 
+Rapamycin (65) 
+−0.5158 
+0.7451 
+0.5274 
+0.2450 
+−13.64 
+0.5024 
+−1.36 × 10⁶ 
+β-Cyclodextrin (77) 
+−0.6115 
+0.8096 
+0.1378 
+0.7675 
+−304.86 
+0.3786 
+−4.20 × 10⁵ 
+Cucurbit[7]uril (84) 
+−2.7396 
+0.0223 
+−0.6967 
+−26.28 
+−6.7060 
+−0.8155 
+−2.58 × 10⁶ 
+γ-Cyclodextrin (88) 
+−1.3214 
+0.7464 
+−0.2511 
+0.6603 
+−362.52 
+0.2718 
+−3.71 × 10⁵ 
+Valinomycin (78) 
+−0.0972 
+0.8801 
+0.8103 
+0.8267 
+−107.88 
+0.5486 
+−5.92 × 10⁵ 
+Cyclosporin A (85) 
+−0.5696 
+0.8454 
+0.5886 
+0.6896 
+−41.31 
+−0.4463 
+−1.57 × 10⁶ 
+Gramicidin A (136) 
+−0.4862 
+0.5847 
+0.4653 
+0.6791 
+−395.93 
+−0.5620 
+−1.01 × 10⁶ 
+Zervamicin IIB (131) 
+−1.4698 
+0.7899 
+0.0755 
+0.5094 
+−1.26 × 10³ 
+0.5822 
+−2.89 × 10⁶ 
+Trichotoxin A50E (119) 
+−3.6666 
+0.8256 
+−0.1097 
+0.4664 
+−1.74 × 10³ 
+0.5574 
+−6.37 × 10⁶ 
+Chrysospermin C (136) 
+−2.9626 
+0.7842 
+−0.0263 
+0.5113 
+−1.50 × 10³ 
+0.6252 
+−4.07 × 10⁶ 
+Numbers in parentheses are heavy-atom counts. EGNN denotes the baseline without an added descriptor. The other column headings identify the descriptor 
+added to EGNN. The highest R² for each molecule is indicated in bold font. 
+
+
+ 
+41 
+Table S12. Fractions of carbon and hydrogen atoms in the 17 large molecules with at least 
+one descriptor component outside its training range. 
+Descriptor 
+C atoms 
+H atoms 
+SOAP 
+0.0077 
+0.0963 
+ACSF 
+0.8595 
+0.6633 
+The minimum and maximum of each descriptor component were determined separately for each 
+element from all atoms in the ¹³C model’s QM9NMR training set. For each element in the 17 large 
+molecules, the number of atoms with at least one component outside this range was divided by the 
+total number of atoms of that element. The SOAP components were evaluated after principal 
+component analysis and the ACSF components after standardization. 
+ 

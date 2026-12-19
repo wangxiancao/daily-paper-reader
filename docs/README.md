@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-16 ~ 2026-12-15</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-10 ~ 2026-12-19</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 32 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 23 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>32</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>6</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>17</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 09:55:31 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-19 00:48:20 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本期共速读 32 篇论文，主题集中在机器学习原子间势与等变神经网络方向。最值得关注的是满分 10.0 的《Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials》和《Distance-Dependent Angular Resolution for Equivariant Interatomic Potentials》，二者都指向用更贴合物理约束的等变结构提升原子势建模精度。普通读者可先读这两篇的摘要，理解“等变 + 物理先验”这一主线，再按需补看 9.0 分的《Efficient Machine Learning Interatomic Potentials》，了解效率路线。</p>
+<p>12月10–19日共筛选23篇机器学习势与电子结构论文，精读6篇、速读17篇，主题集中在ML势函数与电子结构建模。</p>
+<p>最值得看的是满分10分的CatHamIP：它把机器学习原子间势与电子哈密顿量统一到一个模型里做多相催化，另有9分的自旋相关角项嵌入式原子势用于磁结构相变。</p>
+<p>普通读者建议先从CatHamIP入手，留意“势函数+电子结构”联合建模与数据高效构建ML势这两条主线。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -78,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">0 篇</strong>
+    <strong class="dpr-home-dashboard-count">6 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="CatHamIP: A Unified Machine Learning Interatomic Potential and Electronic Hamiltonian Model for Heterogeneous Catalysis">CatHamIP: A Unified Machine Learning Interatomic Potential and Electronic Hamiltonian Model for Heterogeneous Catalysis</span></li><li><span class="dpr-home-dashboard-paper-title" title="A machine-learned embedded-atom potential with spin-dependent angular terms for magnetostructural transformations">A machine-learned embedded-atom potential with spin-dependent angular terms for magnetostructural transformations</span></li><li><span class="dpr-home-dashboard-paper-title" title="Tunable Unbound Clouds for Interatomic Potentials">Tunable Unbound Clouds for Interatomic Potentials</span></li></ul>
   </div>
-
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-building <strong>6</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -91,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">32 篇</strong>
+    <strong class="dpr-home-dashboard-count">17 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials">Force-Field-Aligned Equivariant Path Complex Neural Networks for Learning Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Distance-Dependent Angular Resolution for Equivariant Interatomic Potentials">Distance-Dependent Angular Resolution for Equivariant Interatomic Potentials</span></li><li><span class="dpr-home-dashboard-paper-title" title="Efficient Machine Learning Interatomic Potentials">Efficient Machine Learning Interatomic Potentials</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PILAR: Potential-Informed Local Atomic Representations for Constant-Potential Machine- Learning Force Fields">PILAR: Potential-Informed Local Atomic Representations for Constant-Potential Machine- Learning Force Fields</span></li><li><span class="dpr-home-dashboard-paper-title" title="Electronic Structure from Machine-Learned Energy Functionals">Electronic Structure from Machine-Learned Energy Functionals</span></li><li><span class="dpr-home-dashboard-paper-title" title="Data-Efficient Construction of Material-Specific Machine-Learning Interatomic Potentials from Ab Initio Molecular Dynamics Trajectories">Data-Efficient Construction of Material-Specific Machine-Learning Interatomic Potentials from Ab Initio Molecular Dynamics Trajectories</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-building <strong>29</strong></span><span class="dpr-home-dashboard-tag">ml-excited <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ml-building <strong>12</strong></span><span class="dpr-home-dashboard-tag">ml-excited <strong>3</strong></span><span class="dpr-home-dashboard-tag">ml-qm-mm <strong>2</strong></span></div>
 </section>
 </div>
 

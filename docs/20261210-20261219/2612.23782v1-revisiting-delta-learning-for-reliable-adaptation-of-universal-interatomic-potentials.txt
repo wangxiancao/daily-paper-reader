@@ -1,0 +1,2819 @@
+Revisiting delta-learning for reliable adaptation of
+universal interatomic potentials
+Wenwen Li1*, Nontawat Charoenphakdee1, Yuta Tsuboi1,
+So Takamoto1
+1*Preferred Networks, Tokyo, Japan.
+*Corresponding author(s). E-mail(s): wenwenli@preferred.jp;
+Abstract
+Adapting universal machine-learned interatomic potentials requires both accu-
+rate predictions and reliable behavior in atomistic simulations. Here we
+revisit delta-learning as a simple adaptation strategy, adding an independent,
+lightweight moment tensor correction to a frozen pretrained MACE potential.
+We compare this approach with five fine-tuning strategies through benchmarks
+spanning the thermodynamic and transport properties of liquid water, defect
+and dislocation behavior in tungsten, and equations of state and phase transi-
+tions in silica. Delta-learning achieves competitive accuracy across these diverse
+applications. Both delta-learning and replay-based fine-tuning successfully com-
+plete all tested calculations, whereas the other strategies exhibit instabilities or
+convergence difficulties in some simulation settings despite improved held-out
+prediction errors. Analysis of failure pathways further shows that delta-learning
+can retain the base model’s physically reasonable energy response beyond the
+adaptation data. These results establish lightweight delta-learning as a strong
+practical baseline that combines predictive accuracy with simulation reliability
+without requiring pretraining-data replay. They also demonstrate the impor-
+tance of evaluating adapted potentials through application-level properties and
+simulation outcomes, alongside held-out errors.
+Universal machine-learned interatomic potentials (uMLIPs), including the MACE-
+MP family[1,2], CHGNet[3], and subsequent models[4,5], provide broadly applicable
+energy and force predictions without system-specific training. Their accuracy, how-
+ever, remains limited by the coverage and fidelity of their reference data. Limited
+coverage can compromise predictions for defects and dislocations[6,7], while approxi-
+mations in the reference electronic-structure method can affect liquid properties and
+1
+arXiv:2612.23782v1  [cond-mat.mtrl-sci]  15 Dec 2026
+
+
+polymorph energetics[8–10]. Application-specific adaptation is therefore often needed
+to achieve the accuracy required for the observable of interest.
+Fine-tuning is a widely used route for adapting uMLIPs, in which the pretrained
+model’s weights are updated using application-specific reference data[11,12]. This can
+involve updating all parameters or freezing selected layers while optimizing the remain-
+ing weights. Other strategies, such as replay, incorporate pretraining data alongside
+the target data to help retain previously learned behavior[11]. These approaches seek
+to use the knowledge encoded in the pretrained model while adjusting its predictions
+to the target application.
+An alternative is ∆-learning, which keeps the pretrained potential fixed and trains
+an additional model to predict the difference between its predictions and the target
+reference data[13]. Adaptation is thus achieved through an additive correction, without
+updating the pretrained model’s weights or requiring pretraining-data replay. Despite
+its conceptual simplicity, ∆-learning remains less extensively explored than fine-tuning
+for adapting universal interatomic potentials[11,12,14]. This motivates revisiting its
+potential as a practical route to accurate and reliable atomistic simulations.
+Several fine-tuning strategies have been developed for adapting universal inter-
+atomic potentials, including partial layer freezing, pretraining-data replay, and
+regularization toward pretrained weights, with demonstrated benefits for predictive
+accuracy and data efficiency[11,12,15]. Grandel et al. compared fine-tuning strategies
+across multiple materials, examining phonons, thermodynamic and elastic properties,
+and potential-energy surfaces associated with phase transitions, thereby extending the
+physical validation of these approaches[16]. In a direct comparison of fine-tuning and
+∆-learning, Radova et al. found that frozen transfer learning achieved higher predic-
+tive accuracy than the small residual models tested on Cu–H[12]. These studies provide
+valuable guidance for selecting adaptation methods, while also showing that compar-
+ative conclusions must be interpreted in the context of the models, target systems,
+and evaluation criteria considered.
+Whether rankings based on predictive accuracy also hold in practical simulations
+remains to be established. Low held-out errors do not by themselves demonstrate that
+an adapted model will sustain stable dynamics or converge reliably in structural and
+transition-path optimization. Previous work has also found that layer freezing and
+replay do not always prevent forgetting under particular adaptation conditions[17].
+These observations motivate direct comparisons of ∆-learning and multiple fine-tuning
+strategies using common target-data splits and simulation protocols, with both prop-
+erty accuracy and calculation reliability assessed. A central question is whether an
+independent, lightweight residual correction can meet both requirements across dif-
+ferent materials and simulation tasks without pretraining-data replay. This question
+motivates our reassessment of ∆-learning.
+Here, we use a lightweight moment tensor potential (MTP) as an independent
+correction model to learn the difference between target reference data and the predic-
+tions of a frozen pretrained MACE potential. We compare this ∆-learning approach
+with five fine-tuning strategies: updating all parameters (Full), updating selected
+network layers (Half), updating only the readouts (Head), incorporating pretraining-
+data replay (Replay), and regularizing parameter deviations from pretrained weights
+2
+
+
+(L2-SP). The Results first compare held-out energy, force and stress accuracy, then
+examine the thermodynamic and transport properties of liquid water, defect and dis-
+location behavior in tungsten, and equations of state and phase transitions in silica,
+assessing both predictive accuracy and the stability and convergence of practical calcu-
+lations. Finally, we examine cases of simulation instability using energy responses and
+patterns of parameter changes to investigate why some fine-tuning strategies become
+unstable.
+Results
+Benchmark systems and adaptation strategies
+We benchmark liquid water, tungsten, and silica through their thermodynamic and
+transport properties, defect and dislocation behavior, and equations of state and phase
+transitions, respectively. Together, these systems span hydrogen-bonded liquids, met-
+als, and covalent network materials, as well as dynamics, structural optimization,
+and phase-transition calculations. Adaptation data are drawn from published MB-pol
+water datasets[18–21], PBE datasets for tungsten defects and dislocations[22,23], and a
+SCAN silica dataset[8] (Table 1).
+We compare the MTP-based ∆-model with five fine-tuning strategies, denoted
+FT-full, FT-half, FT-head, FT-replay, and FT-L2SP (Fig. 1; Table 1). All routes
+share the same application-specific training and hold-out splits; FT-replay additionally
+uses 1,000 pretraining configurations. For FT-L2SP, regularization coefficients are
+calibrated against the parameter displacement and task loss of a converged Full model,
+and multiple constraint strengths are tested. Definitions of the adaptation strategies
+and training procedures are given in Methods.
+The benchmark comprises 44 adapted models: 18 for water, 13 for tungsten, and 13
+for silica. Multiple models within a strategy correspond to different learning rates or,
+for FT-L2SP, regularization coefficients. Table 1 summarizes the model configurations
+and hyperparameter grids, with model-level details in Supplementary Tables S1–S3.
+We evaluate held-out energy, force and stress errors, physical properties, and the
+stability and convergence of practical calculations (Fig. 2 and Table 2).
+Held-out energy, force, and stress accuracy
+Adaptation substantially reduces held-out prediction errors across the benchmark,
+although the magnitude of improvement varies with the material, property, and hyper-
+parameter setting (Fig. 2a–c). Most adapted models improve energy, force, and stress
+predictions relative to the base potentials, while some FT-head settings retain large
+errors or exceed the base-model error. Force-error reductions are smaller for disor-
+dered silica than for the other evaluation subsets. Figure 2 shows all tested settings
+rather than only the best-performing model from each method.
+The overall errors reveal clear differences between adaptation strategies (Fig. 2d–f).
+We average the normalized errors for water, tungsten, and silica, giving each material
+the same weight. All methods except FT-head reduce the mean normalized energy,
+3
+
+
+Fig. 1 ∆-learning and fine-tuning strategies. ∆-learning adds an MTP correction to a frozen
+MACE potential, with composition-dependent energy alignment. Fine-tuning updates the dark-
+shaded network blocks. Each interaction layer includes its product block. Replay adds a source-data
+head, and L2-SP anchors weights to their pretrained values. Hyperparameter grids are listed in
+Table 1.
+force, and stress RMSEs to approximately 20% of the corresponding base-model val-
+ues or less. FT-replay achieves the lowest overall energy and force errors, while FT-full
+gives the lowest stress error. The ∆-model reduces these three errors to 13.7%, 20.0%,
+and 16.1% of the base-model values, respectively, but remains less accurate overall
+than Full and Replay. These differences are consistent with restrictions on adaptation
+flexibility: FT-head updates only the readouts, while a larger L2-SP coefficient more
+strongly penalizes deviations from the pretrained weights. The lightweight MTP cor-
+rection likewise has limited model capacity, which may contribute to the ∆-model’s
+higher held-out errors relative to Full and Replay.
+∆-learning substantially reduces prediction errors, although Full and Replay
+achieve lower overall errors. We next compare the methods in simulations of
+water, tungsten, and silica, examining physical properties, simulation stability, and
+convergence.
+Water: liquid properties and dynamical stability
+The unadapted MACE-MPA-0 model remains dynamically stable, but its liquid-water
+density is about 8% below experiment, its local structure is overordered, and its dif-
+fusion coefficient is nearly two orders of magnitude too low (Fig. 3). We adapt the
+models using MB-pol reference data[18–21] and evaluate density, radial distribution
+functions, and diffusion coefficients. These properties are not fitted directly during
+training and test whether improved energy, force, and stress predictions lead to a more
+accurate description of liquid water.
+In 150-ps NPT simulations at 300 K and 1 atm, the base model, the ∆-model,
+and all three Replay settings complete the calculations. Only one Full and one Head
+setting complete the simulations, while all Half and L2-SP settings become unstable;
+12 of the 17 fine-tuned models do not complete the simulations (Supplementary Table
+4
+
+
+Table 1 Training background and model configurations. (A) Pretrained models, pretraining
+corpora and target datasets; counts refer to atomic configurations. (B) Trainable components and
+learning-rate grids. Each listed learning rate is evaluated; L2-SP crosses these rates with the penalty
+coefficients below. The pretrained models are used as distributed [1,2]. MPTrj denotes Materials
+Project trajectories; sAlex is a subsampled Alexandria dataset. W combines radiation-damage and
+dislocation datasets: training counts are 3,186 + 85 and hold-out counts 563 + 15. Replay
+additionally uses 1,000 MPTrj configurations. L2-SP uses λ = {3×10−7, 3×10−6, 3×10−5} for water,
+{10−5, 10−3} for W and {3×10−7, 3×10−5} for SiO2. Further training details are given in Methods.
+A | Pretrained models and target datasets
+Water
+W
+SiO2
+Pretrained model
+MACE-MPA-0
+medium
+MACE-MP-0
+medium
+MACE-MPA-0
+medium
+Pretraining data
+MPTrj + sAlex
+MPTrj
+MPTrj + sAlex
+Adaptation reference
+MB-pol[21]
+DFT-PBE[22,23]
+DFT-SCAN[8]
+Training frames
+115
+3,271
+2,613
+Hold-out frames
+28
+578
+461
+B | Trainable components and learning-rate grids
+Updated
+component
+Water η
+W η
+SiO2 η
+∆
+MTP correction;
+base frozen
+—
+—
+—
+Full
+All parameters
+10−5, 10−4, 10−3
+10−4, 10−3
+10−4, 10−3
+Half
+Last layer +
+readouts
+10−4, 10−3
+10−4, 10−3
+10−4, 10−3
+Head
+Readouts only
+10−4, 10−3, 10−2
+10−3, 10−2
+10−3, 10−2
+Replay
+All + replay head
+10−5, 10−4, 10−3
+10−4, 10−3
+10−4, 10−3
+L2-SP
+All; with weight
+penalty λ
+10−4, 10−3
+(λ: 3×10−7 /
+3×10−6 / 3×10−5
+)
+10−4, 10−3
+(λ: 10−5 / 10−3 )
+10−4, 10−3
+(λ: 3×10−7 /
+3×10−5 )
+Number of adapted models
+18
+13
+13
+S4). The instability takes the form of sustained expansion of the simulation cell. All
+L2-SP settings have held-out stress RMSEs of 0.024–0.046 GPa, lower than Replay’s
+0.078–0.079 GPa, yet all become unstable while every Replay setting completes the
+simulation. This shows that held-out predictive accuracy does not directly indicate
+stability in practical simulations.
+Among models that complete the NPT simulations, the ∆-model gives a mean
+density of 0.9976 ± 0.0018 g cm−3, consistent with the experimental value of 0.997 g
+cm−3, and its oxygen–oxygen radial distribution function agrees well with experiment
+(Fig. 3a,b). All three Replay settings overestimate density by approximately 4%, with
+little dependence on learning rate. The stable Full model gives 0.9746 g cm−3, about
+5
+
+
+Fig. 2 Held-out prediction errors and overall accuracy across adaptation strategies. a–c,
+Force, energy and stress RMSEs for five evaluation subsets; energy errors are per atom after removal
+of a constant energy offset. Colors and markers identify the methods consistently across Figures
+2, 4 and 5: Base, grey circles; ∆-model, blue diamonds; Full, orange circles; Head, pink downward
+triangles; Half, gold squares; Replay, green filled pluses; L2-SP small, light-purple crosses; and L2-
+SP large, dark-purple filled crosses. Horizontal offsets separate settings within each method. L2-SP
+large uses the largest λ tested for each material; L2-SP small pools the remaining λ values. d–f,
+Overall energy, force and stress errors, respectively. Each RMSE is normalized by the corresponding
+base-model error, averaged over settings within each method, then equally over subsets within each
+material, and finally equally over water, tungsten and silica. Bars show these equal-material means;
+the dashed line denotes the base-model value of 1. Lower values indicate smaller errors. None of the
+15 tungsten dislocation frames has a virial label, so stress cannot be evaluated for this subset; the
+tungsten stress contribution uses defects only. Panels a–c use logarithmic axes and d–f use linear axes.
+Settings are hyperparameter variations, not independent statistical replicates. Model-level values are
+listed in Supplementary Tables S1–S3.
+2% below experiment, while the Head model is approximately 12% underdense, a
+larger deviation than that of the base model.
+In NVT simulations at the experimental density, all adapted models that pass the
+NPT test give diffusion coefficients of the same order as experiment, ranging from
+1.69 to 2.44 × 10−9 m2 s−1 compared with the experimental value of 2.41 × 10−9 m2
+6
+
+
+Fig. 3 Liquid-water density, structure, and diffusion. a, NPT density at 300 K and 1 atm;
+the horizontal reference denotes experiment. b, Oxygen–oxygen pair distributions at each model’s
+NPT equilibrium density, compared with neutron diffraction at 298 K [24]. c, Oxygen mean-square
+displacement at the common experimental density; shading marks the diffusion-fitting window, inset
+values are uncorrected diffusion coefficients (10−9 m2 s−1), and the reference line is 6Dt using exper-
+imental D [25]. The curves show Base and the adapted models that completed NPT, including all
+three FT-replay settings. Averaging and fitting procedures are given in Methods.
+s−1 [25] (Fig. 3c). The ∆-model gives 1.69 × 10−9 m2 s−1, below experiment; finite-size
+effects may contribute to this underestimate[26]. These calculations compare transport
+at a common density. Both ∆-learning and Replay maintain NPT stability, but ∆-
+learning predicts the equilibrium density more accurately; at a common density, the
+other stable adapted models also substantially improve diffusion predictions.
+Tungsten: defect properties and dislocation pathways
+Tungsten tests whether adaptation improves both defect properties and dislocation
+motion. The ∆-model and most fine-tuning strategies reduce errors in elastic con-
+stants, point-defect formation energies, and unstable stacking-fault energies, whereas
+Head retains substantial underestimation of self-interstitial and stacking-fault ener-
+gies (Fig. 4; Supplementary Tables S5 and S6). The closest agreement depends on
+the property, with no adaptation strategy consistently outperforming the others. All
+adapted models also complete the 300 eV NVE collision-cascade test, with total-
+energy changes no greater than 0.08 meV/atom, compared with an energy loss of
+52.3 meV/atom for Base (Supplementary Section S3). Adaptation therefore improves
+energy conservation under the tested collision and integration conditions, although
+this alone does not establish the accuracy of the trajectories or defect products.
+Dislocation motion depends on the relative energies of core configurations and the
+paths connecting neighbouring stable positions. Easy, hard, and split cores have differ-
+ent local atomic arrangements (Fig. 5b–d), so reproducing a plausible core structure is
+only one part of this test. All models retain the compact easy core as a local minimum,
+but the Base glide profile falls below it and relaxation leads to a split core. Its compact
+7
+
+
+Fig. 4 Conventional static properties of tungsten after adaptation. Signed relative devi-
+ations from DFT for a, elastic constants; b, vacancy and self-interstitial formation energies; and
+c, unstable stacking-fault energies. Elastic references are C11 = 522, C12 = 195, and C44 = 148
+GPa [22]. The vacancy reference is the midpoint, 3.29 eV, of the 3.22–3.36 eV range in ref. [22]. Self-
+interstitial reference ranges are 9.55–10.44, 9.84–10.82, and 11.49–12.87 eV for ⟨111⟩, ⟨110⟩, and ⟨100⟩,
+respectively [27–29]; relaxed stacking-fault ranges are 1.63–1.70 and 1.75–1.88 J m−2 for {110} and
+{112} [30–33]. Range midpoints define zero deviation; grey bands show the published ranges, not sta-
+tistical uncertainties. Method colors and markers follow Figure 2, with L2-SP small and large denoting
+λ = 10−5 and 10−3 for tungsten. Each point is one tested hyperparameter setting. Model values are
+listed in Supplementary Tables S5 and S6.
+easy core is therefore metastable within the explored configurations, and the resulting
+profile cannot be interpreted as a Peierls barrier between ground-state cores. The ∆-
+model gives a converged migration path with a barrier of 103.5 meV/b. All fine-tuning
+strategies except Head also yield converged paths, with barriers of 62.9–80.6 meV/b
+(Fig. 5a; Supplementary Table S7). These values lie within or close to the 70–105
+meV/b literature interval compiled by Wang et al.[29], who also obtained 89 meV/b
+by DFT. Ventelon et al. reported approximately 70 and 90 meV/b using two DFT
+implementations[34]. Comparison with this interval does not establish a clear accuracy
+ranking between the adaptation routes. Neither Head setting yields a converged path,
+after 621 and 1,200 steps, respectively. These difficulties may reflect spurious corruga-
+tion of the potential-energy surface along dislocation glide, although non-convergence
+alone cannot distinguish this from sensitivity to path initialization or optimization set-
+tings. Thus, successful core relaxation and improved energy conservation in collision
+dynamics do not guarantee a well-described migration path.
+Similar migration barriers can nevertheless accompany different errors in core ener-
+getics. We therefore compare the hard–easy energy difference, ∆Eh−e, obtained from
+separate relaxations of the two core configurations. This probes an additional part
+of the core-energy landscape rather than the migration barrier itself. The ∆-model
+gives 132 meV/b, only 2.3% above the DFT reference of 129 meV/b[35] (Fig. 5e).
+Full, Replay, and Half give 145–171, 195, and 211–218 meV/b, respectively, despite
+their reasonable Peierls barriers. The two Half settings have absolute errors of 82
+and 89 meV/b, exceeding the Base error of 77 meV/b; the Base comparison refers to
+the specified easy and hard configurations, with the easy core remaining metastable.
+Fine-tuning accuracy also depends on the setting: one L2-SP model gives 130 meV/b,
+8
+
+
+Fig. 5 Screw-dislocation structures, migration paths, and energetics in tungsten. a, Glide
+energy profiles between adjacent easy-core positions, with curve styles identified in the panel legend;
+the shaded band marks the 70–105 meV/b DFT literature interval compiled by Wang et al. [29]. The
+base profile falls below the compact easy core, and neither Head setting gives a converged band. b–d,
+Differential-displacement maps illustrating easy, split, and hard cores, respectively. The easy and split
+examples are from the base model; the hard-core example is from the ∆-model. Circles show atomic
+columns in three successive (111) layers, and arrows show relative displacement along the dislocation
+line. These examples illustrate core types rather than a same-model comparison. e, Hard–easy core
+energy differences. f, Line tensions. g, Zero-stress kink-pair formation enthalpies derived from each
+model’s own line tension and Peierls profile. Panels e–g use the cylinder results in Supplementary
+Table S7; quadrupole calculations are retained as a geometry check in SI. The dashed line in e is
+the direct DFT reference, 129 meV/b [35]. Dashed lines in f and g are DFT-parameterized model
+references, 3.89 eV/Å and 1.54 eV [36]; the dash-dotted line in g marks the approximate kink-pair
+formation enthalpy of 2.1 eV inferred from low-stress flow measurements [37]. The Base value marked
+‡ in e compares the specified core configurations; its compact easy core is metastable. Each point in
+e–g is one tested setting, with colors and markers following Figure 2. L2-SP small and large use λ =
+10−5 and 10−3. n/a denotes an unavailable or unassigned value.
+whereas both Head models underestimate the energy difference. When absolute rela-
+tive errors are averaged over all tested settings within each strategy, only ∆-learning
+falls below 10%. Full and Replay have lower energy and force errors than the ∆-model
+on the tungsten defect hold-out set, yet neither reproduces ∆Eh−e as accurately. Held-
+out accuracy therefore does not directly determine the ranking for this dislocation
+property.
+Line tension and zero-stress kink-pair formation enthalpy extend the comparison
+from straight cores to dislocation bending and local advance (Fig. 5f,g). Line tension
+measures the energetic cost of bending the line, while kink-pair formation allows a
+segment to advance to a neighbouring glide position. All adapted models overestimate
+the DFT-parameterized line-tension reference of 3.89 eV/Å[36]: the ∆-model gives 5.32
+eV/Å and fine-tuned models give 4.98–6.72 eV/Å. The available kink-pair formation
+enthalpies span 1.51–1.82 eV, including 1.69 eV for the ∆-model, compared with the
+DFT-parameterized reference of 1.54 eV[36]. These enthalpies are calculated using
+9
+
+
+each model’s own line tension and Peierls profile, so agreement in the derived quantity
+does not establish that both inputs are accurate. The shared line-tension overestimate
+shows that improvements for straight dislocations do not fully extend to line bending.
+The lightweight ∆correction thus improves conventional defect properties and
+gives both a reasonable migration barrier and an accurate hard–easy energy differ-
+ence. Most fine-tuning strategies also recover reasonable barriers, but their accuracy
+for other core configurations varies substantially, and Half worsens the hard–easy
+energy difference relative to Base. Together with the line-tension error shared by all
+adapted models, these results show why adaptation must be assessed through several
+application-level properties rather than a single barrier or held-out error.
+Silica: equations of state and phase transitions
+Silica tests whether adaptation captures the relative energies of polymorphs and their
+phase transitions. These polymorphs differ substantially in density, yet their energy
+differences are often only tens of meV per atom, so small energy errors can change
+their predicted relative stability. Using SCAN data as the reference[8], we compare
+the energy–volume relations of five polymorphs, followed by pressure-induced solid–
+solid transitions and the quartz α–β transition. These tests extend the assessment
+from energies and forces of individual configurations to equilibrium properties and
+finite-temperature phase behaviour.
+Most adapted models improve the polymorph energy–volume relations, but not
+all recover the correct relative-energy ordering (Fig. 6a–e). Base places α-cristobalite
+and tridymite below α-quartz in energy, incorrectly predicting their relative stability.
+Comparing the lowest sampled energy of each phase, Full, Replay and the ∆-model
+reproduce the SCAN ordering of all five polymorphs. Both Head settings, and one
+setting each of Half and L2-SP, fail to recover the complete ordering (Table 2). Among
+settings with valid equation-of-state (EOS) fits, Replay gives the smallest mean errors
+in equilibrium volume, relative minimum energy and bulk modulus (Fig. 6g–i). ∆-
+learning also recovers the relative energies well, although its bulk-modulus error is
+larger than that of most fine-tuning strategies. Quantitative EOS errors include only
+valid fits; relative-energy ordering is assessed separately (Supplementary Tables S8,
+S11 and S12).
+Improved predictions near equilibrium do not eliminate anomalous responses under
+compression. Half at η = 10−3 exhibits an anomalous energy drop in compressed
+stishovite: at approximately 6.04 Å3/atom, its energy falls to −150.3 eV/atom relative
+to its α-quartz minimum (Fig. 6f). Analysis of the relaxation trajectory shows that
+the structure evolves into an unphysical configuration. We examine this structural
+collapse and the associated energy response in the Discussion.
+Adaptation substantially reduces the pressure bias of the solid–solid phase
+boundaries obtained from quasi-harmonic free-energy crossings (Fig. 7a–c). Over
+the reference temperatures considered, Base overestimates the quartz–coesite and
+coesite–stishovite transition pressures by approximately 2 GPa on average relative
+to the experimental quartz–coesite points of Bohlen and Boettcher and the adopted
+thermodynamic reference for coesite–stishovite[38,39]. ∆-learning reduces the mean
+10
+
+
+Fig. 6 Silica equations of state and an anomalous response under compression. a–e,
+Energy–volume curves for α-quartz, coesite, stishovite, α-cristobalite and tridymite. All energies in
+a–f are relative to the minimum energy of α-quartz for the same model; SCAN energies use the SCAN
+α-quartz minimum. Black lines show the SCAN reference, with circles marking directly extracted
+reference points; interpolated or partly obscured reference entries are included in the connecting lines
+only. Colors identify adaptation strategies consistently with Figures 2, 4 and 5. Solid and dashed
+curves denote the lower and higher learning rates within each strategy (Head: 10−3 and 10−2; other
+fine-tuning strategies: 10−4 and 10−3). L2-SP small and large denote λ = 3×10−7 and 3×10−5. f,
+Compressed-stishovite results for Half at η = 10−3, including the anomalous point at 6.04 Å3/atom
+and −150.3 eV/atom. Panel f uses eV/atom, whereas a–e use meV/atom. Lines connect discrete data
+points and do not resolve the precise onset of collapse. g–i, Mean absolute errors of equilibrium
+volume, relative minimum energy and bulk modulus from Supplementary Table S8. Points show valid
+individual settings; short horizontal lines show their strategy means. Relative-energy errors exclude
+α-quartz. Counts below method names indicate valid/total settings. Base and Head at η = 10−3 have
+fitted minima outside the sampled windows, and Half at η = 10−3 has a failed compressed-stishovite
+relaxation; these settings are excluded from the means. †, Approximate Base diagnostic-fit errors
+(≈0.9 Å3/atom, ≈30 meV/atom and ≈13 GPa), shown as annotations only; they do not represent
+valid EOS scores.
+coesite–stishovite bias to approximately +0.11 GPa, but retains a systematic under-
+estimate of approximately −0.63 GPa for quartz–coesite; Full and Replay give smaller
+mean biases for the latter boundary. Some fine-tuning strategies show substantial
+variation between parameter settings, indicating that phase-boundary predictions
+11
+
+
+Fig. 7 Silica phase boundaries and method-level comparison of phase-transition pre-
+dictions. a, Quartz–coesite and coesite–stishovite boundaries from quasi-harmonic Gibbs free
+energies for all fourteen models. Open squares show the quartz–coesite measurements of Bohlen and
+Boettcher [38]. Black dashed segments show the adopted linear approximations to the thermodynamic
+boundaries of Akaogi et al. [39]. Model curves use the 0.025 GPa pressure-grid values, sampled every
+50 K, without smoothing. Solid and dashed model curves indicate the lower and higher learning rates
+within each strategy. b,c, Mean signed pressure deviations for quartz–coesite and coesite–stishovite,
+respectively, with positive values indicating overprediction. Each model’s deviation is first averaged
+over reference temperatures, then equally over settings within each method. Quartz–coesite uses
+eight experimental temperatures over 623–1273 K, with model pressures interpolated in temperature;
+coesite–stishovite uses eleven temperatures at 50 K intervals over 700–1200 K against the adopted
+thermodynamic reference line. Dashed vertical lines denote zero deviation. d, Mean quartz α–β tran-
+sition temperatures across settings; the dashed line marks the approximate experimental transition
+temperature of 846 K [40]. In b–d, symbols denote method means and horizontal whiskers span the
+minimum and maximum setting values, not confidence intervals or fit standard errors. No range is
+drawn for a single setting or coincident values. No α–β transition is observed for Base over the sim-
+ulated temperature range. Colors and markers follow Figures 2, 4–6; L2-SP small and large use λ =
+3×10−7 and 3×10−5. All thirteen adapted models are included. Supplementary Table S9 lists each
+setting’s pressure deviations, absolute errors and Tc with its 1σ Landau-fit standard error; these fit
+errors are not included in the whiskers shown here. The Base quartz–coesite boundary and associated
+deviations are diagnostic: Base quartz has imaginary phonon modes omitted from the thermodynamic
+sums. Adapted-model phase boundaries remain subject to completion of phonon-stability checks (Sup-
+plementary Section S4).
+also depend on the adaptation settings. The Base quartz–coesite result is diag-
+nostic because imaginary quartz modes were omitted from its QHA free energy;
+phonon-stability checks for the adapted models remain incomplete (Methods and
+Supplementary Section S4).
+The quartz α–β transition provides a further test of finite-temperature struc-
+tural changes (Fig. 7d). Base shows no observable α–β transition over the simulated
+temperature range, whereas all adapted models exhibit transition signatures from
+which transition temperatures can be fitted. The fitted central values span 708–879
+K, compared with the approximate experimental transition temperature of 846 K[40].
+∆-learning gives 787 ± 82 K, where the uncertainty is the 1σ fit standard error.
+Variation between settings and the fit uncertainties do not establish a consistently
+more accurate adaptation route for this test (Supplementary Table S9). Most adapted
+models improve silica equilibrium properties and phase-transition predictions, but
+12
+
+
+some settings retain incorrect relative-energy ordering or develop anomalous energy
+drops under strong compression. These results show why average errors should be
+complemented by checks of relative phase stability and structural response.
+Discussion
+Predictive accuracy after adaptation and reliability in practical simulations need to be
+assessed separately (Table 2). ∆-learning and several fine-tuning strategies improve
+target properties, but low held-out errors do not guarantee correct relative-energy
+ordering or physically reasonable structural responses during simulation. Across the
+tested tasks, ∆-learning and Replay avoid the anomalous behaviour that invalidates
+calculations, whereas some settings of the other strategies exhibit unphysical expan-
+sion, local structural collapse or difficulties in path optimization. Beyond comparing
+errors, it is therefore necessary to understand how adaptation changes the response
+to structural variations that are poorly constrained by the training data.
+The abnormal expansion of water and local collapse of silica involve conditions
+near or beyond the limits of training coverage, and thus also test stability under
+extrapolation. Water expansion begins at densities of approximately 0.8–0.9 g cm−3,
+near or below the lower boundary of the training range of 0.899–1.062 g cm−3, and
+proceeds towards still lower densities. The analysed silica collapse occurs at a volume
+approximately 12% below the smallest training volume. ∆-learning and Replay do not
+exhibit these anomalies in the corresponding tests, showing better stability under the
+extrapolative conditions examined here. Held-out configurations drawn from the adap-
+tation data cannot adequately test these responses. Consistently, some water models
+have lower held-out stress errors than Replay yet still exhibit anomalous behaviour in
+variable-volume simulations. Accuracy within the training distribution cannot there-
+fore be directly equated with simulation stability. Water training-density coverage is
+summarized in Supplementary Section S5.
+To understand this difference, we compare the energies assigned by different mod-
+els to identical configurations along the failure paths (Fig. 8). Along some abnormal
+water-expansion paths and the silica-collapse path, the model generating the config-
+urations assigns progressively lower energy to the anomalous deformation, whereas
+Base, the ∆-model and the compared Replay models assign increasing energy. Thus,
+some adaptation settings change the energy response in extrapolative regions so that
+abnormal deformation becomes energetically favourable along these paths. Although
+target-level reference energies are unavailable for these configurations, the compar-
+ison reveals distinct responses to the same deformation. Sustained potential-energy
+descent is not observed in every failed trajectory, and variable-volume water dynamics
+also involve pressure and temperature control. This analysis therefore identifies one
+failure pathway rather than a complete explanation of all anomalous behaviour.
+Along these paths, ∆-learning preserves the energy penalty assigned by Base to
+abnormal deformation. The total energy combines the pretrained contribution with
+an independent correction, whose observed change is insufficient to offset the increase
+in Base energy. Indeed, the nearly overlapping ∆-model and Base curves in Fig. 8
+indicate that the correction changes little along these extrapolative paths, preserving
+13
+
+
+Table 2 Accuracy and calculation outcomes across adaptation methods. Each cell
+summarizes the tested settings of one method using the row-specific criterion. ◦, criterion met; △,
+finite valid results outside the criterion; ×, no valid result or a qualitative failure. ◦/× and △/×
+indicate partial failure. Blank cells indicate insufficient information. Quantitative errors are
+averaged over valid evaluated settings; L2-SP large uses the largest λ for each material (water and
+silica: 3×10−5; tungsten: 10−3); small includes the remaining coefficients (water: 3×10−7 and
+3×10−6; silica: 3×10−7; tungsten: 10−5). Errors are averaged equally over valid settings within each
+group. Numerical scores and coverage are given in Supplementary Tables S11 and S12.
+Property
+Criterion
+∆
+Full
+Half
+Head
+Replay
+L2-SP
+small
+L2-SP
+large
+Water | Density
+≤2%
+◦
+△/×
+×
+△/×
+△
+×
+×
+Water | Diffusion
+≤20%
+△
+◦/×
+×
+◦/×
+◦
+×
+×
+W | Elastic tensor
+≤10%
+◦
+◦
+◦
+△
+◦
+◦
+◦
+W | Point defects
+≤15%
+◦
+◦
+◦
+◦
+◦
+◦
+◦
+W | Stacking faults ≤10%
+◦
+◦
+◦
+△
+◦
+◦
+◦
+W | Core ordering
+Correct
+ordering
+◦
+◦
+◦
+◦
+◦
+◦
+◦
+W | Peierls barrier
+70–105
+meV/b
+◦
+◦
+◦
+×
+△
+△
+◦
+W | Hard–easy
+core ∆E
+≤10%
+◦
+△
+△
+△
+△
+△
+△
+W | Line tension
+≤50%
+◦
+△
+◦
+△
+△
+△
+◦
+SiO2 | Polymorph
+ordering
+SCAN
+order
+◦
+◦
+◦/×
+×
+◦
+◦
+◦/×
+SiO2 | Equilibrium
+volumes
+≤0.2
+Å3/atom
+◦
+◦
+◦/×
+◦/×
+◦
+◦
+◦
+SiO2 | Relative
+energies
+≤2
+meV/atom
+◦
+◦
+△/×
+△/×
+◦
+△
+△
+SiO2 | Bulk moduli ≤3 GPa
+△
+◦
+◦/×
+△/×
+◦
+△
+△
+SiO2 |
+Quartz–coesite
+≤0.5 GPa
+△
+◦
+△
+△
+◦
+◦
+◦
+SiO2 |
+Coesite–stishovite
+≤0.5 GPa
+◦
+◦
+◦
+◦
+◦
+◦
+◦
+SiO2 | Quartz α–β
+Tc
+≤75 K
+◦
+◦
+◦
+△
+△
+◦
+◦
+the Base model’s energy penalty for abnormal deformation. The total energy therefore
+still rises as abnormal expansion or collapse proceeds. This concerns the change in the
+correction along the path, not a small absolute correction or an assumption that it
+vanishes outside training coverage. Replay also retains an increasing energy response
+along the compared paths. This behaviour is therefore not unique to ∆-learning;
+its practical distinction here is that a lightweight independent correction achieves it
+without replay data.
+14
+
+
+Fig. 8 Energy responses along identical failure-path configurations. (a–d) Failed water
+trajectories re-evaluated with the base, ∆and Replay models; energies are relative to each model’s
+initial value and expressed per H2O. Endpoint labels give density in g cm−3. (e) Energy and minimum
+O–O distance during compressed-stishovite relaxation. (f) The same silica configurations evaluated
+by alternative models, with energy per atom plotted against minimum O–O distance. Panels e–f use
+signed logarithmic energy axes. The paths extend beyond training coverage; target-level reference
+energies were not calculated along them.
+The parameter-space analysis suggests a possible explanation for these anoma-
+lies (Fig. 9). Half and Head restrict the scope of adaptation by freezing parameters,
+while L2-SP penalizes displacement from pretrained weights. Such restrictions do not
+necessarily result in only modest adjustments to the model. With parameter freez-
+ing, updates can concentrate in the remaining trainable modules: averaged across the
+15
+
+
+Fig. 9 Concentration of parameter changes under restricted adaptation. Bars show mean
+absolute block displacement at η = 10−3 across water, SiO2 and W; diamonds show mean total
+norms. Layers combine interaction and product parameters. Replay uses target-element rows and
+shared weights. Larger/smaller L2-SP coefficients are 3×10−5/3×10−7 for water and silica and
+10−3/10−5 for W. Total norms are computed before averaging. Values include readouts; definitions
+and individual-system block displacements are given in Methods and Supplementary Table S10.
+three systems at the same learning rate, the readout displacement increases from 5.3
+in Full to 69.4 in Head, while the final-layer displacement increases from 65.4 in Full to
+79.2 in Half. Reducing the number of trainable parameters can therefore concentrate
+the adjustments required for adaptation in a few modules rather than proportion-
+ally reducing their magnitude. We hypothesize that these concentrated updates can
+improve the fit to target data while substantially altering the energy response beyond
+training coverage, increasing the risk of anomalous behaviour. Restricting parameter
+updates and preserving pretrained model behaviour are therefore distinct objectives.
+The central distinction is therefore how adaptation improves target predictions
+while retaining useful pretrained responses beyond the adaptation data. Along the
+examined failure paths, the lightweight ∆correction preserves the Base model’s energy
+penalty for abnormal deformation. Replay also retains this response in the compar-
+isons performed, whereas ∆-learning achieves it without replay data. Together, the
+property tests and failure-path analysis show why preserving reasonable structural
+responses is as important as reducing prediction errors when adapting a universal
+interatomic potential.
+Conclusion
+We revisited lightweight ∆-learning through a comparison with five fine-tuning strate-
+gies across liquid water, tungsten defects and dislocations, and silica polymorphs
+and phase transitions. ∆-learning achieves competitive accuracy across these diverse
+applications and, together with Replay, avoids anomalous behaviour that invalidates
+calculations in the tested tasks. Some settings of the other fine-tuning strategies
+16
+
+
+reduce held-out errors yet retain incorrect relative-energy ordering or exhibit unphys-
+ical structural changes or difficulties in path optimization. These results establish the
+importance of assessing adapted potentials through physical properties and practical
+simulation behaviour alongside held-out errors.
+Failure-path analysis identifies an important distinction between adaptation meth-
+ods in their response to structural changes beyond training coverage. Along the
+examined abnormal-expansion and local-collapse paths, the ∆correction changes lit-
+tle, allowing the total potential to retain the Base model’s energy penalty for abnormal
+deformation. This directly explains the preservation of the energy response associated
+with its robust behaviour in these tests. Taken together, the three-system benchmark
+establishes lightweight ∆-learning as a strong practical baseline for adapting univer-
+sal interatomic potentials, combining predictive accuracy with simulation reliability
+without pretraining-data replay.
+17
+
+
+Methods
+Data and comparison design
+The pretrained checkpoints and adaptation datasets are summarized in Table 1.
+MACE-MPA-0 medium is used for water and silica, and MACE-MP-0 medium (2023-
+12-03) for tungsten, without an added dispersion correction. The tungsten checkpoint
+was selected to provide a nontrivial adaptation problem: MACE-MPA-0 already pre-
+dicts a Peierls barrier within the reference range and is retained as a cross-base
+comparison. The benchmark compares adaptation of these selected bases rather than
+ranking foundation models.
+All adaptation strategies share the application-specific data partitions. Water uses
+the MB-pol-labelled liquid configurations[18–21], with a density-stratified hold-out set.
+Tungsten combines radiation-damage configurations[22] with dislocation-quadrupole
+configurations[23], holding out data separately by configuration class and source. Sil-
+ica uses SCAN-labelled crystalline, liquid, quenched, amorphous, compressed and
+expanded configurations[8], with a hold-out set stratified by configuration group.
+Replay additionally uses 1,000 MPTrj configurations. Split counts are given in Table 1;
+water training-density coverage is summarized in Supplementary Section S5.
+Held-out errors are evaluated separately for the two tungsten sources because their
+DFT settings differ, and for crystalline and disordered silica because their error scales
+differ. The condensed silica subsets in Fig. 2 contain 285 crystalline and 141 disordered
+hold-out frames; the corresponding subset errors are listed in Supplementary Tables
+S1–S3. Energy RMSE is evaluated after removal of an optimal per-atom constant.
+This evaluation alignment is distinct from the training energy shifts described below.
+No separate validation set is used. All evaluations use the final checkpoint produced
+by training, rather than a checkpoint selected by validation performance.
+Model adaptation and training
+For ∆-learning, the base potential is frozen and an independent MTP[41,42] is fitted
+to residual labels. We denote the resulting adapted potential as the ∆-model; only the
+correction is trained, without pretraining-data replay. The MTP correction uses its
+own descriptors, independent of the pretrained network; methods that train additional
+predictors on frozen internal descriptors extracted from the pretrained model are
+outside the scope of this comparison. Elemental shifts cα are fitted by least squares on
+the training split, giving Eres(R) = Eref(R) −Ebase(R) −∑︁
+α Nαcα. Force and virial
+residuals are the corresponding reference-minus-base differences. The deployed energy
+is Ebase +EMTP +∑︁
+α Nαcα. The MTP cutoff is 5 Å, with level 16 for water and silica
+and level 24 for tungsten. Residual fitting uses MLIP-2[42], BFGS with at most 1,000
+iterations, and energy:force:virial weights of 1:10:1 where virials are available.
+The two tungsten sources are aligned for their different energy reference levels.
+Separate residual energy shifts are fitted for the two sources; for fine-tuning, the
+dislocation energies are shifted onto the radiation-damage reference before training.
+The source-specific residual shifts are −0.104 and +1.604 eV/atom for the radiation-
+damage and dislocation datasets, respectively.
+18
+
+
+The five fine-tuning strategies and their hyperparameter grids are defined in Fig. 1
+and Table 1. The labels FT-full, FT-half, FT-head, FT-replay, and FT-L2SP denote
+Full, Half, Head, Replay, and L2-SP, respectively. Full updates all parameters; Half
+updates the final interaction/product block and readouts (52.8% of parameters);
+Head updates the readouts only (0.33%). All remaining parameters are frozen in Half
+and Head. Replay jointly trains target and pretraining heads with shared network
+parameters. All shared network parameters and both heads are trainable, using the
+target data together with the 1,000 MPTrj configurations described above. Fine-tuned
+models are element-pruned except Replay, which retains the multi-element network.
+Training uses energy:force:virial weights of 1:10:1 where available, float64 precision, a
+150-epoch budget, batch sizes of 1 for water and 4 for tungsten and silica. Detailed
+training configurations will be provided in the accompanying GitHub repository.
+L2-SP[15] adds λ∥θ −θ0∥2
+2 to the task loss, with θ0 the pretrained parame-
+ters. All parameters remain trainable, and the independent coefficient λ controls the
+strength of this weight-anchoring penalty. The system-specific coefficients are cali-
+brated against the converged Full model at η = 10−4: the penalty at that reference
+displacement is set to a prescribed fraction of the reference task loss. Equivalently,
+λ = fLref/∥θFull −θ0∥2
+2, where θFull and Lref are the converged Full parameters and
+reference task loss, and f specifies the relative penalty strength. Multiple λ values are
+tested for each material (Table 1). The realized penalty is smaller because anchor-
+ing reduces displacement. Table 1 lists the tested coefficients; model-level prediction
+errors are given in Supplementary Tables S1–S3.
+Property calculations and reliability tests
+All models are evaluated under the same protocol within each task. Reliability end-
+points are task-specific: water trajectory completion, tungsten glide-path convergence
+and short-range dynamics, and silica EOS validity. Successful completion does not
+establish accuracy of the derived observable.
+Water
+NPT simulations at 300 K and 1 atm determine equilibrium density and trajectory
+completion; NVT simulations at 300 K and the experimental density of 0.997 g cm−3
+determine diffusion. Simulations use 256 water molecules, a 0.5 fs timestep and 150
+ps duration, with a Nosé–Hoover thermostat and Parrinello–Rahman cell for NPT
+and a Bussi thermostat for NVT. The common water failure screen is triggered by
+a minimum interatomic distance below 0.6 Å, a force above 50 eV Å−1, or a density
+excursion exceeding 50% of the initial density. All failed runs trigger the lower-density
+limit; their outcomes and failure times are listed in Supplementary Table S4.
+Density and pair distributions are averaged over 100–150 ps; pair distributions use
+per-frame density normalization. Diffusion coefficients are fitted from oxygen mean-
+square displacements with multiple time origins after 25 ps and lag times of 5–40 ps.
+Values are reported without finite-size correction. Figure 3a uses a 3 ps rolling mean
+for display.
+19
+
+
+Tungsten
+The bcc lattice parameter and bulk modulus are obtained from Birch–Murnaghan
+fits; elastic responses are obtained from small strains. Point-defect formation energies
+use fixed-volume 4×4×4 supercells with atomic relaxation. Generalized stacking-fault
+energies are computed along ⟨111⟩on {110} and {112}, relaxing displacements nor-
+mal to the fault plane. The point-defect and stacking-fault cell sizes and relaxation
+tolerances are given in Supplementary Section S3.
+Screw-dislocation cores and Peierls paths use cylinders of radius 45 Å, periodic
+along the dislocation line, with atoms beyond 35 Å held fixed and at least 30 Å of lat-
+eral vacuum. All mobile atoms are separated from transverse periodic images by more
+than the effective receptive field of every model. The hard core is generated by revers-
+ing the displacement field of the easy core. The hard–easy energy difference, ∆Eh−e, is
+calculated from the total energies of the two relaxed cylinders and reported per Burg-
+ers vector b of dislocation line length. Differential-displacement maps characterize
+the relaxed cores. We use climbing-image NEB[43] with 11 images, displacement-field-
+interpolated initial paths and a force tolerance of 0.03 eV Å−1. Numerical convergence,
+the physical character of the path, and barrier accuracy are evaluated separately. Line
+tensions are obtained from relaxed, bent-line configurations using the measured core
+displacement; kink-pair enthalpies are computed from each model’s own Peierls profile
+and line tension[36,44,45].
+As a geometry check, ∆Eh−e is also evaluated for all fourteen models in the 135-
+atom periodic quadrupole geometry represented in the dislocation dataset[23]. Hachet
+et al. provide the DFT hard–easy energy reference for a 135-atom periodic cell[35]. The
+cell tilt is relaxed to zero shear stress, and the hard-core columns are constrained to
+remain coplanar because the hard core is not locally stable in this cell, as in DFT. This
+cross-check is reported in Supplementary Section S3 and Table S7. The straight-core
+and NEB calculations use the 45 Å-radius cylinders described above. Line tensions
+use separate 30 Å-radius cylinders of length 2b (1,006 atoms), with a common lattice
+constant a0 = 3.1838 Å for all models. The constrained bow-out protocol and the
+derived one-dimensional kink model are specified in Supplementary Section S3.
+Short-range dynamics are tested in a 2,000-atom NVE cascade with a 300 eV
+primary knock-on along ⟨135⟩, a 0.15 fs timestep and 10 ps duration, without electronic
+stopping. Energy conservation and Wigner–Seitz defect counts are evaluated under
+identical conditions.
+Silica
+Equations of state use fixed-volume atomic relaxations at 14 volumes per polymorph
+and third-order Birch–Murnaghan fits. A fitted minimum outside the sampled win-
+dow or a catastrophic relaxed configuration invalidates the setting for the required
+EOS comparison. Fits after screening pathological points are retained only as diag-
+nostics. Relative minimum energies are referenced to α-quartz for the same model;
+their mean absolute errors exclude α-quartz, whose relative energy is zero by defini-
+tion. Polymorph ordering is assessed separately using the lowest sampled energy of
+each of the five phases, rather than extrapolated fitted minima, against the SCAN
+20
+
+
+order α-quartz < α-cristobalite < tridymite < coesite < stishovite. Counts of settings
+matching this order and the near-degenerate ∆-model pair are documented in Sup-
+plementary Section S6. Elastic tensors use relaxed-ion stress–strain calculations with
+±0.5% strains.
+Solid–solid phase boundaries are calculated from QHA free-energy crossings using
+phonopy[46]. Finite displacements of 0.02 Å are applied in 2×2×2 supercells for quartz
+(72 atoms), coesite (384), stishovite (48) and cristobalite (96), and a 1×1×1 cell
+for tridymite (144 atoms). Vibrational free energies use a Γ-centred 12×12×12 q
+mesh. Seven volumes spanning 0.88–1.12 V0 are relaxed at fixed volume to 0.005
+eV Å−1 with FixSymmetry. At temperatures from 0 to 1500 K in 50 K increments,
+F(V) is fitted to a Birch–Murnaghan form and converted to G(P) to locate phase
+crossings. Reported curves retain the grid point below the crossing on a 0.025 GPa
+pressure grid. Stability checks use q points commensurate with the phonon supercell;
+imaginary frequencies on an interpolated mesh alone are not taken as evidence of
+instability. Base α-quartz has imaginary modes at commensurate q points, which
+phonopy omits from the thermodynamic sums; its quartz-containing phase boundary
+is therefore a diagnostic result rather than a validated stable-phase QHA prediction.
+Corresponding checks have not yet been completed for every adapted model. The
+scope of this limitation and pressure-averaging conventions are given in Supplementary
+Section S4 and Table S9.
+The quartz α–β transition is evaluated separately using 50 ps NPT simula-
+tions of 576 atoms at each sampled temperature, discarding the first 10 ps. Full
+at η = 10−4 and Replay at η = 10−3 each use 12 α-started temperatures over
+600–925 K; the other runs sample temperatures within 400–925 K. Four models addi-
+tionally use β-started runs over 750–900 K. The α-started c/a data are fitted to
+c0 + sT + A[max(Tc −T, 0)]2/3 [47,48], weighted by their per-point standard errors
+with absolute_sigma enabled. The reported 1σ errors of Tc are obtained from the
+square roots of the fit-covariance diagonal entries; free-exponent fits are used only as
+a sensitivity check. All thirteen adapted models have fitted transition temperatures.
+No α–β transition is observed for Base over the simulated range, and no reliable
+Tc is assigned. These estimates describe finite-time structural sampling rather than
+free-energy crossings (Supplementary Table S9).
+Failure-path and parameter analyses
+For Fig. 8, alternative models evaluate saved water and silica configurations without
+changing positions or cells. Each model’s initial-frame energy is subtracted separately;
+differences are reported per H2O or per silica atom. Consequently, the difference
+between the plotted ∆-model and Base curves gives the change in the correction rel-
+ative to its initial value, not its absolute magnitude. The silica path is generated by
+FT-half at η = 10−3 during fixed-volume FIRE relaxation at 6.04 Å3/atom, with
+the minimum O–O distance tracking collapse. Target-level reference energies are not
+available along these paths.
+21
+
+
+Water training-density coverage is summarized in Supplementary Section S5.
+Density identifies departures from the sampled scalar range without exhaustively char-
+acterizing local environments. NPT failure is assessed using the simulation criteria
+described above; no energy-descent criterion is used.
+Figure 9 reports absolute Euclidean parameter displacements A = ∥θ −θ0∥2, both
+for the total matched parameter set and for embedding, interaction/product and read-
+out blocks. Replay is restricted to target-element rows and shared weights. Norms are
+computed separately for each material at η = 10−3 and then averaged across water,
+silica and W; block norms are not added to obtain the total norm. Individual-system
+block displacements and totals are listed in Supplementary Table S10. The metric
+depends on parameterization and is not a distance between potential-energy surfaces.
+Statistical treatment and software
+Density and structural time-series estimates use five-block standard errors. The dif-
+fusion coefficients in Supplementary Table S4 are reported as point estimates. Each
+adaptation setting uses one training seed. Learning-rate and penalty sweeps are dis-
+tinct model settings, not independent statistical replicates. Missing calculations are
+distinguished from attempted calculations that fail.
+For Fig. 2d–f, each subset RMSE is normalized by the corresponding Base error,
+averaged equally over settings within each method, then equally over subsets within
+each material, and finally equally over the three materials. Tungsten stress includes
+only the defect subset because the dislocation frames have no virial labels. L2-SP large
+denotes the largest λ for each material; L2-SP small pools the remaining coefficients.
+For Fig. 7b,c, signed pressure deviations are first averaged over reference temperatures
+for each setting and then equally over settings; Fig. 7d similarly averages fitted Tc
+values. Whiskers in Fig. 7b–d show the minimum and maximum setting values, not fit
+uncertainties. Table 2 uses the property-specific criteria and absolute-error aggregation
+documented in Supplementary Tables S11 and S12; these scores are distinct from the
+signed deviations in Fig. 7. Quantitative EOS averages exclude invalid fits, whereas
+the sampled polymorph-ordering assessment includes all settings and records incorrect
+orderings separately.
+Calculations use ASE, MLIP-2[42], mace-torch and phonopy[46]; tungsten disloca-
+tion structures use matscipy[49]. Static evaluations use float64 and MD uses float32.
+Additional property-specific calculation details are given in Supplementary Sections
+S2–S4.
+Data availability
+The adaptation datasets are public: the MB-pol water training set (Zenodo, CC-BY-
+4.0)[21]; the tungsten radiation-damage database[22] and w-14 dislocation database[23];
+the SCAN silica database (Zenodo)[8]. Hold-out manifests, trained models, and
+evaluation outputs will be deposited with the final version.
+22
+
+
+Code availability
+MLIP-2 is available under BSD-2[42]; mace-torch under MIT. The evaluation pipeline
+(residual construction, composite calculators, dislocation and phase-diagram drivers,
+figure scripts, job manifests) will be released with the final version.
+References
+1. Batatia, I. et al. A foundation model for atomistic materials chemistry. arXiv
+preprint arXiv:2401.00096 (2024).
+URL https://arxiv.org/abs/2401.00096.
+arXiv:2401.00096.
+2. ACEsuit.
+MACE-MPA-0
+medium
+foundation
+model.
+MACE
+Founda-
+tion Models, release mace-mpa-0 (2024).
+URL https://github.com/ACEsuit/
+mace-foundations/releases/tag/mace_mpa_0.
+3. Deng, B. et al. CHGNet as a pretrained universal neural network potential for
+charge-informed atomistic modelling. Nat. Mach. Intell. 5, 1031–1041 (2023).
+4. Yang, H. et al.
+MatterSim: A deep learning atomistic model across elements,
+temperatures and pressures.
+arXiv preprint arXiv:2405.04967 (2024).
+URL
+https://arxiv.org/abs/2405.04967. arXiv:2405.04967.
+5. Park, Y., Kim, J., Hwang, S. & Han, S. Scalable parallel algorithm for graph neu-
+ral network interatomic potentials in molecular dynamics simulations. J. Chem.
+Theory Comput. 20, 4857–4868 (2024).
+6. Liu, X., Zeng, K., Wang, Y. & Zhao, T.
+A study on the fine-tuning perfor-
+mance of universal machine-learned interatomic potentials (U-MLIPs).
+arXiv
+preprint arXiv:2506.07401 (2025).
+URL https://arxiv.org/abs/2506.07401.
+arXiv:2506.07401.
+7. Zhang, L. & Maresca, F.
+Atomic cluster expansion potentials for screw
+dislocations in BCC refractory metals. Phys. Rev. Mater. 10, 103805 (2026).
+8. Erhard, L. C., Rohrer, J., Albe, K. & Deringer, V. L. A machine-learned inter-
+atomic potential for silica and its relation to empirical models.
+npj Comput.
+Mater. 8, 90 (2022). Research dataset: https://doi.org/10.5281/zenodo.6353684.
+9. Yoo, S., Zeng, X. C. & Xantheas, S. S. On the phase diagram of water with
+density functional theory potentials: The melting temperature of ice Ih with the
+Perdew–Burke–Ernzerhof and Becke–Lee–Yang–Parr functionals. J. Chem. Phys.
+130, 221102 (2009).
+10. Gillan, M. J., Alfè, D. & Michaelides, A. Perspective: How good is DFT for water?
+J. Chem. Phys. 144, 130901 (2016).
+23
+
+
+11. Liu, X. et al. Fine-tuning universal machine-learned interatomic potentials: A
+tutorial on methods and applications. J. Appl. Phys. 139, 041101 (2026).
+12. Radova, M., Stark, W. G., Allen, C. S., Maurer, R. J. & Bartók, A. P. Fine-
+tuning foundation models of materials interatomic potentials with frozen transfer
+learning. npj Comput. Mater. 11, 237 (2025).
+13. Ramakrishnan, R., Dral, P. O., Rupp, M. & von Lilienfeld, O. A. Big data meets
+quantum chemistry approximations: The ∆-machine learning approach. J. Chem.
+Theory Comput. 11, 2087–2096 (2015).
+14. Christiansen, M.-P. V. & Hammer, B. ∆-model correction of foundation model
+based on the model’s own understanding. J. Chem. Phys. 162, 184701 (2025).
+15. Li, X., Grandvalet, Y. & Davoine, F. Dy, J. & Krause, A. (eds) Explicit inductive
+bias for transfer learning with convolutional networks. (eds Dy, J. & Krause, A.)
+Proceedings of the 35th International Conference on Machine Learning, Vol. 80
+of Proceedings of Machine Learning Research, 2825–2834 (PMLR, 2018). URL
+https://proceedings.mlr.press/v80/li18a.html.
+16. Grandel, J., Benner, P. & George, J. Targeted fine-tuning of machine-learning
+interatomic potentials for phonons and phase transitions. npj Comput. Mater.
+12, 354 (2026).
+17. Mohandas, N. K., Echeverri Restrepo, S. & Sluiter, M. H. F. Fine-tuning universal
+machine-learned interatomic potentials for applications in the science of steels. J.
+Phase Equilib. Diffus. (2026).
+18. Babin, V., Leforestier, C. & Paesani, F. Development of a “first principles” water
+potential with flexible monomers: Dimer potential energy surface, VRT spectrum,
+and second virial coefficient. J. Chem. Theory Comput. 9, 5395–5403 (2013).
+19. Babin, V., Medders, G. R. & Paesani, F. Development of a “first principles” water
+potential with flexible monomers. ii: Trimer potential energy surface, third virial
+coefficient, and small clusters. J. Chem. Theory Comput. 10, 1599–1607 (2014).
+20. Medders, G. R., Babin, V. & Paesani, F. Development of a “first-principles” water
+potential with flexible monomers. iii. liquid phase properties. J. Chem. Theory
+Comput. 10, 2906–2910 (2014).
+21. Xu, K. et al. NEP-MB-pol: a unified machine-learned framework for fast and
+accurate prediction of water’s thermodynamic and transport properties. npj Com-
+put. Mater. 11, 279 (2025). Dataset (version 2): https://doi.org/10.5281/zenodo.
+18448848.
+22. Byggmästar, J., Hamedani, A., Nordlund, K. & Djurabekova, F. Machine-learning
+interatomic potential for radiation damage and defects in tungsten. Phys. Rev. B
+24
+
+
+100, 144105 (2019).
+23. Szlachta, W. J., Bartók, A. P. & Csányi, G.
+Accuracy and transferability of
+gaussian approximation potential models for tungsten. Phys. Rev. B 90, 104108
+(2014).
+24. Soper, A. K. The radial distribution functions of water and ice from 220 to 673
+k and at pressures up to 400 MPa. Chem. Phys. 258, 121–137 (2000). Digitized
+data: https://gist.github.com/whitead/7938965.
+25. Holz, M., Heil, S. R. & Sacco, A. Temperature-dependent self-diffusion coefficients
+of water and six selected molecular liquids for calibration in accurate 1h NMR
+PFG measurements. Phys. Chem. Chem. Phys. 2, 4740–4742 (2000).
+26. Yeh, I.-C. & Hummer, G. System-size dependence of diffusion coefficients and vis-
+cosities from molecular dynamics simulations with periodic boundary conditions.
+J. Phys. Chem. B 108, 15873–15879 (2004).
+27. Nguyen-Manh, D., Horsfield, A. P. & Dudarev, S. L. Self-interstitial atom defects
+in bcc transition metals: Group-specific trends. Phys. Rev. B 73, 020101 (2006).
+28. Ventelon, L., Willaime, F., Fu, C.-C., Heran, M. & Ginoux, I. Ab initio investiga-
+tion of radiation defects in tungsten: Structure of self-interstitials and specificity
+of di-vacancies compared to other bcc transition metals. J. Nucl. Mater. 425,
+16–21 (2012).
+29. Wang, X., Wang, Y., Zhang, L., Dai, F. & Wang, H. A tungsten deep neural-
+network potential for simulating mechanical property degradation under fusion
+service environment. Nucl. Fusion 62, 126013 (2022).
+30. Qian, J., Wu, C. Y., Fan, J. L. & Gong, H. R. Effect of alloying elements on
+stacking fault energy and ductility of tungsten. J. Alloys Compd. 737, 372–376
+(2018).
+31. Li, Y.-H. et al.
+Transition from ductilizing to hardening in tungsten: The
+dependence on rhenium distribution. Acta Mater. 181, 110–123 (2019).
+32. Bonny, G., Terentyev, D., Bakaev, A., Grigorev, P. & Van Neck, D. Many-body
+central force potentials for tungsten. Model. Simul. Mater. Sci. Eng. 22, 053001
+(2014).
+33. Qian, Y., Gilbert, M. R., Dezerald, L. & Cereceda, D.
+Using first-principles
+calculations to predict the mechanical properties of transmuting tungsten under
+first wall fusion power-plant conditions. J. Phys.: Condens. Matter 33, 345901
+(2021).
+25
+
+
+34. Ventelon, L., Willaime, F., Clouet, E. & Rodney, D. Ab initio investigation of
+the Peierls potential of screw dislocations in bcc Fe and W. Acta Mater. 61,
+3973–3985 (2013).
+35. Hachet, G., Ventelon, L., Willaime, F. & Clouet, E. Screw dislocation-carbon
+interaction in BCC tungsten: an ab initio study. Acta Mater. 200, 481–489 (2020).
+36. Dezerald, L., Proville, L., Ventelon, L., Willaime, F. & Rodney, D. First-principles
+prediction of kink-pair activation enthalpy on screw dislocations in bcc transition
+metals: V, Nb, Ta, Mo, W, and Fe. Phys. Rev. B 91, 094105 (2015).
+37. Brunner, D. Comparison of flow-stress measurements on high-purity tungsten
+single crystals with the kink-pair theory. Mater. Trans. JIM 41, 152–160 (2000).
+38. Bohlen, S. R. & Boettcher, A. L. The quartz ⇄coesite transformation: A precise
+determination and the effects of other components. J. Geophys. Res. Solid Earth
+87, 7073–7078 (1982).
+39. Akaogi, M., Yusa, H., Shiraishi, K. & Suzuki, T. Thermodynamic properties of
+α-quartz, coesite, and stishovite and equilibrium phase relations at high pressures
+and high temperatures. J. Geophys. Res. Solid Earth 100, 22337–22347 (1995).
+40. Bastie, P. & Dolino, G.
+γ-ray-diffraction study of an incommensurate phase:
+Application to quartz. Phys. Rev. B 31, 2857–2861 (1985).
+41. Shapeev, A. V. Moment tensor potentials: A class of systematically improvable
+interatomic potentials. Multiscale Model. Simul. 14, 1153–1173 (2016).
+42. Novikov, I. S., Gubaev, K., Podryabinkin, E. V. & Shapeev, A. V. The MLIP
+package: moment tensor potentials with MPI and active learning. Mach. Learn.:
+Sci. Technol. 2, 025002 (2021).
+43. Henkelman, G., Uberuaga, B. P. & Jónsson, H. A climbing image nudged elastic
+band method for finding saddle points and minimum energy paths. J. Chem.
+Phys. 113, 9901–9904 (2000).
+44. Proville, L., Ventelon, L. & Rodney, D. Prediction of the kink-pair formation
+enthalpy on screw dislocations in α-iron by a line tension model parametrized on
+empirical potentials and first-principles calculations. Phys. Rev. B 87, 144106
+(2013).
+45. Clouet, E., Bienvenu, B., Dezerald, L. & Rodney, D. Screw dislocations in BCC
+transition metals: from ab initio modeling to yield criterion. C. R. Phys. 22,
+83–153 (2021).
+46. Togo, A., Chaput, L., Tadano, T. & Tanaka, I.
+Implementation strategies in
+phonopy and phono3py. J. Phys.: Condens. Matter 35, 353001 (2023).
+26
+
+
+47. Carpenter, M. A. et al.
+Calibration of excess thermodynamic properties and
+elastic constant variations associated with the α ↔β phase transition in quartz.
+Am. Mineral. 83, 2–22 (1998).
+48. Kihara, K. An x-ray study of the temperature dependence of the quartz structure.
+Eur. J. Mineral. 2, 63–78 (1990).
+49. Grigorev, P. et al. matscipy: materials science at the atomic scale with Python.
+J. Open Source Softw. 9, 5668 (2024).
+27
+
+
+Supplementary Information
+Revisiting delta-learning for reliable adaptation of universal interatomic potentials
+This supplement provides model-level prediction errors, simulation outcomes and physical prop-
+erties for water, tungsten and silica. It also reports the training-density coverage relevant to water
+expansion and the block-resolved parameter changes used to interpret restricted adaptation. Cal-
+culation completion and property accuracy are reported separately.
+S1 Complete prediction errors
+Each row identifies one trained model. η is the learning rate and λ is the L2-SP coefficient. All
+settings use one training seed; different hyperparameter settings are not independent statistical
+replicates. Energy errors are per atom after removal of a constant energy offset. Force errors are in
+meV Å−1. The tables distinguish the two tungsten data sources and the crystalline and disordered
+silica subsets, whose error scales differ.
+Table S1: Water hold-out errors for 28 density-stratified configurations
+Model
+η
+λ
+Energy
+meV/atom
+Force
+meV/Å
+Stress
+GPa
+Base
+—
+—
+2.79
+499.4
+2.269
+∆-model
+—
+—
+0.41
+47.1
+0.027
+Full
+1e-5
+—
+0.57
+52.0
+0.123
+Full
+1e-4
+—
+0.19
+29.0
+0.045
+Full
+1e-3
+—
+0.19
+20.0
+0.031
+Head
+1e-4
+—
+12.96
+153.9
+5.691
+Head
+1e-3
+—
+1.48
+84.2
+0.507
+Head
+1e-2
+—
+0.28
+51.9
+0.089
+Half
+1e-4
+—
+0.37
+36.9
+0.096
+Half
+1e-3
+—
+0.13
+22.4
+0.033
+Replay
+1e-5
+—
+0.29
+24.2
+0.078
+Replay
+1e-4
+—
+0.29
+24.2
+0.079
+Replay
+1e-3
+—
+0.3
+24.2
+0.079
+L2SP
+1e-4
+3e-7
+0.19
+29.1
+0.045
+L2SP
+1e-4
+3e-6
+0.19
+29.3
+0.045
+L2SP
+1e-4
+3e-5
+0.19
+31.1
+0.046
+L2SP
+1e-3
+3e-7
+0.21
+20.5
+0.024
+L2SP
+1e-3
+3e-6
+0.22
+22.2
+0.024
+L2SP
+1e-3
+3e-5
+0.23
+25.4
+0.036
+The water adaptation set contains 115 configurations. Stress errors are included because NPT
+calculations probe the model response to cell deformation; a small held-out stress error alone does
+not establish NPT reliability.
+1
+
+
+Table S2: Tungsten hold-out errors for radiation-damage and dislocation configurations
+Model
+η
+λ
+Defects E Defects F Defects S
+(GPa)
+Disloc. E
+Disloc. F
+Disloc. S
+Base
+—
+—
+182.03
+6432.8
+5.262
+33.54
+403.3
+—
+∆-model
+—
+—
+49.42
+276.0
+2.175
+0.42
+54.8
+—
+Full
+1e-4
+—
+14.95
+182.6
+0.798
+0.7
+59.3
+—
+Full
+1e-3
+—
+20.4
+247.7
+0.688
+0.61
+49.5
+—
+Head
+1e-3
+—
+124.82
+1282.6
+3.370
+14.26
+220.6
+—
+Head
+1e-2
+—
+115.72
+1219.7
+3.282
+12.71
+217.8
+—
+Half
+1e-4
+—
+35.94
+296.1
+1.316
+1.43
+84.1
+—
+Half
+1e-3
+—
+38.52
+331.4
+1.263
+0.84
+78.9
+—
+Replay
+1e-4
+—
+18.62
+196.4
+1.572
+1.5
+66.9
+—
+Replay
+1e-3
+—
+18.57
+198.9
+1.574
+1.51
+66.9
+—
+L2SP
+1e-4
+1e-5
+19.01
+333.8
+0.958
+0.81
+65.7
+—
+L2SP
+1e-4
+1e-3
+29.28
+323.5
+1.160
+0.93
+73.8
+—
+L2SP
+1e-3
+1e-5
+37.3
+267.5
+1.300
+1.44
+72.5
+—
+L2SP
+1e-3
+1e-3
+81.21
+399.7
+1.544
+0.91
+81.5
+—
+The radiation-damage and dislocation hold-out sets contain 563 and 15 configurations, respec-
+tively. E: meV/atom; F: meV/Å. The base model is MACE-MP-0. The two sources are evaluated
+separately because their DFT reference settings differ. Stress RMSEs (S) for the defect subset are
+reported in GPa; none of the 15 dislocation frames has a virial label, so stress cannot be evaluated.
+These entries are marked by an em dash.
+Table S3: Silica hold-out errors for crystalline and disordered configurations
+Model
+η
+λ
+Crystal E Crystal F Crystal S
+(GPa)
+Disord. E Disord. F Disord. S
+(GPa)
+Base
+—
+—
+38.0
+144.9
+5.120
+28.24
+308.7
+4.336
+∆-model
+—
+—
+2.66
+36.7
+0.407
+4.85
+178.2
+0.158
+Full
+1e-3
+—
+1.93
+13.1
+0.109
+8.59
+130.8
+0.199
+Full
+1e-4
+—
+1.8
+16.9
+0.148
+6.04
+127.5
+0.195
+Head
+1e-3
+—
+13.12
+56.4
+1.418
+9.42
+210.0
+0.933
+Head
+1e-2
+—
+5.67
+35.6
+0.484
+6.87
+172.3
+0.216
+Half
+1e-4
+—
+3.35
+24.4
+0.202
+4.26
+142.2
+0.171
+Half
+1e-3
+—
+5.27
+21.7
+0.244
+5.17
+122.2
+0.158
+Replay
+1e-4
+—
+0.6
+8.4
+0.086
+2.59
+112.6
+0.107
+Replay
+1e-3
+—
+0.6
+8.4
+0.086
+2.6
+112.0
+0.107
+L2SP
+1e-3
+3e-7
+2.83
+13.1
+0.107
+8.42
+131.9
+0.184
+L2SP
+1e-3
+3e-5
+10.77
+26.1
+0.884
+8.17
+131.4
+0.656
+L2SP
+1e-4
+3e-7
+2.04
+17.0
+0.127
+6.06
+126.7
+0.195
+L2SP
+1e-4
+3e-5
+1.47
+19.0
+0.194
+5.73
+131.4
+0.204
+The crystalline subset contains 285 configurations, excluding the high-energy and Si-only classes;
+the liquid, quenched and amorphous subset contains 141 configurations. These two subsets account
+for 426 of the 461 silica hold-out configurations. E: meV/atom; F: meV/Å. Tables S1–S3 there-
+fore describe the specified evaluation subsets rather than every configuration class in the source
+databases. Stress RMSEs (S) for both silica subsets are reported in GPa.
+2
+
+
+S2 Water simulation outcomes and properties
+All NPT runs use 256 H2O molecules at 300 K and 1 atm, with a target duration of 150 ps.
+Every failed run in this set triggers the density criterion: the density falls below 50% of its initial
+value during box expansion. Completion means survival for the stated duration, not a guarantee of
+stability at longer times.
+Table S4: Water completion status and liquid properties
+Model
+η
+λ
+NPT
+Failure
+ps
+Mean density
+g cm−3
+D
+10−9 m2 s−1
+Base
+—
+—
+Completed
+—
+0.9171 ± 0.0012
+0.02
+∆-model
+—
+—
+Completed
+—
+0.9976 ± 0.0018
+1.69
+Full
+1e-5
+—
+Failed
+1.75
+—
+—
+Full
+1e-4
+—
+Failed
+2.25
+—
+—
+Full
+1e-3
+—
+Completed
+—
+0.9746 ± 0.0061
+2.07
+Head
+1e-4
+—
+Failed
+0.50
+—
+—
+Head
+1e-3
+—
+Failed
+1.25
+—
+—
+Head
+1e-2
+—
+Completed
+—
+0.8823 ± 0.0075
+2.15
+Half
+1e-4
+—
+Failed
+1.50
+—
+—
+Half
+1e-3
+—
+Failed
+21.00
+—
+—
+Replay
+1e-5
+—
+Completed
+—
+1.0394 ± 0.0021
+2.05
+Replay
+1e-4
+—
+Completed
+—
+1.0365 ± 0.0018
+2.44
+Replay
+1e-3
+—
+Completed
+—
+1.0388 ± 0.0013
+2.27
+L2SP
+1e-4
+3e-7
+Failed
+2.50
+—
+—
+L2SP
+1e-4
+3e-6
+Failed
+2.75
+—
+—
+L2SP
+1e-4
+3e-5
+Failed
+2.25
+—
+—
+L2SP
+1e-3
+3e-7
+Failed
+25.75
+—
+—
+L2SP
+1e-3
+3e-6
+Failed
+17.00
+—
+—
+L2SP
+1e-3
+3e-5
+Failed
+4.50
+—
+—
+Density is averaged over 100–150 ps; uncertainties are standard errors from five time blocks.
+D is obtained from oxygen mean-square displacements in separate NVT simulations at 300 K and
+0.997 g cm−3, using a 5–40 ps lag-time fitting window. Diffusion coefficients are uncorrected for
+finite size and are reported as point estimates. The experimental comparison values are 0.997 g
+cm−3 and 2.41 × 10−9 m2 s−1. A dash in a property column denotes no evaluated value following
+NPT failure, not a failed NVT calculation.
+The base model, ∆-model and five fine-tuned settings complete NPT; 12 of 17 fine-tuned settings
+fail. Completion does not imply accurate density: the surviving Head setting is underdense and the
+three Replay settings are overdense. Diffusion is evaluated at a common density and therefore does
+not measure transport at each model’s own NPT equilibrium state.
+S3 Tungsten properties and dislocation calculations
+The tables separate conventional static properties from the connected dislocation landscape. Model
+labels include η and, for L2-SP, λ. All values use the same property-specific protocol across the
+tested models.
+3
+
+
+Table S5: Tungsten lattice and elastic properties
+Model
+a0
+Å
+B
+GPa
+C11
+GPa
+C12
+GPa
+C44
+GPa
+Base
+3.194
+264
+335
+228
+76
+∆-model
+3.184
+307
+514
+203
+143
+Full, 10−4
+3.191
+319
+538
+210
+148
+Full, 10−3
+3.193
+310
+514
+209
+144
+Head, 10−3
+3.190
+283
+409
+220
+142
+Head, 10−2
+3.186
+287
+422
+220
+147
+Half, 10−4
+3.192
+321
+552
+205
+141
+Half, 10−3
+3.192
+326
+563
+207
+139
+Replay, 10−4
+3.190
+322
+543
+211
+159
+Replay, 10−3
+3.190
+321
+543
+211
+159
+L2SP, 10−4, λ 10−5
+3.190
+313
+530
+204
+150
+L2SP, 10−4, λ 10−3
+3.191
+325
+540
+217
+144
+L2SP, 10−3, λ 10−5
+3.193
+303
+520
+194
+147
+L2SP, 10−3, λ 10−3
+3.189
+302
+537
+184
+130
+Table S6: Tungsten point defects and unstable stacking faults
+Model
+Vacancy
+eV
+SIA ⟨111⟩
+eV
+SIA ⟨110⟩
+eV
+SIA ⟨100⟩
+eV
+γus {110}
+J m−2
+γus {112}
+J m−2
+Base
+2.85
+5.34
+5.72
+7.29
+0.94
+1.08
+∆-model
+3.65
+11.22
+11.38
+12.44
+1.75
+1.91
+Full, 10−4
+3.38
+11.58
+11.60
+12.73
+1.62
+1.79
+Full, 10−3
+3.57
+11.15
+11.18
+12.70
+1.66
+1.80
+Head, 10−3
+3.05
+7.75
+8.61
+9.62
+1.29
+1.45
+Head, 10−2
+3.08
+7.86
+8.82
+9.64
+1.30
+1.45
+Half, 10−4
+3.68
+10.75
+11.11
+11.84
+1.58
+1.75
+Half, 10−3
+3.73
+10.49
+10.86
+11.62
+1.64
+1.80
+Replay, 10−4
+3.52
+11.50
+11.63
+12.44
+1.62
+1.78
+Replay, 10−3
+3.53
+11.49
+11.62
+12.43
+1.62
+1.79
+L2SP, 10−4, λ 10−5
+3.43
+11.63
+11.75
+12.86
+1.64
+1.80
+L2SP, 10−4, λ 10−3
+3.29
+11.41
+11.53
+12.72
+1.63
+1.81
+L2SP, 10−3, λ 10−5
+3.49
+11.58
+11.69
+12.88
+1.62
+1.78
+L2SP, 10−3, λ 10−3
+3.75
+10.87
+11.03
+12.13
+1.67
+1.83
+Point defects use fixed-volume 4 × 4 × 4 supercells with 128 ± 1 atoms and atomic relaxation to
+0.01 eV Å−1. The stacking-fault energies are maxima of relaxed ⟨111⟩γ-lines on the stated planes,
+sampled at nine shifts in 12-layer tilted periodic cells; relaxation is restricted to the plane normal
+with a 0.05 eV Å−1 force tolerance.
+4
+
+
+Table S7: Tungsten dislocation paths and line-scale energetics
+Model
+Peierls
+meV/b
+Hard–easy
+cylinder
+(meV/b)
+Hard–easy
+quadrupole
+(meV/b)
+NEB steps
+(converged)
+Γ
+eV/Å
+∆Hkp(0)
+eV
+Base
+— (profile
+negative)
+52‡
+96‡
+113 (yes)
+—
+—
+∆-model
+103.5
+132
+129
+31 (yes)
+5.32
+1.69
+Full, 10−4
+71.7
+171
+163
+31 (yes)
+6.29
+1.81
+Full, 10−3
+78.5
+145
+132
+35 (yes)
+6.32
+1.79
+Head, 10−3
+— (not
+converged)
+72
+87
+621 (no)
+6.12
+—
+Head, 10−2
+— (not
+converged)
+94
+94
+1200 (no)
+6.34
+—
+Half, 10−4
+72.0
+211
+206
+37 (yes)
+4.98
+1.51
+Half, 10−3
+70.5
+218
+210
+37 (yes)
+5.33
+1.56
+Replay, 10−4
+68.2
+195
+167
+39 (yes)
+5.97
+1.62
+Replay, 10−3
+68.4
+195
+167
+39 (yes)
+5.98
+1.62
+L2SP, 10−4, λ 10−5
+74.2
+181
+167
+31 (yes)
+6.15
+1.82
+L2SP, 10−4, λ 10−3
+70.4
+168
+156
+31 (yes)
+5.80
+1.68
+L2SP, 10−3, λ 10−5
+62.9
+130
+105
+33 (yes)
+6.72
+1.62
+L2SP, 10−3, λ 10−3
+80.6
+166
+167
+39 (yes)
+5.75
+1.60
+We use climbing-image NEB1 with 11 images in cylinders of radius 45 Å, periodic along the line,
+with atoms beyond 35 Å fixed, at least 30 Å of lateral vacuum, and a force tolerance of 0.03 eV Å−1.
+Mobile atoms are farther from transverse periodic images than the effective receptive field of every
+model. The hard core is generated by reversing the easy-core displacement field; hard–easy energy
+differences are obtained from separate relaxations and reported per Burgers vector of line length. A
+converged band and a physically meaningful barrier are separate requirements: the base-model band
+converges but falls below its metastable compact easy core. Neither Head setting converges in the
+path calculations, so no Peierls barrier or derived kink-pair enthalpy is assigned. Their hard–easy
+differences remain available from the separate core calculations.
+The quadrupole results are a geometry validation using the 135-atom periodic quadrupole ge-
+ometry represented in the dislocation dataset2 and used in the DFT benchmark3, with the cell tilt
+relaxed to zero shear stress. The hard-core columns are constrained to remain coplanar because
+the hard core is not locally stable in this cell, as in DFT. Across the 13 adapted models, excluding
+Base, the two geometries differ by 12.3 meV/b on average in absolute value and by at most 28
+meV/b. The Spearman rank correlation is ρ = 0.95, calculated from the tabulated values. Against
+the DFT reference of 129 meV/b, the mean absolute errors are 45.0 meV/b for cylinders and 36.5
+meV/b for quadrupoles. The ∆-model is within 3 meV/b of the reference in both geometries. All
+other dislocation quantities in this table use cylinders, which accommodate the bent lines required
+for line-tension calculations.
+‡ Base values are energy differences between the specified hard- and easy-core configurations.
+The compact easy core is metastable for this model, so these values do not represent excitation
+energies from its lowest-energy core. An em dash indicates that a physically meaningful value is
+not assigned; the reason is specified where applicable.
+Line tensions are calculated by constrained bow-out following Dezerald et al.4, using 30 Å-radius
+screw-dislocation cylinders of length 2b containing 1,006 atoms. All models use a0 = 3.1838 Å,
+obtained from a bulk fit with MACE-MPA-0. Outer atoms are fixed. Three atomic columns near the
+core in slab A are displaced by increments of the anisotropic elastic displacement field corresponding
+to δLP, while the corresponding columns in slab B are held at their relaxed positions; all other mobile
+atoms are relaxed with FIRE to 0.02 eV Å−1. The dimensionless displacement fractions are δ =
+5
+
+
+0.02, 0.04, 0.06 and 0.08, where LP is the period of the Peierls potential. The bending energy is
+∆ELT(δ) = E(δ, 0) −[E(δ, δ) + E(0, 0)]/2, subtracting the contribution associated with uniform
+translation of both slabs. Γ is fitted from ∆ELT = (Γ/b)(∆Y )2. The displacement difference ∆Y is
+measured by fitting each slab’s actual atomic displacements to the elastic displacement field, rather
+than using the imposed δLP.
+Relaxation partially straightens the line, making this distinction
+essential. The fits give R2 = 0.982–0.998, and omitting the largest displacement leaves Γ essentially
+unchanged.
+Kink-pair enthalpies are obtained from the discrete line-tension model H = ∑︁
+n[VP(Yn)−σb2Yn]+
+∑︁
+n[Γ/(2b)](Yn+1 −Yn)2, with segments of length b. Each model uses its own Γ and NEB profile.
+The eleven NEB points are treated as equally spaced in Y/LP and interpolated with a periodic cubic
+spline; this is an approximation and differs from the rigid-column potential used in the reference
+formulation. At zero stress, a 400-segment chain with fixed end boundaries is used to calculate a
+single-kink energy Ek, and ∆Hkp(0) = 2Ek. Stress-dependent calculations use a 360-segment chain
+and Newton saddle-point searches continued from high to low stress. Kink widths follow the tangent
+construction in Dezerald et al.4. As an implementation check, a cosine potential with an 85 meV/b
+barrier and Γ = 3.89 eV/Å reproduces the reference tungsten values approximately: ∆Hkp(0) =
+1.5–1.6 eV, Peierls stress 2.2–2.4 GPa and kink width 15.6b. The kink-pair enthalpy is derived from
+Γ and the Peierls profile and is not an independent validation. The comparison values used here
+are 70–105 meV/b for the Peierls barrier, 129 meV/b for the hard–easy difference, 3.89 eV/Å for Γ
+and 1.54 eV for the DFT-parameterized kink-pair enthalpy.
+The short-range test uses a 2,000-atom NVE cascade with a 300 eV recoil along ⟨135⟩, a 0.15
+fs timestep and 10 ps duration. All adapted models complete the test, with total-energy changes
+within 0.08 meV/atom and one or two remaining Frenkel pairs. This establishes completion under
+the stated protocol, rather than a ranking of cascade accuracy.
+S4 Silica equations of state and phase behavior
+EOS accuracy is summarized per model over five polymorphs: α-quartz, coesite, stishovite, α-
+cristobalite and tridymite. This retains the setting dependence without reproducing every fit co-
+efficient. V0, relative minimum energy ∆E0 and B0 come from third-order Birch–Murnaghan fits;
+∆E0 is referenced to α-quartz for the same model.
+Table S8: Silica EOS errors and calculation validity
+Model
+MAE V0
+Å3/atom
+MAE ∆E0
+meV/atom
+MAE B0
+GPa
+EOS status
+Base
+—
+—
+—
+Outside window
+∆-model
+0.062
+1.40
+4.92
+Valid
+Full 10−4
+0.018
+2.28
+3.34
+Valid
+Full 10−3
+0.034
+1.30
+2.28
+Valid
+Head 10−3
+—
+—
+—
+Outside window
+Head 10−2
+0.112
+5.35
+4.08
+Valid
+Half 10−4
+0.080
+2.77
+2.94
+Valid
+Half 10−3
+—
+—
+—
+Failed relaxation
+Replay 10−4
+0.018
+0.27
+1.96
+Valid
+Replay 10−3
+0.018
+0.22
+1.96
+Valid
+L2SP 10−4 λ 3×10−7
+0.022
+3.50
+3.18
+Valid
+L2SP 10−4 λ 3×10−5
+0.012
+2.00
+3.28
+Valid
+L2SP 10−3 λ 3×10−7
+0.032
+3.13
+3.32
+Valid
+L2SP 10−3 λ 3×10−5
+0.364
+7.05
+3.86
+Valid
+Errors are calculated from the tabulated fit parameters and rounded for display; their precision
+is limited by those inputs. ∆E0 errors exclude α-quartz, whose value is zero by definition. A setting
+6
+
+
+is valid only if all required fits have minima inside their sampled windows and no catastrophic
+relaxed configuration is reported. The base model and Head at 10−3 have extrapolated minima for
+the two low-density frameworks. Half at 10−3 has a failed compressed-stishovite relaxation in the
+original EOS test. These settings are excluded from aggregate EOS errors; diagnostic fits do not
+restore validity.
+The small EOS errors of several fine-tuned settings demonstrate that the property comparison
+does not select a universal accuracy winner. The validity flags retain the distinction between an
+inaccurate but valid result and a failed or extrapolated calculation.
+Table S9: Silica phase boundaries and quartz transition temperatures
+Model
+Quartz–coesite
+P1000 / bias / MAE
+(GPa)
+Coesite–stishovite
+P1000 / bias / MAE
+(GPa)
+Quartz α–β
+Tc ± 1σ (K)
+Base
+4.75 / +2.010 / 2.010
+10.03 / +2.073 / 2.073
+α–β transition not
+observed
+∆-model
+2.08 / -0.633 / 0.633
+8.08 / +0.114 / 0.114
+786.6 ± 82.2
+Full, 10−4
+2.62 / -0.123 / 0.123
+8.18 / +0.228 / 0.228
+716.1 ± 64.4
+Full, 10−3
+2.90 / +0.153 / 0.153
+7.88 / -0.075 / 0.075
+828.5 ± 48.7
+Head, 10−3
+0.80 / -1.938 / 1.938
+7.75 / -0.190 / 0.190
+776.8 ± 41.5
+Head, 10−2
+2.12 / -0.612 / 0.612
+7.95 / +0.012 / 0.021
+708.5 ± 48.3
+Half, 10−4
+3.28 / +0.553 / 0.553
+7.68 / -0.284 / 0.284
+868.5 ± 106.2
+Half, 10−3
+1.80 / -0.922 / 0.922
+8.20 / +0.239 / 0.239
+856.8 ± 25.6
+Replay, 10−4
+2.55 / -0.177 / 0.177
+8.00 / +0.053 / 0.053
+827.9 ± 58.0
+Replay, 10−3
+2.55 / -0.177 / 0.177
+8.00 / +0.060 / 0.060
+710.9 ± 98.6
+L2SP, 10−4, 3×10−7
+2.83 / +0.090 / 0.098
+7.62 / -0.320 / 0.320
+776.6 ± 28.6
+L2SP, 10−4, 3×10−5
+2.65 / -0.107 / 0.107
+7.88 / -0.072 / 0.072
+765.0 ± 106.2
+L2SP, 10−3, 3×10−7
+3.08 / +0.346 / 0.346
+8.35 / +0.391 / 0.391
+833.8 ± 36.0
+L2SP, 10−3, 3×10−5
+2.45 / -0.256 / 0.256
+7.73 / -0.227 / 0.227
+879.1 ± 25.6
+Experiment
+≈2.7 / 0 / 0
+≈8.0 / 0 / 0
+846
+The high-pressure phase boundaries are obtained from QHA free-energy crossings using the
+phonon settings specified in Methods. Base α-quartz has imaginary frequencies of approximately
+−0.5 to −1.7 THz at q points commensurate with the supercell. These are not merely interpolation
+artefacts.
+Phonopy omits imaginary modes when evaluating thermodynamic quantities, so the
+reported Base quartz free energy lacks their contributions. The Base quartz–coesite curve and its
+pressure-deviation statistics are retained as diagnostics and should not be interpreted as validated
+equilibrium QHA predictions. The direction and magnitude of the resulting phase-boundary bias
+have not been established. Commensurate-q stability checks remain incomplete for the adapted
+models, so their phase-boundary results remain subject to this verification. These limitations do
+not apply to the separate quartz α–β estimates, which use finite-time NPT structural sampling
+rather than QHA free-energy crossings.
+Quartz simulations use 576 atoms and 50 ps per sampled temperature, discarding the first 10
+ps. The c/a values from α-started runs are fitted to c0 +sT +A[max(Tc −T, 0)]2/3, weighted by the
+per-point standard errors of c/a with absolute_sigma enabled. The reported 1σ standard errors of
+Tc are the square roots of the corresponding fit-covariance diagonal entries, not confidence intervals.
+Free-exponent fits provide a sensitivity check only. Full at η = 10−4 and Replay at η = 10−3 each
+use 12 α-started points over 600–925 K and give 716.1 ± 64.4 and 710.9 ± 98.6 K, respectively.
+Other runs sample temperatures within 400–925 K; four models additionally have β-started runs.
+All thirteen adapted models have fitted transition temperatures. No α–β transition is observed for
+Base over the simulated temperature range: its c/a amplitude is only 2.4×10−3 and its fitted Tc
+standard error is 970.3 K.
+7
+
+
+Table S9 reports, in each pressure cell, P1000 / mean signed deviation / mean absolute error, all
+in GPa. For each model, deviations are Pmodel(T)−Pref(T). Quartz–coesite uses eight experimental
+temperatures from 623 to 1273 K measured by Bohlen and Boettcher5, with model pressures inter-
+polated linearly in temperature between the supplied 50 K samples. Coesite–stishovite uses eleven
+equally weighted temperatures from 700 to 1200 K at 50 K intervals against a linear approximation
+to the thermodynamic boundary of Akaogi et al.6, which connects 7.19 GPa at 700 K and 8.45 GPa
+at 1200 K. Zhang et al. report an independent in situ X-ray diffraction study of this boundary7. The
+underlying phase-boundary curves retain the lower grid point on a 0.025 GPa pressure grid. P1000
+for quartz–coesite additionally uses interpolation between pressure-grid points; coesite–stishovite
+retains the grid value. Figure 7b,c first averages signed deviations over these temperatures for each
+setting and then averages settings equally within each method; horizontal ranges show the minimum
+and maximum setting values. Figure 7d similarly reports the mean and range of fitted Tc central
+values. These ranges are not fit uncertainties or confidence intervals. L2-SP small and large denote
+λ = 3×10−7 and 3×10−5.
+S5 Training coverage and parameter changes
+The water training set spans densities of 0.899–1.062 g cm−3, with a median of 1.003 g cm−3. Only
+10 of 115 training configurations lie below 0.95 g cm−3 and four below 0.92 g cm−3. The hold-out
+interval is 0.914–1.049 g cm−3. The failed NPT runs terminate at densities of 0.209–0.493 g cm−3,
+below the training range. This establishes a departure from the sampled density range, without
+identifying the cause of expansion or exhaustively characterizing local structural coverage.
+Parameter changes are evaluated relative to the corresponding initialized model. The element-
+subset initialization is reconstructed before subtraction; frozen blocks in Head models match this
+reference to machine precision. Reported values are Euclidean norms of parameter differences, ex-
+cluding buffers such as atomic reference energies, scale/shift values and masks. Embedding combines
+node and radial embeddings; each layer combines its interaction and product blocks. Block norms
+combine in quadrature, not by addition.
+Table S10: Block-resolved parameter displacement at η = 10−3
+System
+Strategy
+Embedding
+Layer 1
+Layer 2
+Readout
+Total
+water
+Full
+0.27
+25.2
+45.6
+1.9
+52.1
+water
+Head
+0.00
+0.0
+0.0
+39.6
+39.6
+water
+Half
+0.00
+0.0
+54.3
+2.6
+54.4
+water
+Replay*
+0.25
+56.1
+83.2
+2.0
+100.3
+water
+L2SP λ=3e-5
+0.35
+8.1
+9.0
+1.3
+12.2
+water
+L2SP λ=3e-7
+0.27
+21.2
+34.0
+1.8
+40.1
+SiO2
+Full
+1.02
+51.2
+96.4
+7.3
+109.4
+SiO2
+Head
+0.00
+0.0
+0.0
+86.1
+86.1
+SiO2
+Half
+0.00
+0.0
+135.3
+26.4
+137.9
+SiO2
+Replay*
+0.28
+30.6
+51.3
+2.7
+59.8
+SiO2
+L2SP λ=3e-5
+1.54
+24.3
+23.2
+4.7
+33.9
+SiO2
+L2SP λ=3e-7
+1.02
+47.8
+76.9
+7.2
+90.9
+W
+Full
+0.75
+77.9
+54.1
+6.5
+95.1
+W
+Head
+0.00
+0.0
+0.0
+82.5
+82.5
+W
+Half
+0.00
+0.0
+48.0
+5.6
+48.3
+W
+Replay*
+0.11
+26.6
+17.7
+3.1
+32.1
+W
+L2SP λ=1e-3
+0.83
+5.3
+4.6
+0.6
+7.1
+W
+L2SP λ=1e-5
+0.50
+21.1
+18.1
+2.8
+27.9
+Replay* includes target-element rows and shared weights to make the compared parameter set
+8
+
+
+Figure S1: Quartz structural sampling and transition fits. Upper panels show c/a and lower
+panels the volume per atom. Error bars are five-block standard errors. Filled circles and open
+squares denote α-started and β-started trajectories. Dashed lines mark 846 K; dotted lines and
+shaded bands show fitted transition temperatures and their uncertainties. The panels show Base
+and 11 adapted settings. Table S9 also reports Full at η = 10−4 and Replay at η = 10−3. The base
+model has no resolved α–β transition.
+9
+
+
+more closely matched to the element-pruned models. L2-SP coefficients are shown explicitly. These
+are absolute parameter norms, not normalized distances between potential-energy surfaces.
+Head concentrates all updates in the readouts in each material. Half concentrates updates in the
+final layer and readouts, but its final-layer displacement exceeds Full only for water and silica, not
+tungsten. The material-resolved values therefore qualify the cross-material average. Stronger L2-
+SP reduces displacement, while Table S4 shows that this does not ensure completion of water NPT
+dynamics. These comparisons describe parameter redistribution; they do not establish a causal link
+between a specific block update and failure.
+S6 Numerical basis of the overall evaluation
+Strategy-level errors are arithmetic means of absolute errors over valid evaluated settings, with equal
+weight per setting and per included property component or phase. Counts are reported separately
+from errors. No property error is assigned to failed or unperformed calculations. In particular, the
+NPT screen and subsequent NVT diffusion accuracy are separate outcomes.
+Table S11: Strategy-level errors underlying the overall comparison
+Property
+Error unit
+∆
+Full
+Half
+Head
+Replay
+L2-SP
+small
+L2-SP
+large
+Water Density
+%
+0.06
+2.25
+—
+11.50
+4.14
+—
+—
+Water Diffusion
+%
+29.9
+14.1
+—
+10.8
+7.3
+—
+—
+W Elastic tensor
+%
+2.42
+3.97
+6.50
+18.45
+5.38
+1.46
+5.28
+W Point defects
+%
+6.04
+5.10
+4.00
+12.61
+6.37
+6.39
+4.61
+W Stacking faults
+%
+2.33
+0.15
+0.75
+18.32
+0.30
+0.15
+0.00
+W Peierls barrier
+Outside
+interval
+meV/b
+0.00
+0.00
+0.00
+—
+1.70
+3.55
+0.00
+W Hard–easy core ∆E
+%
+2.33
+22.48
+66.28
+35.66
+51.16
+20.54
+29.46
+W Line tension
+%
+36.76
+62.08
+32.52
+60.15
+53.60
+65.42
+48.46
+SiO2 Equilibrium
+volumes
+Å3/atom
+0.06
+0.03
+0.08
+0.11
+0.02
+0.027
+0.188
+SiO2 Relative energies
+meV/atom
+1.40
+1.79
+2.77
+5.35
+0.25
+3.32
+4.53
+SiO2 Bulk moduli
+GPa
+4.92
+2.81
+2.94
+4.08
+1.96
+3.25
+3.57
+SiO2 Quartz–coesite
+GPa
+0.63
+0.14
+0.74
+1.27
+0.18
+0.222
+0.182
+SiO2 Coesite–stishovite GPa
+0.11
+0.15
+0.26
+0.11
+0.06
+0.356
+0.150
+SiO2 Quartz α–β Tc
+K
+59.40
+73.70
+16.65
+103.35
+76.60
+40.80
+57.05
+Table S12: Numbers of valid evaluated settings
+Evaluation
+∆
+Full
+Half
+Head
+Replay
+L2-SP
+small
+L2-SP
+large
+Water NPT completion
+1/1
+1/3
+0/2
+1/3
+3/3
+0/4
+0/2
+Water diffusion evaluated
+1
+1
+0
+1
+3
+0
+0
+W Peierls barrier
+1/1
+2/2
+2/2
+0/2
+2/2
+2/2
+2/2
+SiO2 EOS
+1/1
+2/2
+1/2
+1/2
+2/2
+2/2
+2/2
+SiO2 phase boundaries
+1/1
+2/2
+2/2
+2/2
+2/2
+2/2
+2/2
+Quartz α–β evaluated
+1/1
+2/2
+2/2
+2/2
+2/2
+2/2
+2/2
+Silica polymorph ordering is evaluated separately from the relative-energy MAE. Using the
+lowest sampled energy of each of the five phases in Figure 6 (not extrapolated EOS minima), the
+10
+
+
+SCAN order is α-quartz < α-cristobalite < tridymite < coesite < stishovite. The numbers matching
+this complete order are ∆1/1, Full 2/2, Half 1/2, Head 0/2, Replay 2/2, L2-SP small 2/2 and L2-
+SP large 1/2. A wrong order is a qualitative failure (×); mixed outcomes are ◦/×. Head at η
+= 10−3 places coesite below α-cristobalite and tridymite; Head at η = 10−2 places α-cristobalite
+below α-quartz. Half at η = 10−3 and L2-SP at η = 10−3, λ = 3×10−5 also place coesite below
+α-cristobalite and tridymite; Half additionally exhibits the compressed-stishovite anomaly. Base
+places α-cristobalite and tridymite below α-quartz. The ∆-model matches the sampled order, but
+its tridymite–coesite separation is only approximately 0.024 meV/atom, so this near-degeneracy does
+not establish a robust ordering of fitted equilibrium minima. This sampled-order assessment includes
+settings excluded from quantitative EOS averages and must not be interpreted as an additional count
+of valid EOS fits.
+For silica phase boundaries, Table S11 reports temperature-averaged absolute errors: absolute
+pressure deviations are averaged over the reference temperatures specified in Table S9 and then
+equally over settings. These MAEs differ from the signed method means in Figure 7b,c. For quartz
+Tc, errors are mean |Tc−846 K| over all evaluated settings, calculated before rounding; both settings
+are included for Full and Replay. Tables 2, S11 and S12 separate L2-SP small and large consistently
+with the figures. Each group contains two settings for tungsten and silica; water has four small-λ
+settings and two large-λ settings. Replay has a mean Tc error of 76.60 K and therefore exceeds the
+≤75 K criterion in Table 2; both Replay settings completed the calculation.
+For W hard–easy core ∆E, Table S11 uses the cylinder results in Table S7 and a DFT reference
+of 129 meV/b. For each strategy, the reported error is the mean of |∆Eh−e−129|/129×100% over all
+its evaluated settings, including Head. The numbers evaluated are 1, 2, 2, 2, 2, 2 and 2 for ∆, Full,
+Half, Head, Replay, L2-SP small and L2-SP large, respectively. The numbers individually meeting
+the ≤10% criterion are 1/1, 0/2, 0/2, 0/2, 0/2, 1/2 and 0/2. Only ∆meets this criterion on the
+strategy-level mean. The qualifying L2-SP setting is η = 10−3, λ = 10−5 (130 meV/b); it belongs
+to L2-SP small, whose mean error is 20.54%; the large-group mean error is 29.46%. Quadrupole
+values are used only for geometry validation and do not enter this summary.
+For W reference intervals, error is the distance to the nearest interval boundary, zero inside,
+divided by the interval midpoint for percentage errors.
+The Peierls row uses the unnormalized
+mean distance outside 70–105 meV/b; L2-SP small has a mean outside-interval error of 3.55 meV/b,
+whereas both large-λ settings lie within the interval. W point-defect errors combine the vacancy,
+evaluated against 3.29 eV, and the three interstitial orientations, evaluated against their literature
+intervals. The elastic-tensor metric uses the Frobenius norm of the full 6 × 6 Voigt matrix with C11
+= 522, C12 = 195 and C44 = 148 GPa, consistent with Figure 4.
+Silica EOS averages exclude Head at 10−3 and Half at 10−3. Quartz Tc errors use fitted central
+values, not their uncertainty intervals.
+Water density errors use the means in Table S4; diffu-
+sion errors use uncorrected D relative to 2.41 × 10−9 m2 s−1. The diffusion evaluation count is
+not a diffusion-failure count. Rounded input values may produce small last-digit differences when
+summary errors are recomputed.
+Supplementary References
+[1] Henkelman, G., Uberuaga, B. P. & Jónsson, H. A climbing image nudged elastic band method
+for finding saddle points and minimum energy paths. J. Chem. Phys. 113, 9901–9904 (2000).
+[2] Szlachta, W. J., Bartók, A. P. & Csányi, G. Accuracy and transferability of gaussian approxi-
+mation potential models for tungsten. Phys. Rev. B 90, 104108 (2014).
+[3] Hachet, G., Ventelon, L., Willaime, F. & Clouet, E. Screw dislocation-carbon interaction in
+BCC tungsten: an ab initio study. Acta Mater. 200, 481–489 (2020).
+[4] Clouet, E., Bienvenu, B., Dezerald, L. & Rodney, D. Screw dislocations in BCC transition
+metals: from ab initio modeling to yield criterion. C. R. Phys. 22, 83–153 (2021).
+11
+
+
+[5] Bohlen, S. R. & Boettcher, A. L. The quartz ⇄coesite transformation: A precise determination
+and the effects of other components. J. Geophys. Res. Solid Earth 87, 7073–7078 (1982).
+[6] Akaogi, M., Yusa, H., Shiraishi, K. & Suzuki, T.
+Thermodynamic properties of α-quartz,
+coesite, and stishovite and equilibrium phase relations at high pressures and high temperatures.
+J. Geophys. Res. Solid Earth 100, 22337–22347 (1995).
+[7] Zhang, J., Li, B., Utsumi, W. & Liebermann, R. C. In situ x-ray observations of the coesite-
+stishovite transition: reversed phase boundary and kinetics.
+Phys. Chem. Miner. 23, 1–10
+(1996).
+12

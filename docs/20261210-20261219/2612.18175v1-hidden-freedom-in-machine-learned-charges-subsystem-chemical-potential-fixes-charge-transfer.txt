@@ -1,0 +1,860 @@
+Hidden Freedom in Machine-Learned Charges: Subsystem Chemical Potential Fixes
+Charge Transfer
+Zhenzhu Li1, 2, ∗
+1Imperial Global Singapore, 1 CREATE Way #11-01, CREATE Tower, Singapore, 138602
+2Department of Materials, Imperial College London, London SW7 2AZ, UK
+Machine-learning interatomic potentials now describe long-range electrostatics in two settings:
+charges fixed by the local chemical environment, and electrodes coupled to an electron reservoir.
+Crystals built from metallic subsystems, such as the layers of the superconductors LaFeAsO and
+CaFeAsF, belong to neither: the subsystems exchange charge with each other at fixed total charge
+until their electronic chemical potentials align. We show that energies and forces of neutral cells
+fix the capacitance between the subsystems but leave the charge transfer undetermined in both
+magnitude and direction, while including atomic partial charges as training targets repairs only the
+direction. We find that the electronic chemical potential of each subsystem provides the essential
+supervision for this charge transfer. Our training scheme reproduces the charge transfer of density-
+functional theory to within 5 % and the chemical-potential difference to within 2 %, with unchanged
+accuracy in energies and forces. Because the labels belong to single subsystems, they transfer to
+combinations never seen in training.
+From a pool of twelve labelled layers, a model trained on
+eight pairings predicts the direction of charge transfer in all thirteen unseen pairings with a sizeable
+driving force, and its magnitude within 10 % of density-functional theory in nine of them, whereas
+models trained on energies and forces alone fail. The cost of supervision therefore grows with the
+number of building blocks, not with the number of their combinations.
+Long-range electrostatics has become a standard
+ingredient of machine-learning interatomic potentials
+(MLIPs) [1–7]. Two situations are widely covered. In
+the first, the charges are set by the local chemical envi-
+ronment and stay fixed when distant parts of the system
+move; latent charges learned from energies and forces
+(E/F) describe this regime [3]. In the second, an elec-
+trode exchanges electrons with a reservoir at constant
+potential, and the work function is learned from cells of
+varying electron number, as a label [8, 9] or as the deriva-
+tive of a variational energy [10–12].
+A third situation belongs to neither, and has been
+named as an open extension of the constant-potential
+case [10].
+Two metallic subsystems that are not con-
+nected to an external reservoir exchange charge with each
+other at fixed total charge, until their electronic chemi-
+cal potentials align [Fig. 1(c)]. Examples are the charge-
+reservoir layers of iron-based superconductors and other
+modular layered crystals [13–15] [Fig. 1(a)], misfit layer
+compounds [16], graphene on metal contacts [17, 18],
+intercalated graphite [19] and metal–metal interfaces in
+catalysts [20]. We call such a system “closed” [Fig. 1(b)].
+Its thermodynamic variables are the internal charge
+transfer Q, and the conjugate driving force ∆µ, which
+is the difference between the electronic chemical poten-
+tials of the isolated subsystems. For metallic layers of
+area A across a gap g the two are tied by a parameter-
+free capacitor identity, which the DFT data of all our
+systems obey,
+Q = C ∆µ,
+C = 2ε0A
+g −δ ,
+(1)
+with δ the charge-sheet offset and the factor 2 for the two
+gaps of the periodic cell. Q is the doping level of each
+subsystem. A model that predicts an incorrect (Q, ∆µ)
+pair cannot be trusted outside the configurations it was
+trained on.
+The cell of a closed system is neutral, and this hides a
+freedom in the learned charges. E/F of neutral cells fix
+the capacitance C but neither the sign nor the magnitude
+of ∆µ, and atomic partial charges, the usual charge tar-
+get [2, 21], repair only the sign. The error is not confined
+to the charges: the energy of charge transfer is −1
+2Q∆µ,
+so the interaction of the subsystems beyond the cutoff,
+and every force derived from it, is wrong by the product
+of both errors. Here we show that the missing informa-
+tion is the electronic chemical potential of each subsys-
+tem and that a few charged calculations of the isolated
+subsystems supply it. A model supervised in this way, a
+µ-supervised MLIP (µ-MLIP), learns the correct charge
+transfer and transfers to combinations of subsystems it
+has never seen [Fig. 1].
+Model architecture.
+Each atom carries a Gaussian
+monopole qi and dipole pi (σ = 1.5 ˚A). The energy is
+E = Eloc({R}) +
+∑︂
+i
+[︂
+χiqi + 1
+2ηiq2
+i −ei·pi + |pi|2
+2αi
+]︂
++ ECoul[{q, p}].
+(2)
+The electronegativity χi, hardness ηi > 0, local field ei,
+polarisability αi > 0 and the charge-free energy Eloc are
+equivariant functions of the environment within rmax,
+built on a MACE backbone [22]; ECoul is the periodic
+Coulomb energy of the Gaussian multipoles. The multi-
+poles minimise E at fixed total charge qtot. The Lagrange
+multiplier of that constraint, λ = ∂E/∂qi, is common to
+all atoms; referred to the potential φvac of the multipoles
+arXiv:2612.18175v1  [cond-mat.mtrl-sci]  11 Dec 2026
+
+
+2
+[LaO]
++
+[FeAs]
+−
+trained
+[BiO]
++
+[CrAs]
+−
+trained
+[BiO]
++
+[FeAs]
+−
+unseen
+La
+Bi
+O
+Fe
+Cr
+As
+(a)
+(b) [LaO] / [CaF]
+(cation layer)
+[FeAs]
+(anion layer)
++Q
+−Q
+e
+−
+ transfer
+field
+vacuum gap D
+closed:
+qtot = 0
+no reservoir
+Q = C Δμ
+μcat = μan
+(c)
+vacuum level
+E
+cat
+F
+E
+an
+F
+Δμiso
+μcat
+contact: charge flows until
+Q(g − δ) / 2ε0A = Δμiso
+(d)
+atom 1
+Z1, R1
+atom i
+Zi, Ri
+atom N
+ZN, RN
+⋮
+MACE
+edges < rmax
+E
+loc
+1
+χ1, η1
+e1, α1
+q1, p1
+E
+loc
+i
+χi, ηi
+ei, αi
+qi, pi
+E
+loc
+N
+χN, ηN
+eN, αN
+qN, pN
+⋮
+⋮
+⋮
+variational
+solve
+min
+q, p E
+∑
+i
+qi = qtot
+site + Ewald
+∑
+i
+E
+loc
+i
+E
+elec
+E
+tot
+λ = ∂E/∂qi
+μ = φvac −λ
+update
+Loss = wE
+³
+E
+DFT
+−E
+tot
+N
+´
+2
++
+wF
+3N∑
+j
+|F
+DFT
+j
+−F
+tot
+j |
+2
++ wμ
+³
+μ
+DFT
+−μ
+0.1 eV
+´
+2
+isolated charged
+subsystems
+FIG. 1. (a) Modular layered crystals: a cation layer and an anion layer form one closed pair. (b) Closed two-conductor system:
+two layers exchange charge Q across a gap at fixed total charge. (c) Energy levels. Charge flows until the chemical potentials
+align, Eq. (1). (d) Architecture and training of the µ-MLIP [Eq. (2)]. The loss contains energies and forces of all training cells
+and the chemical-potential levels of the isolated charged subsystems (green).
+in the vacuum, it gives the electronic chemical poten-
+tial, µ = φvac −λ. This is variational charge equilibra-
+tion [1, 10, 21] extended by dipoles. All models below
+share this architecture; they differ only in the supervised
+labels that enter the loss.
+The hidden freedom. In density-functional theory the
+energy depends on the electron number N and on the
+external potential v, dE = µ dN +
+∫︁
+ρ δv dr [23–25]. En-
+ergies and forces of neutral cells sample the second term
+only, the response at fixed N.
+The chemical poten-
+tial µA = ∂EA/∂NA of a subsystem and its hardness
+ηA = ∂µA/∂NA are derivatives along its own electron
+number, and in a closed pair they do not appear sepa-
+rately. Two conductors that have exchanged a charge Q
+gain the energy
+ECT = −Q∆µ + Q2
+2C
+Q=C∆µ
+−−−−−−→−1
+2C ∆µ2,
+(3)
+with ∆µ = µA −µB and the hardnesses contained in C.
+Table I sorts what the data contain. The magnitude of
+∆µ enters only through ECT, 5–14 meV/atom against
+fit errors of 1.5–2 meV/atom. The sign does not appear
+to second order in Q, and the common level 1
+2(µA + µB)
+does not appear at all: it is the multiplier of the conserved
+total charge.
+TABLE I. Supervision labels and what quantity requires for
+the charge transfer of a closed pair A|B.
+Quantity
+Parity
+In neutral E/F Labels
+Response C
+none
+yes
+E/F
+Magnitude |∆µ|
+none
+only via ECT
+µ(q)
+Sign of ∆µ
+(χ, e) →−(χ, e) no, to O(Q2)
+µ(q)
+Level 1
+2(µA + µB) χi →χi + χ0
+no
+µ(q)
+The model realises the last two rows exactly. With the
+multipoles collected in x = (qi, pi), the charge-dependent
+part of Eq. (2) is
+Ech[x] = 1
+2xT(H + J)x + bTx,
+cTx = qtot,
+(4)
+with H = diag(ηi, α−1
+i ), J the Coulomb kernel, b =
+(χi, −ei) the learned linear terms and c the vector that
+sums the monopoles. For qtot = 0 two changes of the
+learned fields leave the energy and the forces of every
+configuration unchanged:
+• Sign, (χ, e) →−(χ, e): all multipoles are reversed,
+(q, p) →−(q, p), and with them Q and ∆µ. This
+is the charge-equilibration form of the q →−q in-
+variance of latent-charge models [26].
+
+
+3
+10
+20
+30
+D (Å)
+−0.2
+0.0
+0.2
+Q (e per cell)
+La–O | Fe–As
+(a)
+10
+20
+30
+D (Å)
+−0.2
+0.0
+0.2
+Ca–F | Fe–As
+(b)
+5
+10
+15
+20
+25
+D (Å)
+−0.2
+0.0
+0.2
+Al | Pt
+(c)
+−0.1
+0.1
+0.3
+q (e per cell)
+−5
+0
+μ(q) (eV)
+[LaO] layer
+(d)
+−0.1
+0.1
+0.3
+q (e per cell)
+−10
+−5
+0
+[FeAs] layer
+(e)
+La
+Ca
+Al|Pt
+1
+2
+|Q| / QDFT
+(f)
+La
+Ca
+Al|Pt
+−2
+−1
+0
+1
+Δμ / ΔμDFT
+(g)
+10
+20
+30
+D (Å)
+10
+2
+10
+3
+−Eint (meV/cell)
+La–O | Fe–As
+(h)
+10
+20
+30
+D (Å)
+10
+2
+Ca–F | Fe–As
+(i)
+10
+20
+D (Å)
+10
+1
+10
+2
+Al | Pt
+(j)
+DFT Eint (band)
+DFT, ½QΔμ
+La
+Ca
+1.0
+1.5
+2.0
+Eint / DFT
+(k)
+E/F only
+q-MLIP
+μ-MLIP
+DFT, training
+DFT, held out
+FIG. 2. Same architecture with three kinds of supervision (rmax = 7.5 ˚A). (a–c) Transferred charge against the separation
+D. Energies and forces at D = 6, 8, 10 and 15 ˚A are trained on; D = 12 ˚A (validation) and D ≥18 ˚A are held out. (d,e)
+Chemical-potential level µ(q) of the isolated [LaO] and [FeAs] layers of LaFeAsO. Five charge states are training labels of the
+µ-MLIP; q = +0.15 e is held out. (f) Prediction measured by |Q|/QDFT at D ≥18 ˚A. Band: ±5 %. (g) Chemical-potential
+difference relative to DFT. (h–j) Interaction energy of the stack relative to its isolated subsystems. (k) Interaction energy
+relative to DFT at D ≥18 ˚A. Band: ±10 %.
+• Uniform shift, χi →χi + χ0: no charge changes,
+while λ →λ+χ0, so every chemical potential shifts
+by the same constant.
+Negating the χ and e readout weights of a trained net-
+work reproduces its energies within 4 × 10−13 eV and
+its forces within 3 × 10−14 eV/˚A (Supplemental Mate-
+rial [27]). A charged cell breaks both symmetries, since
+E(qtot)−E(−qtot) = 2qtot λ(0). Training cells of an open
+electrode differ in electron number and therefore sample
+the µ dN term [10], whereas a closed system leaves the
+sign of the transferred charge undetermined.
+Systems and existing supervision. We use two closed
+systems (Supplemental Material).
+The first is a pair
+of layers from a modular crystal: a cation layer, [LaO]
+or [CaF], and an [FeAs] layer, cut from LaFeAsO and
+CaFeAsF and separated by extending the cell by D = 6–
+30 ˚A, which widens each of the two interlayer gaps per
+cell by D/2; the cation layer donates electrons, with
+∆µ = 1.589 and 1.255 eV. The second is the text-
+book capacitor, five-layer Al(111) and Pt(111) slabs with
+two equal vacuum gaps D, in which Al donates to Pt
+(∆µ = 1.571 eV). The reference Q is the induced density
+integrated between the gap midplanes, and the model
+charge is integrated in the same way, so no partitioning
+among atoms enters.
+Figure 2(a–c) shows the freedom at work. Trained on
+E/F only, 5 of 15 independently initialised models trans-
+fer charge in the wrong direction, at unchanged E/F
+accuracy. The magnitude is open as well: in all eight
+pnictide models |Q| is 19–54 % and |∆µ| 19–45 % too
+large, and for Al|Pt Q lies anywhere between −1.30 and
++1.38 times the DFT value. Each model keeps the ratio
+Q/∆µ: it has learned the capacitor but not its state of
+charge. Hirshfeld atomic charges [28] as training targets
+(q-MLIP) fix the direction, but for the pnictides Q re-
+mains 7–26 % and ∆µ 19–40 % too large, and the chem-
+ical potentials of the charged layers are 3.2–5.2 eV off
+[Fig. 2(d–g)]. Charges of neutral cells carry no informa-
+tion on µ, by the shift symmetry, and the partition is not
+the transferred charge: the Hirshfeld charge of the cation
+layers is 0.5–1.4 times the planar-integrated charge, since
+the charge transferred to a metal lies in front of its sur-
+face. Both controls and a latent-charge model are de-
+tailed in the Supplemental Material.
+
+
+4
+7
+10
+14
+gap g (Å)
+−2
+0
+2
+Qlayer / QDFT
+(a)
+La–O | Fe–As of CaFeAsF
+(seen layers, new pairing)
+7
+10
+14
+gap g (Å)
+−2
+0
+2
+(b)
+La–O | Ca–F
+(unseen pair)
+7
+10
+14
+gap g (Å)
+−2
+0
+2
+(c)
+trilayer: Fe–As layer
+7
+10
+14
+gap g (Å)
+−2
+0
+2
+(d)
+trilayer: Ca–F layer
+Y–O | Cr–Si
+Y–O | Ni–As
+Y–O | Fe–As
+Y–O | Cr–As
+Pb–F | Fe–Bi
+Bi–O | Ni–As
+La–O | Cr–Si
+Pb–F | Pd–As
+Bi–O | Cr–Si
+Bi–O | Co–As
+Bi–O | Fe–As
+Pb–F | Fe–As
+Pb–F | Cr–As
+−2
+0
+2
+Q / QDFT
+0.53
+0.61
+0.89
+0.91
+1.20
+1.43
+1.48
+1.69
+1.71
+1.71
+1.81
+2.08
+2.08
+ΔμDFT (eV):
+(e)
+12 layers, 13 unseen pairings (predicted before DFT)
+0
+1
+2
+ΔμDFT (eV)
+−2
+0
+2
+Δμmodel (eV)
+(f)
+E/F only
+μ-MLIP
+FIG. 3. Layer combinations absent from the training set, predicted without further training. Band: ±20 %. (a–d) Models
+trained on LaFeAsO and CaFeAsF: layer charge relative to DFT against the gap, for the µ-MLIP (two seeds) and E/F-only
+models (eight initialisations). (a) [LaO] on the [FeAs] layer of CaFeAsF. (b) [LaO] on [CaF]. (c,d) [FeAs] and [CaF] layers of the
+stack [LaO]|[FeAs]|[CaF]. (e) Predicted transferred charge relative to DFT at D = 10 and 15 ˚A for the thirteen unseen pairings
+with |∆µDFT| ≥0.5 eV, ordered by ∆µDFT (top). (f) Predicted against DFT chemical-potential difference of the isolated layers
+for the same thirteen pairings. (e,f) Models trained on eight pairings of twelve layers (six E/F-only initialisations).
+µ-MLIP. The data thus lack not the response C but the
+reference: µA and µB, two single-subsystem properties.
+We therefore label each subsystem on its own [Fig. 1(d)]
+with its electronic chemical potential, referenced to vac-
+uum, at small net charge q per cell,
+µ(q) = EF (q) −Vvac(q),
+(5)
+at q = −0.15, −0.05, 0, +0.05 and +0.30 e. For a metallic
+subsystem this is the Fermi level relative to vacuum, since
+EF = ∂E/∂N [29]; we call µ(q) its chemical-potential
+level. µ(0) anchors the level of the subsystem and the
+slope its hardness, and a charged isolated subsystem
+breaks both symmetries. Each subsystem is thus coarse-
+grained to two numbers, the counterparts of the elec-
+tronegativity and chemical hardness of an atom [23, 24];
+as between atoms, charge flows until the chemical poten-
+tials equalise [30], so a subsystem is labelled once and
+not once per combination. Because χi and ηi are local,
+what is learned on the isolated subsystem carries over to
+the combined system. No charge-related quantity of the
+combined system is labelled.
+With these labels alone both errors disappear. At the
+held-out separations [Fig. 2(f,g)], Q/QDFT is 0.95–0.97
+for the [LaO] pair, 0.97–0.99 for the [CaF] pair and 0.984–
+0.987 for Al|Pt, and ∆µ is 1.602–1.609, 1.231–1.237 and
+1.560–1.564 eV, within 2 % of DFT. Correct charges also
+give the right energy [Fig. 2(h–k)]. At D = 18–30 ˚A,
+entirely outside the cutoff, the E/F-only models overes-
+timate the pnictide interaction energy by 45–113 % and
+the q-MLIP by 25–80 %, while errors of the µ-MLIP are
+within 7 %. For Al|Pt the µ-MLIP reproduces the capac-
+itor term −1
+2Q∆µ of DFT within 3 %. A small energy or
+force test error therefore does not certify the long-range
+part of a potential. The test errors, 1.54–1.79 meV/atom
+for the pnictides and 0.41–0.56 for Al|Pt, are no larger
+than those of the E/F-only models. Figure 2(d,e) tests
+a charge state not used in training, q = +0.15 e: it is re-
+produced within 11 meV for [FeAs] and [CaF] and with
+an error of 124–132 meV for [LaO], the largest misfit
+of the scheme (Supplemental Material). Adding labels
+of the combined system, Q(D) and −∂E/∂Q, changes
+Q/QDFT by at most 0.005 (D ≥10 ˚A), so they are not
+needed.
+At van der Waals contact (D = 2–6 ˚A) the µ-MLIP
+gives only 0.55–0.79 of the charge integrated to the mid-
+plane, but the dipole of the induced charge between the
+
+
+5
+layer planes, which sets their potential difference and
+needs no partition [31], stays within 22 % of DFT, against
+1.32–2.02 times DFT for the q-MLIP (Supplemental Ma-
+terial, Sec. S20).
+In the bonded crystal (D = 0) the
+electron number of a layer is no longer a good variable.
+Unseen combinations. Because the levels belong to sin-
+gle subsystems and share the vacuum reference, charge
+in a pair never combined in training should flow, without
+further training, until its two levels align. Stacks were
+built from the rigid parent layers at a common in-plane
+cell, with gaps g = 6.8, 9.3 and 14.3 ˚A, and predictions
+were recorded before the DFT calculations (Supplemen-
+tal Material).
+For [LaO] on the [FeAs] layer of CaFeAsF, for [LaO]
+on [CaF], two donor layers that never meet in training
+and differ by only 0.26 eV, and for the three-layer stack
+[LaO]|[FeAs]|[CaF], the µ-MLIP gives the direction and
+0.83–1.29 of the DFT charges [Fig. 3(a–d)].
+E/F-only
+models give −0.5 to +0.9 of the small [LaO]|[CaF] trans-
+fer and overestimate the stack charges up to 2.8-fold, two
+of the eight models with reversed signs.
+Figure 3(e) tests transferability at scale. Five cation
+and seven anion layers can form 35 pairings. We train
+a model on eight pairings, in which each new layer
+occurs once (two seeds; test errors 1.0–2.6 meV/atom
+and 7–13 meV/˚A). For all thirteen unseen pairings with
+|∆µDFT| ≥0.5 eV both seeds give the right direction, and
+Q/QDFT at D = 10 and 15 ˚A lies within 10 % of DFT for
+nine of them and within the pre-registered ±20 % window
+for eleven (Supplemental Material). Of the six E/F-only
+models, three transfer charge the wrong way in at least
+twelve pairings. Fig. 3(f) shows why: the model predicts
+∆µ of unseen pairs close to DFT and E/F-only models
+do not, so the accuracy of a transferred prediction can be
+estimated from single-subsystem calculations before any
+stack is computed.
+Discussion. The result separates two tasks that are
+usually asked of one data set. The response of the elec-
+trons, capacitance and polarisability, is contained in E/F
+of neutral cells, and a variational model learns it. The
+reference, the chemical potential of each subsystem, is
+not, and a few charged single points supply it: cut the
+system into its subsystems, compute each in vacuum at
+a few net charges, reference EF to the vacuum level, and
+add µ(q) to the loss. Atomic charges, charge partitions
+and labels of the combined system are not needed.
+For open electrodes the same DFT quantity is already
+used, as a regression target [8, 9] or through E/F of
+charged cells [10], with the whole system as the charged
+object. The closed system, named there as an open ex-
+tension [10], is that case at zero bias, with the parts as the
+charged objects. Fragment-constrained equilibration [32]
+fixes fragment charges from a partition and calibrates the
+fragment potentials externally; chemical-potential labels
+supply that reference directly. Equilibration models also
+transfer charge between fragments that should keep an
+integer charge, which charge labels do not repair [33].
+The scheme therefore applies where the subsystems are
+metallic; gapped fragments, localised carriers and mixed
+valence need a response beyond quadratic hardness [34].
+Large-scale simulations of modular crystals, contacts
+and interfaces need the internal doping to be right, which
+an E/F-trained potential does not guarantee even in sign.
+Labels of each charged building block are reusable in ev-
+ery structure that contains it, so a library of labelled
+layers covers the combinatorial space of their stacks, in
+which new modular materials are searched for.
+Acknowledgments—We thank Dr. Xia Liang and
+Dr. Shuaishuai Yuan for helpful discussions and com-
+ments.
+The computational work for this article was
+performed on resources of the National Supercomput-
+ing Centre, Singapore (www.nscc.sg).
+This research is
+funded by the National Research Foundation, Prime Min-
+ister’s Office, Singapore under its Campus for Research
+Excellence and Technological Enterprise (CREATE) pro-
+gramme.
+Data availability—The code for the model, its training
+and evaluation, the DFT labels, the checksummed pre-
+dictions for the unseen pairings and the analysis scripts
+are available at https://github.com/lizhenzhupearl/
+charge-aware-MLIP-constant-potential.
+Conflicts of interest—The authors declare no compet-
+ing interests.
+AI use disclosure—Claude (Anthropic; Claude Opus
+models, accessed through Claude Code, 2026) was used
+to write and debug code for model training, evaluation
+and data analysis, to generate the figures from the com-
+puted data, and to draft and revise parts of the text. The
+authors designed the study, fixed the physical criteria and
+pre-registered tests, and reviewed all code, numerical re-
+sults, figures and text. The DFT reference calculations
+were run with standard codes and checked by the authors.
+The authors take full responsibility for the content.
+∗zhenzhu.li@imperial.ac.uk
+[1] A. K. Rapp´e and W. A. Goddard, Charge equilibration
+for molecular dynamics simulations, J. Phys. Chem. 95,
+3358 (1991).
+[2] T. W. Ko, J. A. Finkler, S. Goedecker, and J. Behler, A
+fourth-generation high-dimensional neural network po-
+tential with accurate electrostatics including non-local
+charge transfer, Nat. Commun. 12, 398 (2021).
+[3] B. Cheng, Latent ewald summation for machine learning
+of long-range interactions, npj Comput. Mater. 11, 80
+(2025), 2408.15165.
+[4] W. J. Baldwin, I. Batatia, M. Vondr´ak, J. T. Margraf,
+and G. Cs´anyi, Design space of self-consistent electro-
+static machine learning interatomic potentials (2026),
+arXiv:2603.14700.
+[5] I. Batatia, W. J. Baldwin, D. Kuryla, J. Hart, E. Ka-
+soar, A. M. Elena, H. Moore, M. J. Gawkowski, B. X.
+
+
+6
+Shi, V. Kapil, P. Kourtis, I.-B. Magd˘au, and G. Cs´anyi,
+MACE-POLAR-1: A polarisable electrostatic foundation
+model for molecular chemistry (2026), arXiv:2602.19411.
+[6] A. Grisafi, A. Bussy, M. Salanne, and R. Vuilleumier,
+Predicting the charge density response in metal elec-
+trodes, Phys. Rev. Mater. 7, 125403 (2023).
+[7] S. Falletta, A. Cepellotti, A. Johansson, C. W. Tan, M. L.
+Descoteaux, A. Musaelian, C. J. Owen, and B. Kozinsky,
+Unified differentiable learning of electric response, Nat.
+Commun. 16, 4031 (2025), 2403.17207.
+[8] N. Bergmann, N. Bonnet, N. Marzari, K. Reuter, and
+N. G. H¨ormann, Machine learning the energetics of
+electrified solid-liquid interfaces, Phys. Rev. Lett. 135,
+146201 (2025).
+[9] R. Wang, S. Fang, Q. Huang, and Y. Liu, Constant-
+potential machine learning force field for the electrochem-
+ical interface, J. Chem. Theory Comput. 21, 7628 (2025).
+[10] Z. Song, J. Wang, J. Han, and L. Li, Thermodynami-
+cally consistent machine learning potentials for constant-
+potential simulations, Phys. Rev. Lett. 137, 168001
+(2026).
+[11] Z. Song, J. Han, G. Henkelman, and L. Li, Charge-
+optimized electrostatic interaction atom-centered neural
+network algorithm, J. Chem. Theory Comput. 20, 2088
+(2024).
+[12] S.-J. Shin, K. D. Fong, and A. Walsh, Constant poten-
+tial electrochemistry with multiscale quantum mechani-
+cal / machine learning simulations, ChemRxiv preprint
+(2025).
+[13] Y. Kamihara, T. Watanabe, M. Hirano, and H. Hosono,
+Iron-based layered superconductor La[O1−xFx]FeAs (x =
+0.05–0.12) with Tc = 26 K, J. Am. Chem. Soc. 130, 3296
+(2008).
+[14] A. Iyo, K. Kawashima, T. Kinjo, T. Nishio, S. Ishida,
+H. Fujihisa,
+Y. Gotoh,
+K. Kihou,
+H. Eisaki, and
+Y. Yoshida, New-structure-type Fe-based superconduc-
+tors: CaAFe4As4 (A = K, Rb, Cs) and SrAFe4As4 (A =
+Rb, Cs), J. Am. Chem. Soc. 138, 3410 (2016).
+[15] K. Ogawa and A. Walsh, Electrostatic control of elec-
+tronic structure in modular inorganic crystals, J. Am.
+Chem. Soc. 147, 821 (2025).
+[16] L. Zullo, G. Marini, T. Cren, and M. Calandra, Misfit
+layer compounds as ultratunable field effect transistors:
+From charge transfer control to emergent superconduc-
+tivity, Nano Lett. 23, 6658 (2023).
+[17] G. Giovannetti, P. A. Khomyakov, G. Brocks, V. M.
+Karpan, J. van den Brink, and P. J. Kelly, Doping
+graphene with metal contacts, Phys. Rev. Lett. 101,
+026803 (2008).
+[18] P. A. Khomyakov, G. Giovannetti, P. C. Rusu, G. Brocks,
+J. van den Brink, and P. J. Kelly, First-principles study
+of the interaction and charge transfer between graphene
+and metals, Phys. Rev. B 79, 195425 (2009).
+[19] T. E. Weller, M. Ellerby, S. S. Saxena, R. P. Smith,
+and N. T. Skipper, Superconductivity in the intercalated
+graphite compounds C6Yb and C6Ca, Nat. Phys. 1, 39
+(2005).
+[20] J. R. Kitchin, J. K. Nørskov, M. A. Barteau, and J. G.
+Chen, Role of strain and ligand effects in the modification
+of the electronic and chemical properties of bimetallic
+surfaces, Phys. Rev. Lett. 93, 156801 (2004).
+[21] Y. Shaidu, F. Pellegrini, E. K¨u¸c¨ukbenli, R. Lot, and
+S. de Gironcoli, Incorporating long-range electrostat-
+ics in neural network potentials via variational charge
+equilibration from shortsighted ingredients, npj Comput.
+Mater. 10, 47 (2024).
+[22] I. Batatia, D. P. Kov´acs, G. N. C. Simm, C. Ortner,
+and G. Cs´anyi, MACE: Higher order equivariant message
+passing neural networks for fast and accurate force fields,
+in Advances in Neural Information Processing Systems,
+Vol. 35 (2022) pp. 11423–11436.
+[23] R. G. Parr, R. A. Donnelly, M. Levy, and W. E. Palke,
+Electronegativity: The density functional viewpoint, J.
+Chem. Phys. 68, 3801 (1978).
+[24] R. G. Parr and R. G. Pearson, Absolute hardness: com-
+panion parameter to absolute electronegativity, J. Am.
+Chem. Soc. 105, 7512 (1983).
+[25] P. Geerlings, F. De Proft, and W. Langenaeker, Con-
+ceptual density functional theory, Chem. Rev. 103, 1793
+(2003).
+[26] E.
+Ibrahim,
+Exact
+periodic
+electrostatics
+for
+latent-charge
+machine-learning
+potentials
+(2026),
+arXiv:2611.06575.
+[27] See Supplemental Material at [URL will be inserted by
+publisher] for computational details, the sign and sym-
+metry tests, the control models, the label convention for
+charged cells, and the unseen-pairing tests, which in-
+cludes Refs. [35–38].
+[28] F. L. Hirshfeld, Bonded-atom fragments for describing
+molecular charge densities, Theor. Chim. Acta 44, 129
+(1977).
+[29] J. F. Janak, Proof that ∂e/∂ni = εi in density-functional
+theory, Phys. Rev. B 18, 7165 (1978).
+[30] R. T. Sanderson, An interpretation of bond lengths and
+a classification of bonds, Science 114, 670 (1951).
+[31] J. Yang, B. Li, S. Mattoso, A. Abdelkawy, M. Todor-
+ova, and J. Neugebauer, Macro-dipole-constrained learn-
+ing of atomic charges for accurate electrostatic poten-
+tials at electrochemical interfaces, Phys. Rev. Lett. 136,
+118001 (2026).
+[32] A. R. Peeketi,
+B. P. Uberuaga, and T. E. Jones,
+Fragment-constrained charge equilibration for charge-
+aware machine learning potentials at electrochemical in-
+terfaces (2026), arXiv:2604.27910.
+[33] M. Vondr´ak, K. Reuter, and J. T. Margraf, Pushing
+charge equilibration-based machine learning potentials to
+their limits, npj Comput. Mater. 11, 288 (2025).
+[34] T. Verstraelen, P. W. Ayers, V. Van Speybroeck, and
+P. Bultinck, ACKS2: Atom-condensed kohn-sham DFT
+approximated to second order, J. Chem. Phys. 138,
+074108 (2013).
+[35] G. Kresse and J. Furthm¨uller, Efficient iterative schemes
+for ab initio total-energy calculations using a plane-wave
+basis set, Phys. Rev. B 54, 11169 (1996).
+[36] G. Kresse and D. Joubert, From ultrasoft pseudopoten-
+tials to the projector augmented-wave method, Phys.
+Rev. B 59, 1758 (1999).
+[37] P. E. Bl¨ochl, Projector augmented-wave method, Phys.
+Rev. B 50, 17953 (1994).
+[38] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized
+gradient approximation made simple, Phys. Rev. Lett.
+77, 3865 (1996).

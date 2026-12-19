@@ -1,0 +1,1873 @@
+Benchmarking Charge-Aware Neuroevolution Potentials for
+Reactive Molecular Dynamics at Graphite–Electrolyte Interfaces
+Daniil S. Alekseev1,2,∗, Ilya V. Chepkasov1,2, Alexander G. Kvashnin2,
+Alexey S. Galushko1, Viktor S. Baidyshev1,2, Mikhail N. Khrizanforov1,
+Vladimir Ya. Lee1, Valentine P. Ananikov1
+1Zelinsky Institute of Organic Chemistry, Russian Academy of Sciences, Moscow, Russia
+2Skolkovo Institute of Science and Technology, Bolshoy Boulevard 30, bld. 1, 121205 Moscow, Russia
+∗Corresponding author: Daniil.Alekseev@skoltech.ru
+Abstract
+Modeling early solid–electrolyte interphase formation on graphite requires interatomic po-
+tentials that suppress unphysical charge leakage across the electrolyte while capturing electron
+transfer and bond-breaking energetics at lithiated interfaces. Building on qNEP’s long-range
+electrostatics in GPUMD, we implemented GPU-accelerated global and split-charge equilibration
+(QEq and SQE) for the neuroevolution potential (NEP) in GPUMD, at 6–37 times the cost of
+short-range NEP at 4380 atoms (8.8 and 55 ms/step for learned QEq and SQE) and tested up
+to 35 040 atoms. A 30 ns simulation with tabulated NEP–QEq sampled primary ethyl methyl
+carbonate cleavage and secondary H transfer between fragments, yet on 28 common reaction
+paths the trajectory potential underestimated 25 sampled energy maxima against PBE-D3 (mean
+absolute error 1.51 eV). Fixed-geometry controls isolate three distinct demands on charge models:
+as guaranteed by construction, split-charge equilibration preserved the net charge of disconnected
+ethylene carbonate under a 0 to 6 V source change while retaining dipolar polarization; during
+ring opening at two LiC6 contacts, all tested NEP–QEq and NEP–SQE fits still predicted much
+smaller charge changes than DDEC6; and prescribing neutral and reduced regional states avoided
+the large overshoot of global QEq on contacts excluded from the targeted fit, but predicted
+near-zero ring-opening energies and still missed the PBE-D3 ordering. Together, these bench-
+marks separate blocking field-driven leakage from recovering interfacial electron transfer and
+charge-state energetics—the bottlenecks that must be resolved to move from sampling reaction
+cascades to predicting interfacial reactivity.
+1
+Introduction
+The formation of the solid electrolyte interphase (SEI) on graphite involves a network of electro-
+chemical and chemical reactions [1, 2]. Electrolyte reduction can follow competing pathways [3, 4],
+and the resulting intermediates can decompose further or react with other electrolyte components [5].
+In mixed carbonate electrolytes, the local solvation environment and coordination to Li+ affect
+which molecules are reduced [6]. The first decomposition reactions thus determine which species are
+available to react next. To understand the early SEI, we need to follow those products after they
+form.
+Ab initio molecular dynamics (AIMD) has resolved individual decomposition events at graphitic
+edges [7]. Machine-learned interatomic potentials (MLIPs) now make it possible to follow the
+evolution of graphite and alkali-metal interfaces, tracing sequences of reactions and reaching the
+hundred-nanosecond scale [8–11]. At these scales, an error in an early decomposition step can change
+the intermediates that feed the rest of the network. The resulting chemistry depends on the accuracy
+of the individual reaction paths, which standard energy and force errors only partly capture [12].
+The electrostatic energy couples a solvent molecule to atoms outside its local environment. The
+charge on the molecule can also respond to changes beyond that environment. The qNEP extension
+of the neuroevolution potential (NEP) evaluates long-range electrostatics with charges predicted
+1
+arXiv:2612.20012v1  [physics.comp-ph]  12 Dec 2026
+
+
+from local descriptors [13]. A variational charge solve lets these charges respond to more distant
+changes by determining them jointly for the whole system [14, 15]. We use this type of solve with
+the electrostatics infrastructure of qNEP in GPUMD. DP-QEq provides a precedent for using a
+variational charge model at a metal–electrolyte interface to capture lithium dendrite formation [16].
+Global charge equilibration (QEq) imposes a common chemical potential and can therefore give
+fractional charges to electronically disconnected molecules [17]. This behavior can persist when the
+QEq parameters are learned [18]. Split-charge equilibration (SQE) limits redistribution to the edges
+of a transfer graph, and redoxSQE adds discrete ionization states [19, 20]. Constraints on fragment
+charges can also change the predicted response of an electrode–electrolyte interface, even at the
+same learned parameters [21]. A reactive interface places two demands on these constraints. They
+have to suppress charge leakage between separated molecules and still allow an electron to pass from
+the electrode to a reacting carbonate. That transfer has an energy cost, which affects whether the
+reaction occurs.
+At fixed coordinates, the equilibrium charges locate the minimum of the charge energy. Its
+curvature controls the response to a field and can be poorly determined by a fit to equilibrium
+charges alone [22]. For electrolyte reduction, the change in electronic state also changes the energy
+along the bond-breaking path. The message-passing network with iterative charge equilibration
+(MPNICE) feeds the self-consistent charges back into the atomic features, so that the predicted
+short-range energy depends on the charge state [23]. Wei et al. fitted MPNICE to reduced and
+unreduced electrolytes in solution and found that, in their initial model, an excess electron could
+still spread over several ethylene carbonate (EC) molecules [24]. At a graphite interface, changes
+in group charges show where the model places the transferred charge and which region supplies it.
+Energies on those same geometries show how well the model describes the bond-breaking path. The
+energy difference between two prescribed charge states at fixed geometry gives a separate measure of
+the cost of moving the charge.
+Here we combine NEP in GPUMD with global QEq using tabulated electronegativities and
+hardnesses [25, 26]. We train the short-range potential against PBE-D3 energies and forces using
+active learning [27, 28]. In a 30 ns reactive trajectory of this interface, ethyl methyl carbonate (EMC)
+exhibits the largest fractional loss of intact molecules. PBE-D3 gives higher sampled energy maxima
+than the production tabulated NEP–QEq for the EMC cleavage and for most of the other benchmark
+paths. This discrepancy motivates a comparison of NEP and MACE against PBE-D3 on common
+reaction geometries [29, 30]. To investigate the role of the charge model in these discrepancies, we
+implement and evaluate machine-learned QEq and SQE, examining charge redistribution between
+reacting carbonates and their donor regions. Region-constrained QEq extends the comparison to the
+energies of prescribed neutral and reduced states on the same atomic geometries. Together, these
+comparisons separate three demands on charge-aware electrochemical potentials—blocking field-
+driven leakage, recovering interfacial transfer amplitude, and ordering competing charge states—and
+identify the hypotheses that remain to be tested.
+2
+Methods
+2.1
+Charge-aware NEP and GPU implementation
+We add a stationary charge energy to the local NEP energy ENEP(R) [17, 25]. At fixed nuclear
+coordinates, global charge equilibration (QEq) minimizes
+UQEq(q) = χTq + 1
+2qTAq −(Φ(q))Tq,
+1Tq = Qtot.
+(1)
+Here q is the atomic charge vector, Φ(q) the imposed offsets, and A = diag(J) + K. The matrix K
+includes the Coulomb self energy of Gaussian charges. The separate diagonal J describes atomic
+hardness.
+Production NEP–QEq uses elementwise χ, J and Gaussian widths σ [16]. Learned QEq retains
+the widths σ and predicts environment-dependent electronegativities χi and positive hardnesses Ji
+from the NEP hidden layer (Fig. 1a; SI, Sec. S1.1 and S2.2).
+2
+
+
+Split-charge equilibration (SQE) assigns transfers pb to local contacts [19]. The incidence matrix
+B maps each transfer to its two atoms with entries +1 and −1 (Fig. 1b). The indicator matrix W
+assigns one wire transfer wa to each electrode atom, with a common conductance gwire. We minimize
+q = q0 + Bp + Ww,
+∑︂
+a
+wa = 0,
+USQE = χTq + 1
+2qTAq +
+∑︂
+b
+p2
+b
+2gb
++
+∑︂
+a
+w2
+a
+2gwire
+−(Φ(w))Tw.
+(2)
+Local NEP features give the reference charges q0 and, with a distance switch, the contact conductances
+gb (SI, Sec. S1.2). Conductances set the cost of equilibrium redistribution. The SQE source offsets
+act on wire transfers, while the global QEq offsets in Eq. (1) act on atomic charges.
+To probe the energetics of localized redox states at fixed coordinates, we also evaluate region-
+constrained QEq with prescribed group sums Cq = bs, where each row of C sums the charges of one
+region (SI, Sec. S1.3). The neutral state (s = 0) sets the carbonate charge to zero. The reduced state
+(s = 1) assigns −e to the carbonate and compensates on the donor. The difference E1 −E0 gives the
+model cost of this redistribution. SI, Sec. S1.3 defines the groups and the auxiliary two-state model.
+The production cell contains two graphite slabs in ethylene carbonate (EC), dimethyl carbonate
+(DMC), ethyl methyl carbonate (EMC) and LiPF6 (Figs. 1c and 2). At target Qtot = 0, the
+imposed offsets are −4.5 V on the Li-accepting slab (LiCx), +1.5 V on the source slab and zero
+in the electrolyte. The nominal 6 V is an imposed offset difference without calibration to Li+/Li.
+Electrostatics use particle–particle particle–mesh (PPPM) and a dipole correction normal to the
+slabs [31].
+In GPUMD [26], we extended qNEP electrostatics [13] to apply the reciprocal potential to trial
+charges during each conjugate-gradient iteration. Global QEq projects the atomic charge updates,
+and SQE solves in transfer space with a constraint on the wires. Forces follow from explicit geometry
+derivatives at the constrained minimum, including the derivatives of the learned charge parameters
+(SI, Sec. S1). On a single RTX PRO 4500 Blackwell GPU at 4380 atoms, full MD steps with PPPM
+charge equilibration take 8.84 ms/step for learned QEq and 55.29 ms/step for interface-trained SQE
+(versus 1.50 ms/step for short-range NEP alone); scaling up to 35 040 atoms and solver verification
+are detailed in SI, Sec. S1.4 and Table S5.
+2.2
+Reference data and potential training
+The initial training set was seeded from the bulk liquid carbonate electrolyte configurations of
+Chalykh et al. [32] (EC, EMC, and LiPF6 solutions), which were relabeled consistently with PAW
+and PBE-D3 single-point calculations in VASP [33–35]. Subsequent active learning expanded this
+pool to EC/DMC/EMC–LiPF6 electrolytes, bulk graphite, lithiated graphite (LiCx), graphite–
+electrolyte interfaces, and reactive cuts around bond-breaking events (26 954 energy–force records
+representing 25 217 unique geometries in total; SI, Sec. S2.1 and Table S3). Matched spin-polarized
+calculations probe sensitivity for paths with possible radical products (SI, Sec. S3.4 and Fig. S5).
+Born effective charges, which qNEP can use as targets, are polarization derivatives defined for
+insulators; in a metallic electrode the static field is screened and they cannot be assigned atom
+by atom. We therefore fit static DDEC6 atomic populations, defined for both the electrolyte and
+conducting graphite [36], which can be summed over reactants, products and donors.
+The production tabulated NEP–QEq uses the residual targets
+Etarget = EDFT −UQEq,
+Ftarget = FDFT −FQEq.
+(3)
+For the learned variants, the NEP body and charge parameters are fitted jointly to total energies,
+forces and DDEC6 atomic charges (SI, Sec. S2.2). We compare two learned variants—a background-
+trained NEP–QEq (background E/F and the primary DDEC6 set) and an interface-trained NEP–SQE
+(additionally fitted to targeted interface paths)—alongside compact fine-tuned MACE-MPA-0 and
+zero-shot MACE-OMOL-0 [29, 30, 37] (Table S4 lists all models). MACE-OMOL-0 is evaluated
+zero-shot with its native ωB97M-V/def2-TZVPD reference (SI, Sec. S2.3).
+3
+
+
+a
+NEP–QEq: BASELINE AND LEARNED PARAMETERS
+j
+i
+1.87 Å
+Li⁺ and carbonyl O,
+6 Å environment
+descriptor
+35
+hi
+hidden
+80 neurons
+Global QEq charge solve
+E = ENEP + Uch(q*)
+short range + minimized charge energy
+b
+CHARGE MODEL VARIANTS
+global QEq (baseline)
+unrestricted charge redistribution
+split charge (SQE)
+graph-restricted charge redistribution
+Δq
+anode
+cathode
+g = 0
+pe
+anode
+cathode
+Σi qi = Qtotal
+q = q⁰ + Bp;  penalty ½ Σₑ pₑ²/gₑ
+Region-constrained QEq: prescribed regional charges
+c
+ACTIVE LEARNING, MODEL FITTING AND BASELINE INTERFACE
+LiCx electrode
+EC / DMC / EMC + LiPF₆
+graphite electrode
+Global QEq solve
+One constraint: Σi qi = 0
+Tabulated χ, J by element
+Gaussian charge widths σ
+Φ = −4.5 V
+Φ = +1.5 V
+Imposed potential offsets (6 V example) (Φ = 0 V in electrolyte)
+Gaussian electrostatics (PPPM) with slab dipole correction
+Usrc = −Σi Φi qi,    ΔΦ = Φgraphite − ΦLiCₓ = 6 V
+1 MD in GPUMD
+bulk, interface,
+LiCₓ, two-electrode
+cell at 0 / 6 V
+2
+select
+Extrapolation:
+D-optimal grade γ
+Reactive events:
+persistent bond 
+changes
+3
+cut DFT cells
+VASP PBE-D3
+energies and forces
+DDEC6 when
+available
+4
+retrain
+Baseline QEq:
+residual E/F fit
+Learned models:
+joint E/F/q fit
+γ
+E
+χ
+J
+next iteration
+term
+quantity
+tabulated
+learned
+Eᵢ
+atomic energy
+NEP
+NEP
+χᵢ
+electronegativity
+table
+NEP head
+Jᵢ
+hardness
+table
+NEP head
+qᵢ
+atomic charge
+QEq solve
+QEq solve
+χi, Ji are learned (dashed) only in extensions.
+qi is solved variationally, not a direct network output.
+Uch(q) =
+Σᵢ χᵢ qᵢ
++
+½ Σᵢⱼqᵢ Aᵢⱼqⱼ
++
+Usrc
+electronegativity
+hardness (Ji) + Coulomb (σ)
+source work
+q* = arg min Uch(q)
+subject to  Σi qi = Qtotal
+Conjugate-gradient charge solve
+Neutral state
+donor (D)
+carbonate (M)
+ΔQD = 0
+QM = 0
+Reduced state
+donor (D)
+carbonate (M)
+ΔQD = +e
+QM = −e
+prescribed states
+(fixed nuclei)
+Σi∈R qi = QR
+R ∈ {D, M}
+χ, J (extensions)
+GPU implementation using qNEP electrostatics (PPPM)
+Figure 1: Charge-aware NEP framework and charge-model comparisons. (a) Tabulated
+and learned NEP–QEq in GPUMD. (b) Global QEq, internal SQE contacts and prescribed regional
+states. (c) Active learning, residual energy and force fitting for production (with joint energy, force
+and DDEC6-charge fitting for the learned variants), leading to the production cell and imposed
+offsets for tabulated NEP–QEq (baseline).
+4
+
+
+2.3
+Active learning and reaction benchmarking
+A D-optimality grade guided the selection of unfamiliar local NEP environments for DFT labeling
+[27, 28]. Later reaction-driven sampling added geometries around persistent bond changes in MD
+and metadynamics (SI, Sec. S3).
+Production MD ran for 30 ns at 450 K (Bussi–Donadio–Parrinello NVT thermostat, 0.5 fs step),
+with 18 neutral Li atoms inserted sequentially at the source face while holding total cell charge at
+zero and restraining outer slab atoms along the cell normal. QEq determines the resulting charge
+redistribution. Quantitative species analysis uses the 10–30 ns window after exact charge projection
+was enforced (SI, Sec. S3.3).
+Atom indices track the solvent molecules, and changes in covalent connectivity identify prod-
+ucts. Model nudged elastic bands guided the selection of DFT single points from MD-event cuts,
+metadynamics paths and molecular probes [38]. SI, Sec. S3.4 describes the EMC ethyl–O example.
+The benchmark uses 160 spin-unpolarized (ISPIN=1) single points on 28 common paths; 93 of
+the 160 images, including the tracked EMC cut, have odd electron counts. Energies use the first
+image as the zero for each method. The comparison uses sampled maxima, last-image energies and
+Cartesian force errors. The maxima are defined on selected geometries, distinct from activation
+barriers on optimized DFT paths. For the charge-solver control we held the short-range energy, χ
+and J fixed and switched from SQE to global QEq on the same geometries.
+3
+Results
+3.1
+Long-time reactive dynamics at the graphite–electrolyte interface
+The 30 ns trajectory followed a graphite–carbonate interface as neutral Li was periodically added
+at the source face (Fig. 3b). By 10 ns, four of the ten added atoms had reached the zone at the
+accepting graphite edge, and by 30 ns, nine of the 18 added atoms were located in this zone (Fig. 3b;
+final spatial distribution in Fig. 3a). The following analysis uses the 10–30 ns window, after the
+initial 10 ns where the speed of Li movement toward anode was tracked.
+From a loaded cell containing 31 ethylene carbonate (EC), 26 ethyl methyl carbonate (EMC) and
+30 dimethyl carbonate (DMC) (1992 atoms total; Fig. 2), 31 EC, 23 EMC and 30 DMC remained
+intact at 0 ns after the 50 ps equilibration, and 30 EC, 12 EMC and 30 DMC remained intact at
+10 ns; between 10 and 30 ns, five of the 12 remaining EMC, four of 30 EC and one of 30 DMC
+underwent persistent bond cleavage, leaving 7, 26 and 29 intact molecules at 30 ns, respectively
+(invariant to ±0.05 Å cutoff shifts; Fig. 3c and SI, Sec. S3.3). EMC had the largest fractional loss in
+this trajectory.
+The products also changed throughout the continuation (Fig. 3d). Counts of CH2O and C2H6
+components increased from one to six and two to six, respectively. The CH3O count decreased from
+nine to four, while CO2 was already abundant at 10 ns and changed from ten to eleven. Three of
+the ten persistent solvent losses occurred within 5 Å of the accepting edge and six within 10 Å. The
+four remaining events occurred 20–27 Å from that edge. At 30 ns, the five C2H5 components were
+within 2.1 Å of the accepting edge along the cell normal, whereas ten of the eleven CO2 components
+were more than 19 Å away.
+Tracking atom identities resolved both primary and secondary transformations. At ˜16 ns, the
+ethyl–O distance of one EMC molecule increased from 1.38 to 2.46 Å, giving ethyl and carbonate
+fragments. In a separate event at 17 ns, an ethyl fragment took H from a methoxy fragment to form
+ethane and formaldehyde (Fig. 3e). The fragments in the second event came from two other EMC
+molecules. Their reaction gives one route by which an error in the chemistry that supplies such
+fragments can affect later products. We used the tracked ethyl–O cleavage to check the energy of a
+primary step against DFT.
+5
+
+
+Li-accepting graphite
+450 atoms · Φ = −4.5 V
+Electrolyte (EC : EMC : DMC + LiPF6)
+1092 atoms · Φ = 0 V
+Source graphite
+450 atoms · Φ = +1.5 V
+EC  (×31)
+EMC  (×26)
+DMC  (×30)
+PF −
+6  (×4)
+Li +  (×4)
+Figure 2: Initial two-electrode graphite–electrolyte simulation cell. Top: side view of
+the 1992-atom periodic cell showing the two 450-atom H-terminated five-layer graphite electrodes
+separated by a 1092-atom carbonate electrolyte slab. The lighter-colored atoms on outer parts of
+electrodes are fixed along x-axis and free in yz-plane during dynamics. Bottom: representations and
+counts of the electrolyte constituents: 31 EC (blue), 26 EMC (orange), 30 DMC (purple), 4 PF−
+6
+(orange P, blue F) and 4 initial Li+ (green; 18 additional Li+ ions are inserted near the source face
+during the 30 ns run).
+6
+
+
+dx = 0 →34.2 Å
+Li-accepting
+graphite
+Source
+graphite
+Added Li (green)
+a  Graphite–electrolyte cell at 30 ns
+0
+10
+20
+30
+Production time (ns)
+0
+5
+10
+15
+20
+Li count
+b  Added Li progression
+Added Li
+At accepting edge
+0
+5
+10
+15
+20
+25
+30
+Production time (ns)
+0
+10
+20
+30
+Intact molecules
+c  Intact solvent molecules
+EC
+EMC
+DMC
+0
+5
+10
+15
+20
+25
+30
+Production time (ns)
+0
+2
+4
+6
+8
+10
+Fragment count
+H transfer (e)
+d  Secondary fragment conversion
+CH3O
+CH2O
+C2H6
+e  Secondary H transfer
+17.036 ns
+17.038 ns
+CH3O
+C2H5
+CH2O
+C2H6
+H transfer
+Transferred H
+CH3O + C2H5 →CH2O + C2H6
+Figure 3: Reactive dynamics of the graphite–carbonate interface with tabulated NEP–
+QEq. (a) Interface at 30 ns (viewed parallel to the graphene sheets across the electrolyte gap
+dx = 0 →34.2 Å), with added Li highlighted in green. (b) Cumulative counts of Li atoms added
+near the source face and of added Li atoms reaching the accepting-edge zone (11 Å ≤x ≤xedge +1 Å,
+where x is measured from the left box boundary and xedge is the largest x coordinate of the accepting
+electrode). (c,d) Counts of intact carbonates and reacting secondary fragments (CH3O, CH2O and
+C2H6). Shading in (a–c) marks the first 10 ns. (e) Local configurations immediately before and
+after H transfer from methoxy to ethyl, with the transferred H atom highlighted in orange.
+7
+
+
+3.2
+Reaction energetics on matched geometries
+We evaluated the tracked ethyl methyl carbonate cleavage on seven common geometries of a neutral
+129-atom cut (Fig. 4a and Fig. S4). The highest sampled energy relative to the first image for each
+method was 0.70 eV for the trajectory potential and 2.34 eV for PBE-D3. MACE-OMOL-0 gave
+3.27 eV on the same images, see dashed line in Fig. 4a. Thus, the trajectory potential gave lower
+value compared to sampled PBE-D3 by 1.64 eV on this cut (the tracked cut has an odd electron
+count and no spin-polarized reference; on a related Li-assisted EMC probe, spin polarization lowers
+the cleaved image by 0.30 eV relative to the first image, Fig. S5b).
+The tendency to predict low maxima extends beyond this event. The production potential
+gave lower maxima than PBE-D3 on 25 of the 28 common paths, with a mean signed error of
+−1.42 eV and a mean absolute error (MAE) of 1.51 eV (Fig. 4b). Its last-image energy MAE was
+1.43 eV. Background-trained NEP–QEq and interface-trained NEP–SQE reduced the maximum-
+energy MAE to 1.19 and 0.87 eV (mean signed errors −1.00 and −0.39 eV), with path-averaged
+Cartesian force errors of 0.259 and 0.314 eV/Å (path-averaged as defined in SI, Sec. S3.4; pooled
+RMSEs in Fig. S1b,e,h). Compact fine-tuned MACE-MPA-0 gave a maximum-energy MAE of
+0.66 eV (mean signed error −0.33 eV) and a force error of 0.153 eV/Å. Native MACE-OMOL-0 gave
+the lowest maximum-energy MAE (0.51 eV) but a positive mean signed error (+0.42 eV) and a
+larger force error than the trajectory potential (0.425 versus 0.290 eV/Å), consistent with its hybrid
+DFT reference (ωB97M-V/def2-TZVPD; SI, Sec. S2.3).
+The matched benchmark compares the models with their respective training data and charge
+treatments. It leaves open how much of the discrepancy comes from charge equilibration. We
+examined redistribution separately on fixed geometries, where the response of the same charge
+parameters can be compared under two solvers.
+0
+2
+4
+6
+8
+Model path image index
+0
+1
+2
+3
+Relative energy (eV)
+3.27 eV
+2.34 eV
+max 0.70 eV
+a   EMC ethyl–O cleavage
+Tabulated NEP–QEq
+MACE-OMOL-0
+PBE-D3
+0.0
+0.4
+0.8
+1.2
+1.6
+Energy MAE on the 28 common paths (eV)
+Tabulated
+NEP–QEq
+Background-trained
+NEP–QEq
+Interface-trained
+NEP–SQE
+Compact fine-tune
+MACE-MPA-0
+Native
+MACE-OMOL-0
+1.43
+1.51
+0.92
+1.19
+0.71
+0.87
+0.64
+0.66
+0.51
+0.67
+b   Energy errors across the 28 common paths
+Sampled maximum MAE
+Last-image MAE
+−1.42
+−1.00
+−0.39
+−0.33
++0.42
+Mean signed error (eV)
+Figure 4: Reaction energies on matched geometries. (a) Computed energy profiles for seven
+selected geometries for the tracked ethyl–O cleavage of EMC on the neutral cut. The abscissa indexes
+the model-generated path, including one refined image (vertical dotted line). (b) Sampled-maximum
+and last-image energy MAEs (left) and maximum-energy mean signed errors (right) on the 28
+common paths. MACE-MPA-0 uses the compact fine-tune. The initial image sets the energy zero
+separately for each path and method.
+3.3
+Charge redistribution in separated and reacting carbonates
+In the fixed graphite capacitor, changing the source difference from 0 to 6 V changed the charge of
+an EC molecule 10.7 Å from the nearest electrode by +0.114 e with background-trained NEP–QEq
+(Fig. 5a). With the electronegativities and hardnesses from the SQE fit, solving globally gave
++0.116 e; in global QEq the disconnected molecule equilibrates with the cell-wide chemical potential,
+losing electron density next to the negative slab with the shift vanishing near the midplane. Solving
+8
+
+
+in transfer space conserved the molecular charge for these disconnected geometries. Local transfers
+still changed the slab-normal molecular dipole by about −0.064 e Å (Fig. 5b). In this control the
+atomic coordinates, contact graph and reference charges were fixed.
+A reacting molecule has different requirements. As EC opened in two neutral LiC6 contact cuts,
+DDEC6 assigned changes of −0.93 e and −1.04 e to EC and +0.75 e and +1.00 e to the respective
+graphite donors (Figs. 6a–c). The tabulated model gave EC changes of −0.033 e and −0.017 e. The
+learned global QEq gave −0.27 e and −0.26 e, and interface-trained SQE gave −0.18 e and −0.14 e,
+even though both learned models reproduce held-out DDEC6 charges to 0.03 e RMSE (Fig. S1f,i).
+In each model the changes leave the reacting EC much less negative relative to its closed-geometry
+charge than in the DDEC6 partition, and the compensating positive change on the graphite donor
+stays at most +0.13 e (at contact 2, interface-trained SQE gives −0.04 e on the donor, Fig. 6c, with
+the balance residing in the surrounding electrolyte). At the second contact, switching from SQE to
+the global solver at fixed χ, J changed ∆QEC from −0.14 e to about −0.26 e. The change recovers
+only part of the DDEC6 redistribution. This comparison separates the effect of the solve at one
+reacting contact from the effect of refitting the potential.
+midplane
+−3 V
+Graphite
+slab
++3 V
+Graphite
+slab
+d
+Δpx
+EC
+  Fixed graphite capacitor: ΔV = 0 →6 V  
+EC translated along x
+4
+8
+12
+16
+Nearest electrode distance, d (Å)
+0.0
+0.1
+0.2
+0.3
+0.4
+EC charge change, ΔQ (e)
+SQE: ΔQ = 0
+a  Charge of disconnected EC
+Global solve on SQE parameters
+SQE solve
+Background-trained NEP–QEq
+4
+8
+12
+16
+Nearest electrode distance, d (Å)
+−0.3
+−0.2
+−0.1
+0.0
+EC dipole change, Δpx (e Å)
+SQE: Δpx ≈−0.064 e Å
+b  Polarization of disconnected EC
+Figure 5: Charge and polarization response of disconnected EC in a fixed graphite
+capacitor. Top: orthographic schematic of the 586-atom capacitor cell as disconnected EC is
+translated along x under an imposed 0 to 6 V source difference. (a,b) Changes in molecular
+net charge and the slab-normal dipole about the molecular geometric centroid as a function of
+nearest-electrode distance d for EC configurations outside the electrode contact graph.
+3.4
+Energetics of prescribed molecular charge states
+Regional QEq lets us compare a prescribed neutral solvent state and a state in which it carries −e,
+with the opposite change on its donor (Fig. S6). At intact geometries and zero bias, a two-state
+model trained on EC contacts (Table S4) yields positive reduction gaps E1 −E0 for EC (+0.47 eV)
+but negative gaps for EMC (−0.54 eV) and DMC (−0.16 eV), inverting the expected reduction order
+and illustrating the risk of unconstrained charge-functional extrapolation without state-resolved
+references.
+We next compared ring-opening energies on the two EC contacts, excluding each contact in turn
+from the targeted fit (Figs. 6d,e). Both model variants start from the same background-trained QEq
+parameters. The regional fit evaluates the lower adiabatic two-state energy E−(SI, Sec. S1.3) at both
+9
+
+
+endpoints; with the weak coupling used here, E−is effectively the lower of the two diagonal energies.
+When contact 1 was excluded from the targeted fit, the global model gave Eopen −Eclosed = −1.75 eV
+and the regional model gave −0.004 eV, against +0.62 eV from PBE-D3. When contact 2 was
+excluded, the values were +0.76 and +0.074 eV, against −0.61 eV. On both excluded contacts,
+the regional model predicts near-zero ring-opening energies, so its errors (0.62 and 0.68 eV) are
+comparable to those of a trivial ∆E = 0 predictor; the reduction relative to global QEq mainly
+reflects the large overshoot of the global fit, and the regional model still places the endpoints in the
+opposite order in each case. Both models recover the signs for contacts included in their respective
+fits. The two-contact test thus exposes a transferability error that is harder to see from charges or
+training energies alone.
+4
+Discussion
+Our results separate three layers of evidence: the sequence of primary cleavages and secondary
+fragment reactions in a single driven trajectory (Fig. 3), the energy discrepancies at discrete sampled
+maxima on matched neutral cuts against PBE-D3 (Fig. 4), and fixed-geometry controls that probe
+candidate causes. The 30 ns run at 450 K with periodic Li addition and imposed electrode offsets
+shows how fragments from primary decomposition can feed secondary chemistry, while its solvent-loss
+fractions describe only that trajectory. Quantitative reaction kinetics or solvent-reduction selectivity
+would require validated energetics and independent trajectories under calibrated electrochemical
+conditions. Because the benchmark cuts are neutral and omit the biased electrodes, Fig. 4 does
+not attribute specific events in Fig. 3 to one error source; rather, it demonstrates a substantial
+underestimation of bond-breaking energetics on selected configurations that can bias the fragment
+pool feeding secondary chemistry.
+The matched benchmark localizes energy discrepancies to identical nuclear coordinates, where
+differences in training coverage, loss weighting, and model form all enter the comparison. Spin
+polarization introduces a reference uncertainty of up to ±0.34 eV in relative path energies on tested
+radical cuts (Fig. S5; SI, Sec. S3.4). This does not affect the ∼1.5 eV underestimation by tabulated
+NEP–QEq, but is comparable to the 0.15–0.21 eV gaps between adjacent finer models in Fig. 4b and
+leaves the spin sensitivity of both the tracked EMC cut and the radical-forming EC–LiC6 contacts
+unresolved; we therefore treat the benchmark as a diagnostic of large systematic errors rather than a
+fine-grained model ranking.
+The disconnected and reacting EC controls directly establish two complementary limitations
+of the tested charge-aware NEP implementations on fixed geometries. When atomic coordinates,
+contact graph, and reference charges are held fixed in the capacitor control, global QEq leaks
+fractional charge onto electronically disconnected EC under a 0 to 6 V source change, whereas
+SQE conserves the molecular net charge while retaining local dipolar polarization (Figs. 5a,b).
+When a transfer path is needed during EC ring opening at two LiC6 contacts, however, all tested
+NEP–QEq and NEP–SQE fits recover only a small fraction of the DDEC6 charge redistribution
+(Figs. 6b,c). Switching from SQE to global QEq at fixed χ and J restores bias-induced leakage on
+disconnected EC in the capacitor control and shifts ∆QEC from −0.14 e to about −0.26 e in the
+contact-2 control—recovering only part of the −1.04 e DDEC6 change. Thus, removing the SQE
+transfer constraints at fixed parameters does not by itself recover the missing interfacial redistribution.
+Equilibrium DDEC6 labels constrain the charge distribution at the reference minimum, leaving the
+energetic cost of alternative charge distributions at the same coordinates largely unconstrained [22].
+The regional comparison makes that energetic bottleneck explicit. Imposing prescribed neutral
+and reduced regional charges avoids the large overshoot of global QEq on both EC contacts excluded
+from their respective targeted fits, but predicts near-zero ring-opening energies (comparable in
+error to ∆E = 0) and still retains the wrong endpoint ordering in each case (Figs. 6d,e), while the
+prescribed-state gaps at intact geometries remain untested against state-resolved electronic references
+(Fig. S6). Because the two contacts differ by 1.23 eV in PBE-D3 reaction energy and each targeted
+fit trains on only one contact, limited training coverage, unconstrained diagonal gaps E1 −E0,
+10
+
+
+Closed
+LiC6 edge
+PF −
+6
+Open
+C···O 2.92 Å
+Closed
+LiC6 edge
+Open
+C···O 2.83 Å
+−1.0
+−0.5
+0.0
+0.5
+1.0
+Charge change upon opening, ΔQ (e)
+PBE-D3 / DDEC6
+Tabulated
+NEP–QEq
+Background-trained
+NEP–QEq
+Interface-trained
+NEP–SQE
+b  Charge transfer upon opening, contact 1
+−0.93
++0.75
+−0.03
++0.02
+−0.27
++0.10
+−0.18
++0.13
+−1.0
+−0.5
+0.0
+0.5
+1.0
+Charge change upon opening, ΔQ (e)
+c  Charge transfer upon opening, contact 2
+EC (model)
+LiC6 (model)
+DDEC6 (EC)
+DDEC6 (LiC6)
+−1.04
++1.00
+−0.02
++0.02
+−0.26
++0.08
+−0.14
+−0.04
+Included in fit
+(Fit C1 → Eval C1)
+Excluded from targeted fit
+(Fit C2 → Eval C1)
+−2.0
+−1.5
+−1.0
+−0.5
+0.0
+0.5
+1.0
+Ring-opening energy, Eopen −Eclosed (eV)
+d  Ring-opening energy, contact 1
+PBE-D3 target: +0.62 eV
++0.56
++0.59
+−1.75
+−0.004
+↑ Closed favored (ΔE > 0)
+↓ Open favored (ΔE < 0)
+Included in fit
+(Fit C2 → Eval C2)
+Excluded from targeted fit
+(Fit C1 → Eval C2)
+e  Ring-opening energy, contact 2
+PBE-D3 target
+Global QEq
+Region-constrained QEq
+PBE-D3 target: −0.61 eV
+−0.58
+−0.61
++0.76
++0.074
+↑ Closed favored (ΔE > 0)
+↓ Open favored (ΔE < 0)
+a  Interfacial EC ring-opening geometries (local atomic environments)
+Contact 1 (532 atoms, with PF −
+6 ) · PBE-D3: +0.62 eV
+→
+Contact 2 (546 atoms, neutral shell) · PBE-D3: −0.61 eV
+→
+C
+O
+H
+Li
+P
+F
+Figure 6: Interfacial structure, charge transfer, and ring-opening energies at two EC–
+LiC6 contacts. (a) Local closed- and open-ring geometries for contact 1 (532 atoms, with a
+nearby PF−
+6 ion, PBE-D3 Eopen −Eclosed = +0.62 eV) and contact 2 (546 atoms, neutral carbonate
+shell, −0.61 eV). (b,c) Net-charge differences on EC and the LiC6 graphite donor between open-
+and closed-ring geometries compared with spin-unpolarized PBE-D3/DDEC6. (d,e) Ring-opening
+energies on each contact when included in the targeted fit (left half of each panel) and when excluded
+from the targeted fit after training on the other contact (right half). The regional model evaluates
+E−(open) −E−(closed) at the same fixed coordinates.
+11
+
+
+and a state-independent short-range NEP energy can all contribute to this transferability error.
+Taken together, these findings characterize concrete failure modes of the tested charge-equilibration
+implementations rather than a universal shortcoming of QEq. Whether incorporating state-resolved
+reference energies and forces for competing localized states at matched donor and Li coordination,
+coupling the short-range energy directly to the electronic state [23, 24], or introducing dynamical
+transfer rules as reacting fragments and donors evolve resolves these errors remains a hypothesis for
+targeted future testing.
+5
+Conclusions
+We implemented GPU global and split-charge equilibration for NEP in GPUMD and used a
+tabulated NEP–QEq potential to simulate a graphite–carbonate interface over 30 ns. The trajectory
+resolved coupled primary EMC cleavage and secondary H transfer between fragments, while matched-
+geometry checks against PBE-D3 showed underestimated sampled maxima on 25 of 28 paths (MAE
+1.51 eV). Fixed-geometry controls isolate a three-level hierarchy of requirements for charge-aware
+electrochemical MLIPs: as guaranteed by construction, SQE suppresses bias-driven charge leakage
+onto disconnected molecules while preserving dipolar polarization; all tested NEP–QEq and NEP–
+SQE variants still capture only a fraction of DDEC6 interfacial charge transfer during EC ring
+opening; and prescribing neutral and reduced regional states avoids the large overshoot of global QEq
+on excluded contacts without recovering the PBE-D3 ordering or surpassing a trivial zero-energy
+predictor. Resolving both interfacial charge redistribution and the relative energetics of competing
+charge states therefore remains necessary to move from sampling candidate SEI reaction cascades to
+predicting interfacial reactivity.
+Acknowledgments
+This work was supported by the Russian Science Foundation under grant No. 26-73-32002 (Dig-
+ital platform for predictive design of next-generation lithium-ion batteries, https://rscf.ru/en/
+project/26-73-32002/).
+Data and code availability
+Details of the reference calculations, charge solvers, and model parameters are provided in the
+Supporting Information. The GPUMD implementation, trained potentials, benchmark geometries,
+and analysis scripts will be made publicly available in an updated version of this preprint or upon
+journal submission.
+References
+[1] Evan Walter Clark Spotte-Smith, Ronald L. Kam, Daniel Barter, Xiaowei Xie, Tingzheng Hou, Shyam
+Dwaraknath, Samuel M. Blau, and Kristin A. Persson. Toward a mechanistic model of solid–electrolyte
+interphase formation and evolution in lithium-ion batteries. ACS Energy Lett., 7:1446–1453, 2022. doi:
+10.1021/acsenergylett.2c00517.
+[2] Mona Abdelgaid, Oliver Hvidsten, Théo Sombret, Egon Kherchiche, Julien Maillard, Antonin Gajan,
+Patrick Bernard, Kamila Kaźmierczak, Mauricio Araya-Polo, Germain Salvato Vallverdu, Carlos Afonso,
+Pierre Giusti, and Kristin A. Persson. Identification of Solid-Electrolyte Interphase Species by Joint
+Characterization of Li-Ion Battery Chemistry by Mass Spectrometry and Electrochemical Reaction
+Networks. Journal of the American Chemical Society, 148(16):17493–17507, 2026. doi: 10.1021/jacs.
+6c04755.
+[3] Ken Tasaki. Solvent Decompositions and Physical Properties of Decomposition Compounds in Li-Ion
+Battery Electrolytes Studied by DFT Calculations and Molecular Dynamics Simulations. The Journal
+of Physical Chemistry B, 109(7):2920–2933, 2005. doi: 10.1021/jp047240b.
+12
+
+
+[4] Kevin Leung. Two-electron reduction of ethylene carbonate: A quantum chemistry re-examination of
+mechanisms. Chemical Physics Letters, 568–569:1–8, 2013. doi: 10.1016/j.cplett.2012.08.022.
+[5] Evan Walter Clark Spotte-Smith, Thea Bee Petrocelli, Hetal D. Patel, Samuel M. Blau, and Kristin A.
+Persson. Elementary Decomposition Mechanisms of Lithium Hexafluorophosphate in Battery Electrolytes
+and Interphases. ACS Energy Letters, 8(1):347–355, 2023. doi: 10.1021/acsenergylett.2c02351.
+[6] Tingzheng Hou, Kara D. Fong, Jingyang Wang, and Kristin A. Persson. The solvation structure,
+transport properties and reduction behavior of carbonate-based electrolytes of lithium-ion batteries.
+Chemical Science, 12(44):14740–14751, 2021. doi: 10.1039/d1sc04265c.
+[7] Kevin Leung and Joanne L. Budzien. Ab initio molecular dynamics simulations of the initial stages
+of solid-electrolyte interphase formation on lithium ion battery graphitic anodes. Phys. Chem. Chem.
+Phys., 12:6583–6586, 2010. doi: 10.1039/b925853a.
+[8] Yu-Hang Tang, Feng Wang, Yimin Wei, and Jun Cheng. Unraveling the Impact of Surface Lithiation
+on the Initial Solid Electrolyte Interphase Formation on Graphite via Machine Learning Molecular
+Dynamics. ACS Nano, 20(45):30891–30902, 2026. doi: 10.1021/acsnano.6c13417.
+[9] Syed Mustafa Shah, Mohammed Lemaalem, and Anh T. Ngo. Solvation Restructuring Accelerates Early
+SEI Nucleation in Lithium Metal Batteries. arXiv:2602.05141v2, 2026. URL https://arxiv.org/abs/
+2602.05141v2.
+[10] Norio Takenaka, Taiga Iwata, Théophane Bernhard, and Atsuo Yamada. Machine learning force field
+molecular dynamics simulation of SEI formation on lithium metal. npj Computational Materials, 12(1):
+353, 2026. doi: 10.1038/s41524-026-02271-y.
+[11] Zhoulin Liu, Ziliang Wang, Zherui Chen, Jianchun Sha, Fengzijun Pan, Pingyang Zhang, and Yinghe
+Zhang. Unveiling mechanisms of SEI formation and sodium loss in sodium batteries via interface reactor
+sampling. Adv. Sci., 13:e76808, 2026. doi: 10.1002/advs.76808.
+[12] Qiyuan Zhao, Yunhong Han, Duo Zhang, Jiaxu Wang, Peichen Zhong, Taoyong Cui, Bangchen Yin,
+Yirui Cao, Haojun Jia, and Chenru Duan. Harnessing Machine Learning to Enhance Transition State
+Search with Interatomic Potentials and Generative Models. Advanced Science, 12(34):e06240, 2025. doi:
+10.1002/advs.202506240.
+[13] Zheyong Fan, Benrui Tang, Esmée Berger, Ethan Berger, Erik Fransson, Ke Xu, Zihan Yan, Zhoulin Liu,
+Zichen Song, Haikuan Dong, Shunda Chen, Lei Li, Ziliang Wang, Yizhou Zhu, Julia Wiktor, and Paul
+Erhart. qNEP: A highly efficient neuroevolution potential with dynamic charges for large-scale atomistic
+simulations. J. Chem. Theory Comput., 22:4787–4801, 2026. doi: 10.1021/acs.jctc.6c00146.
+[14] S. Alireza Ghasemi, Albert Hofstetter, Santanu Saha, and Stefan Goedecker. Interatomic potentials for
+ionic systems with density functional accuracy based on charge densities obtained by a neural network.
+Physical Review B, 92(4):045131, 2015. doi: 10.1103/physrevb.92.045131.
+[15] Tsz Wai Ko, Jonas A. Finkler, Stefan Goedecker, and Jörg Behler. A fourth-generation high-dimensional
+neural network potential with accurate electrostatics including non-local charge transfer. Nat. Commun.,
+12:398, 2021. doi: 10.1038/s41467-020-20427-2.
+[16] Taiping Hu, Haichao Huang, Guobing Zhou, Xinyan Wang, Jiaxin Zhu, Zheng Cheng, Fangjia Fu, Xiaoxu
+Wang, Fuzhi Dai, Kuang Yu, and Shenzhen Xu. Observation of dendrite formation at Li metal-electrolyte
+interface by a machine-learning enhanced constant potential framework. Nat. Commun., 16:7379, 2025.
+doi: 10.1038/s41467-025-62824-5.
+[17] Anthony K. Rappé and William A. Goddard, III. Charge equilibration for molecular dynamics simulations.
+J. Phys. Chem., 95:3358–3363, 1991. doi: 10.1021/j100161a070.
+[18] Martin Vondrák, Karsten Reuter, and Johannes T. Margraf. Pushing charge equilibration-based machine
+learning potentials to their limits.
+npj Computational Materials, 11(1):288, 2025.
+doi: 10.1038/
+s41524-025-01791-3.
+[19] Razvan A. Nistor, Jeliazko G. Polihronov, Martin H. Müser, and Nicholas J. Mosey. A generalization
+of the charge equilibration method for nonmetallic materials. J. Chem. Phys., 125:094108, 2006. doi:
+10.1063/1.2346671.
+[20] Wolf B. Dapp and Martin H. Müser. Redox reactions with empirical potentials: Atomistic battery
+discharge simulations. J. Chem. Phys., 139:064106, 2013. doi: 10.1063/1.4817772.
+[21] Akhil Reddy Peeketi, Blas P. Uberuaga, and Travis E. Jones. Fragment-Constrained Charge Equilibration
+for Charge-Aware Machine Learning Potentials at Electrochemical Interfaces. arXiv:2604.27910, 2026.
+URL https://arxiv.org/abs/2604.27910.
+[22] T. Verstraelen, P. Bultinck, V. Van Speybroeck, P. W. Ayers, D. Van Neck, and M. Waroquier. The
+Significance of Parameters in Charge Equilibration Models. Journal of Chemical Theory and Computation,
+7(6):1750–1764, 2011. doi: 10.1021/ct200006e.
+[23] John L. Weber, Rishabh D. Guha, Garvit Agarwal, Yujing Wei, Aidan A. Fike, Xiaowei Xie, James
+13
+
+
+Stevenson, Biswajit Santra, Richard A. Friesner, Karl Leswing, Mathew D. Halls, Robert Abel, and Leif D.
+Jacobson. Efficient Long-Range Machine Learning Force Fields for Liquid and Materials Properties.
+arXiv:2505.06462, 2025. URL https://arxiv.org/abs/2505.06462.
+[24] Yujing Wei, John L. Weber, James M. Stevenson, Zachary K. Goldsmith, Xiaowei Xie, Leif D. Jacobson,
+and Richard A. Friesner. An Accurate Charge-Aware Machine-Learning Interatomic Potential for the
+Reduction of Li-Ion Battery Electrolytes in Solution. Journal of Chemical Theory and Computation, 22
+(5):2515–2528, 2026. doi: 10.1021/acs.jctc.5c01735.
+[25] Zheyong Fan, Zezhu Zeng, Cunzhi Zhang, Yanzhou Wang, Keke Song, Haikuan Dong, Yue Chen, and
+Tapio Ala-Nissila. Neuroevolution machine learning potentials: Combining high accuracy and low
+cost in atomistic simulations and application to heat transport. Phys. Rev. B, 104:104309, 2021. doi:
+10.1103/physrevb.104.104309.
+[26] Zheyong Fan, Yanzhou Wang, Penghua Ying, Keke Song, Junjie Wang, Yong Wang, Zezhu Zeng, Ke Xu,
+Eric Lindgren, J. Magnus Rahm, Alexander J. Gabourie, Jiahui Liu, Haikuan Dong, Jianyang Wu, Yue
+Chen, Zheng Zhong, Jian Sun, Paul Erhart, Yanjing Su, and Tapio Ala-Nissila. GPUMD: A package for
+constructing accurate machine-learned potentials and performing highly efficient atomistic simulations.
+J. Chem. Phys., 157:114801, 2022. doi: 10.1063/5.0106617.
+[27] Evgeny V. Podryabinkin and Alexander V. Shapeev. Active learning of linearly parametrized interatomic
+potentials. Comput. Mater. Sci., 140:171–180, 2017. doi: 10.1016/j.commatsci.2017.08.031.
+[28] Jun-Jie Wang, Hao-Ting Zhang, Shuning Pan, Qiuhan Jia, Chi Ding, Michael M. Lukanov, Faridun
+Jalolov, Alexander G. Kvashnin, Zhe-Yong Fan, and Jian Sun. NEPMaker: Active learning of neuroevo-
+lution machine learning potential for large cells. Chin. Phys. B, 2026. doi: 10.1088/1674-1056/ae85f8.
+[29] Ilyes Batatia, Philipp Benner, Yuan Chiang, Alin M. Elena, Dávid P. Kovács, Janosh Riebesell, Xavier R.
+Advincula, Mark Asta, Matthew Avaylon, William J. Baldwin, Fabian Berger, Noam Bernstein, Arghya
+Bhowmik, Filippo Bigi, Samuel M. Blau, Vlad Cărare, Michele Ceriotti, Sanggyu Chong, James P.
+Darby, Sandip De, Flaviano Della Pia, Volker L. Deringer, Rokas Elijošius, Zakariya El-Machachi,
+Edvin Fako, Fabio Falcioni, Andrea C. Ferrari, John L. A. Gardner, Mikołaj J. Gawkowski, Annalena
+Genreith-Schriever, Janine George, Rhys E. A. Goodall, Jonas Grandel, Clare P. Grey, Petr Grigorev,
+Shuang Han, Will Handley, Hendrik H. Heenen, Kersti Hermansson, Cheuk Hin Ho, Stephan Hofmann,
+Christian Holm, Jad Jaafar, Konstantin S. Jakob, Hyunwook Jung, Venkat Kapil, Aaron D. Kaplan,
+Nima Karimitari, James R. Kermode, Panagiotis Kourtis, Namu Kroupa, Jolla Kullgren, Matthew C.
+Kuner, Domantas Kuryla, Guoda Liepuoniute, Chen Lin, Johannes T. Margraf, Ioan-Bogdan Magdău,
+Angelos Michaelides, J. Harry Moore, Aakash A. Naik, Samuel P. Niblett, Sam Walton Norwood, Niamh
+O’Neill, Christoph Ortner, Kristin A. Persson, Karsten Reuter, Andrew S. Rosen, Louise A. M. Rosset,
+Lars L. Schaaf, Christoph Schran, Benjamin X. Shi, Eric Sivonxay, Tamás K. Stenczel, Christopher
+Sutton, Viktor Svahn, Thomas D. Swinburne, Jules Tilly, Cas van der Oord, Santiago Vargas, Eszter
+Varga-Umbrich, Tejs Vegge, Martin Vondrák, Yangshuai Wang, William C. Witt, Thomas Wolf, Fabian
+Zills, and Gábor Csányi. A foundation model for atomistic materials chemistry. The Journal of Chemical
+Physics, 163(18):184110, 2025. doi: 10.1063/5.0297006.
+[30] Daniel S. Levine, Muhammed Shuaibi, Evan Walter Clark Spotte-Smith, Michael G. Taylor, Muham-
+mad R. Hasyim, Kyle Michel, Ilyes Batatia, Gábor Csányi, Misko Dzamba, Peter Eastman, Nathan C.
+Frey, Xiang Fu, Vahe Gharakhanyan, Aditi S. Krishnapriyan, Joshua A. Rackers, Sanjeev Raja, Am-
+mar Rizvi, Andrew S. Rosen, Zachary Ulissi, Santiago Vargas, C. Lawrence Zitnick, Samuel M. Blau,
+and Brandon M. Wood.
+The Open Molecules 2025 (OMol25) Dataset, Evaluations, and Models.
+arXiv:2505.08762v1, 2025. URL https://arxiv.org/abs/2505.08762v1.
+[31] In-Chul Yeh and Max L. Berkowitz. Ewald summation for systems with slab geometry. J. Chem. Phys.,
+111:3155–3162, 1999. doi: 10.1063/1.479595.
+[32] Olga Chalykh, Mikhail Polovinkin, Dmitry Korogod, Nikita Rybin, and Alexander Shapeev. Active
+learning and explicit electrostatics enable accurate modeling of electrolytes, 2025. URL https://arxiv.
+org/abs/2510.03479.
+[33] G. Kresse and J. Furthmüller. Efficient iterative schemes for ab initio total-energy calculations using a
+plane-wave basis set. Phys. Rev. B, 54:11169–11186, 1996. doi: 10.1103/physrevb.54.11169.
+[34] John P. Perdew, Kieron Burke, and Matthias Ernzerhof. Generalized gradient approximation made
+simple. Phys. Rev. Lett., 77:3865–3868, 1996. doi: 10.1103/physrevlett.77.3865.
+[35] Stefan Grimme, Jens Antony, Stephan Ehrlich, and Helge Krieg. A consistent and accurate ab initio
+parametrization of density functional dispersion correction (DFT-D) for the 94 elements H-Pu. J. Chem.
+Phys., 132:154104, 2010. doi: 10.1063/1.3382344.
+[36] Thomas A. Manz and Nidia Gabaldon Limas. Introducing DDEC6 atomic population analysis: part 1.
+charge partitioning theory and methodology. RSC Adv., 6:47771–47801, 2016. doi: 10.1039/C6RA04656H.
+14
+
+
+[37] ACE consortium. MACE foundation models. https://github.com/ACEsuit/mace-foundations, 2026.
+[38] Graeme Henkelman, Blas P. Uberuaga, and Hannes Jónsson. A climbing image nudged elastic band
+method for finding saddle points and minimum energy paths. J. Chem. Phys., 113:9901–9904, 2000. doi:
+10.1063/1.1329672.
+[39] Narbe Mardirossian and Martin Head-Gordon. ωB97M-V: A combinatorially optimized, range-separated
+hybrid, meta-GGA density functional with VV10 nonlocal correlation. J. Chem. Phys., 144(21):214110,
+2016. doi: 10.1063/1.4952647.
+15
+
+
+Supporting Information
+S1
+Charge models and GPU implementation
+S1.1
+Global QEq in GPUMD
+Table S1 gives the production parameters. Charges and transfers are in e, χ and source coefficients in
+eV/e, J and K in eV/e2, and conductances in e2/eV. The Coulomb constant is ke = 14.399645 eV Å/e2.
+For isolated Gaussian charges the off-diagonal entries are
+Kij = ke
+erf(βijrij)
+rij
+,
+βij =
+1
+√︂
+2(σ2
+i + σ2
+j )
+.
+In the periodic implementation the real-space contribution uses ke[erf(βijrij) −erf(αrij)]/rij. The
+Ewald parameter is α = π/rc, with rc = 6 Å in production. The self terms in K are ke/(√πσi) −
+2keα/√π, with Ji added separately in A. Direct Ewald and PPPM use this splitting with a slab
+correction along x [31].
+Table S1: Element parameters for the fixed production QEq table [16]. The same widths σ are
+retained in the learned models.
+Element
+χ (eV/e)
+J (eV/e2)
+σ (Å)
+C
+5.8678
+7.0000
+0.76
+F
+9.0000
+8.0000
+0.57
+H
+5.3200
+7.4366
+0.31
+Li
+−3.0000
+10.0241
+1.28
+O
+8.5000
+6.9989
+0.66
+P
+1.8000
+7.0946
+1.07
+Let P = I −11T/N and take a starting charge qref with the prescribed total. We solve for an
+increment in the range of P using
+PAP δq = −P(Aqref + χ −Φ(q)),
+q = qref + δq.
+We initialize from the preceding MD step and use a double-precision sum in the final charge projection.
+Production uses a projected-gradient RMS tolerance of 10−4 eV/e and a 300-iteration cap.
+The qNEP mesh gives the reciprocal part of Av for each trial vector v [13, 26]. At stationarity
+∇qU = −λ1 and 1Tdq = 0, so the implicit derivative through q vanishes. The remaining derivative
+is
+dU = qTdχ + 1
+2
+∑︂
+i
+q2
+i dJi + 1
+2qT(dK)q −qTdΦ(q).
+The production χ, J and offsets are constant. In learned QEq, element-specific linear readouts from
+the NEP hidden layer predict χi and an unconstrained raw hardness ui, with positive hardness
+enforced as Ji = Jmin + softplus(ui) (Jmin = 4 eV/e2 in the interface-trained SQE fit), and the χi, Ji
+derivatives propagate through the NEP features.
+S1.2
+SQE in GPUMD
+We build one oriented edge per eligible element pair within its minimum-image cutoff. For pair class
+c, let x = clip[(r −ron,c)/(roff,c −ron,c), 0, 1]. The distance switch is f(x) = 1 −10x3 + 15x4 −6x5.
+Hidden features hik and hjk give
+graw
+ij
+= f(x) exp
+(︄
+bc +
+∑︂
+k
+ackhikhjk
+)︄
+,
+gij = gmax tanh(graw
+ij /gmax).
+16
+
+
+Table S2: Contact windows for the interface-trained NEP–SQE. Distances are in Å.
+Pair
+ron
+roff
+Pair
+ron
+roff
+C–H
+1.30
+1.65
+F–F
+1.60
+1.80
+C–O
+1.60
+1.85
+C–F
+1.55
+1.75
+C–C
+1.65
+1.85
+F–H
+1.10
+1.30
+F–P
+1.80
+2.10
+C–P
+1.85
+2.05
+O–P
+1.70
+1.95
+Li–O
+2.20
+2.60
+H–O
+1.15
+1.35
+F–Li
+2.20
+2.60
+H–H
+0.90
+1.20
+C–Li
+2.40
+2.80
+O–O
+1.55
+1.75
+Li–Li
+3.00
+3.30
+The symmetric feature product is independent of edge orientation. The interface-trained NEP–SQE
+uses gmax = 25 e2/eV, hardness lower bound Jmin = 4 eV/e2 and the windows in Table S2 (Fig. S3).
+The reference-charge head supplies ˜︁q0
+i . For each prescribed group G, the reference charges are
+q0
+i = ˜︁q0
+i −1
+|G|
+∑︂
+j∈G
+˜︁q0
+j + Q0
+G
+|G| .
+We center each electrode and the electrolyte as distinct groups. Centering fixes the aggregate
+electrolyte reference charge. At fixed geometry an isolated unwired molecule retains its own reference
+sum, which can be nonzero.
+Let T = [B W] and let S be diagonal with entries √g. The scaled transfers are Su. On wire a,
+ka = 1 and ℓa = −Φ(w)
+a
+. Both are zero on contacts.
+With q = q0 + TSu, the Hessian, right-hand side and constraint vector are
+H = I + ST TATS,
+b = −ST T(χ + Aq0) −Sℓ,
+c = Sk.
+We solve Hu1 = b and Hu2 = c and use u = u1 −u2(cTu1)/(cTu2) to impose cTu = 0. The unwired
+solve uses u1 alone. The wired run uses a diagonal preconditioner, gwire = 10 e2/eV, a relative
+residual tolerance of 10−6 and a 1000-iteration cap. At the next MD step, surviving pairs and wires
+retain their guesses and new entries start at zero.
+A common shift of the SQE offsets Φ(w) leaves USQE unchanged since ∑︁
+a wa = 0, and a shift δ
+in the global QEq offsets Φ(q) adds −δQ, with Q = Qtot for all atoms or Q = Qelec for the electrodes
+alone.
+At fixed u, the reference and conductance derivatives add (µi −µG)d˜︁q0
+i and (BTµ)bub d√gb,
+respectively, where µ = χ + Aq and µG is the mean in G. The conductance derivative includes the
+distance switch and NEP features.
+S1.3
+Region-constrained QEq and state mixing in Python
+The carbonate, donor and remaining electrolyte have prescribed sums (0, 0, 0) or (−1, +1, 0) e. The
+donor is the LiC6 region in the fixed-contact EC cuts and both electrodes in the full-cell voltage
+profiles. In the full-cell profiles, the source term is −V Qgraphite with LiC6 at the model zero. Because
+Qdonor changes from 0 to +e between states s = 0 and s = 1 while Φelyte = 0, shifting both electrode
+offsets by a common constant δ shifts E1 −E0 identically by −δe; the +6 V shift in Fig. S6 therefore
+reflects the gauge ΦLiC6 = 0, Φgraphite = +V relative to the electrolyte rather than ∆Φ alone. The
+nonempty, disjoint regions partition the cell, so CCT is diagonal and the regional targets set the
+total charge.
+With the source coefficient incorporated in χeff, the direct solve uses
+(︃A
+CT
+C
+0
+)︃(︃qs
+λs
+)︃
+=
+(︃−χeff
+bs
+)︃
+.
+17
+
+
+Projected CG subtracts each region’s mean using I −CT(CCT)−1C. Two right-hand sides give the
+neutral solution and the increment to the reduced state. At the same coordinates the short-range
+energy cancels in E1 −E0.
+Figure S6 shows the diagonal energies E0, E1 along the fixed full-cell paths. The two-state model
+uses
+E−= 1
+2(E0 + E1) −
+√︂
+1
+4(E1 −E0)2 + t(R)2.
+For the EC contacts, t(R) = 0.10[1−10x3 +15x4 −6x5] eV, with x the clipped Li–O coordinate from
+2.1 to 4.5 Å. The coupling is phenomenological. The two-state fits use E−, its forces and charges
+averaged with the squared components of the lower eigenvector. Background geometries without
+assigned states use global QEq.
+Across 368 fixed images, setting t = 0 or doubling t(R) changed E−by at most 3.4 and 4.3 meV,
+respectively, both on the 0 V EC path.
+S1.4
+Numerical verification
+Global QEq. Direct Ewald on four charge-projected production frames gave charge RMS differences
+of at most 4.1 × 10−6 e from PPPM. On the fixed learned-QEq configuration, switching from PPPM
+to Ewald changed the force RMS by 0.0209 meV/Å.
+SQE. At the 6 V contact, the maximum absolute differences between GPUMD and float64
+CPU Ewald force components were 0.074 and 0.076 meV/Å at relative residuals of 10−6 and 10−7
+(Fig. S2a). For four Cartesian components the maximum central-difference discrepancies were
+1.14 × 10−5 eV/Å on the CPU at a 3 × 10−4 Å displacement and 4.70 × 10−3 eV/Å in GPUMD at
+3 × 10−3 Å. Switching from PPPM to Ewald changed the force RMS by 0.0198 meV/Å on the fixed
+interface configuration.
+In 100 fs SQE NVE tests on the 2452-atom 1 × 2 × 2 replicated interface cell at fixed cell and
+source offsets, the full-energy excursions at 6 V were 30.99, 8.05 and 2.57 meV (0.0126, 0.0033 and
+0.0010 meV/atom) for steps of 0.5, 0.25 and 0.125 fs (Fig. S2b). At 0 V they were 31.73, 8.22 and
+2.81 meV. The energy includes the kinetic, contact, wire and source terms.
+Regional QEq. For closed and open structures of two EC–LiC6 contacts, the projected and direct
+solves agree within 10−10 e for each regional target. The maximum error in E1 −E0 is 5.93 × 10−8
+and 6.62 × 10−14 eV at tolerances of 10−4 and 10−8 eV/e, respectively, for the verification NEP–QEq
+model. For the two-state model, analytical force projections on two full-cell ring-opening images at 0
+and 6 V differ from central differences by at most 1.21 × 10−7 eV/Å at an 8 × 10−5 Å displacement.
+GPU throughput. Table S5 reports PPPM MD step times on a single RTX PRO 4500 Blackwell
+GPU across four periodic replications (1 × 1 × 1 to 1 × 4 × 2, 4380 to 35 040 atoms) of an interface
+cell at 450 K, NVE, 0.25 fs step and 6 V (100 warmup plus 300 timed steps, median of three repeats
+with warm starts enabled and a 1000-iteration cap). The short-range NEP comparator disables
+charging on the same architecture to measure solver overhead. Because learned QEq uses a projected
+charge-space RMS gradient tolerance of 10−4 eV/e whereas SQE uses a relative edge-space residual
+tolerance of 10−6, the 6.25–8.69× SQE-to-QEq ratio reflects both solver structure and stopping
+criteria.
+S2
+Reference data and potential training
+S2.1
+DFT, DDEC6 and dataset composition
+The reference single points use PAW and PBE in VASP [33, 34], with zero-damped D3 (IVDW=11)
+[35], a 500 eV cutoff, Γ-point sampling, Gaussian smearing of 0.05 eV (ISMEAR=0, SIGMA=0.05) and
+EDIFF of 10−5 eV. EDFT is VASP’s electronic free energy TOTEN at that smearing with the D3 term
+included. Chargemol uses the corresponding density and atom order for DDEC6 [36].
+The full E/F export contains 26 954 records and 25 217 distinct ordered geometries. The learned
+NEP E/F pool contains 69 871 records, including repeated configurations, for 25 049 unique geometries.
+18
+
+
+Table S3 gives the energy and force (E/F) and DDEC6 subsets. The combined base and fixed sets
+pool graphite, LiCx, electrolyte and interface geometries.
+Table S3: Reference training and validation data. Counts are records unless a geometry split is given.
+The first five rows give the full 26 954-record E/F export. A dash indicates that DDEC6 labels are
+absent from that data subset. Different subsets can contain the same geometry.
+Data subset
+E/F
+DDEC6
+Use
+Base and fixed subsets
+26 148
+–
+Mixed physical classes, 25 446 base and 702 sepa-
+rately retained records
+MD-sampled cuts
+373
+–
+Coverage of sampled environments
+NEB images
+211
+–
+Reaction profiles
+Association geometries
+155
+–
+Targeted association probes
+Tracker-selected reactions
+67
+–
+Persistent changes in bond connectivity
+Primary charge set
+229
+229
+183 train and 46 charge validation geometries
+Additional interface cuts
+7
+7
+Separate charge file for the interface SQE fit
+Targeted reaction cuts, training
+8
+8
+Five Li-approach images and three rotated PF6
+geometries
+Targeted reaction cuts, validation
+6
+6
+Three Li–PF6 and three Li-exit images
+Of the 46 charge-validation geometries (11 496 atomic labels), 43 occur in the E/F training
+set of the background-trained QEq model. We exclude 20 of 2317 E/F test geometries for the
+interface-trained NEP–SQE because they occur in its charge training data; on the remaining 2297
+geometries, the E/F RMSEs are 18.52 meV/atom and 207.6 meV/Å. The EC contact fits use separate
+charge labels.
+S2.2
+NEP training
+For production NEP–QEq, 300 epochs use a per-epoch resample of 4000 E/F configurations, a fixed
+set repeated five times (including 24 close-Li and 18 gallery-exit cuts), and weight decay 5 × 10−6.
+Residual targets subtract tabulated QEq at Qtot = 0 and zero offsets (subtraction settings for an
+earlier base subset are not independently recorded).
+The NEP4 models share 6 and 5 Å radial and angular cutoffs, 35 descriptor components, 80
+hidden units, n_max 4 4, basis_size 8 8, l_max 4 2 1, and the 1–2 Å Ziegler–Biersack–Littmark
+(ZBL) interval. Learned QEq reads χi, Ji from the hidden layer. SQE adds the reference charge and
+contact-conductance parameterization.
+Background-trained QEq and interface-trained SQE use batches of eight. The NEP and head
+learning rates are (2 × 10−4, 2 × 10−3) and (10−4, 10−3), respectively.
+Their (wE, wF , wq) are
+(10, 1, 12.40) and (100, 1, 306.05). The losses are mean squared errors in per-atom energies, Cartesian
+force components and atomic charges. The two-epoch SQE fit adds two relative-energy terms of
+weight 2.25 each and a targeted charge term of weight 76.51 including PF6 group sums. The two-state
+model used for the full-cell voltage profiles fits both contacts and common background and reaction
+data in 120 steps.
+For Figs. 5d,e, both variants start from the same background-trained global QEq checkpoint.
+Each fit uses 80 joint updates on one known contact, including its energies, forces, charge labels
+and changes relative to the closed-ring image. The other contact is excluded from these updates.
+This comparison controls the contact training data and initialization. The exclusion applies to the
+targeted fit; exact matches to the two contacts were not found in the 229-geometry primary DDEC6
+set, while complete exclusion from historical background E/F pools was not separately audited.
+S2.3
+MACE fine-tuning and energy reference
+We used medium MACE-MPA-0 and the omol head of MACE-OMOL-0-extra-large [29, 30, 37].
+MACE-OMOL-0 was trained on ωB97M-V/def2-TZVPD energies and forces, which include VV10
+19
+
+
+nonlocal correlation [37, 39]. We use its native energies and forces against full PBE-D3, with zero
+total charge and singlet or doublet multiplicity by electron-count parity. The MPA-0 fine-tune uses
+full PBE-D3 labels.
+The compact MACE-MPA-0 fit in Fig. 3 uses 2806 reference configurations, MACE 0.3.16, 5000
+pretraining configurations in a separate head, a 5% validation split, batches of eight, learning rate
+0.005 and E/F weights of 1 and 10 over 45 epochs. Matching up to atom permutation and periodic
+wrapping found no benchmark geometries in its 2806-configuration reference set.
+S3
+Active learning and reaction benchmarking
+S3.1
+Extrapolation-driven active learning
+We ranked local NEP environments by D-optimality [27, 28] to select DFT cuts. The close-Li and
+gallery-exit cuts in Sec. S2.2 preceded the production trajectory.
+S3.2
+Reaction-driven active learning
+We grouped persistent connectivity changes in MD and metadynamics by reaction signature. Solvent
+cuts retain molecules and Li within 3 Å of reacting atoms, with the same environment at both ends.
+Interface cuts can retain the graphite edge and coordination shell. We labeled the first, highest-energy
+and last images of model NEB paths. A discrepancy above 0.3 eV triggered resampling, which
+stopped below 0.2 eV once model maxima changed by less than 0.05 eV between fits.
+S3.3
+Long-time MD and reaction tracking
+The cell measures 76.64 × 22.19 × 18.50 Å3 and is loaded with 1992 atoms (Fig. 2): two 450-atom
+H-terminated graphite slabs, four LiPF6 ion pairs, 31 EC, 30 DMC and 26 EMC. After the 50 ps
+equilibration, 31 EC, 23 EMC and 30 DMC remained intact at 0 ns (three EMC molecules had
+already cleaved or stretched beyond the connectivity cutoff, and one transiently returned to intact
+connectivity at 1 ps). Each H-terminated graphite slab is subject to its electrode offset. We fixed
+only the x coordinates of 72 C and 45 H atoms on each outer face. The thermostat relaxation time
+is 100 steps.
+Each segment inherits positions, velocities and atom order from the preceding endpoint. The
+new Li site maximizes the minimum periodic clearance on a grid near the source face, subject to
+a clearance above 1.9 Å. Li starts at rest with zero imposed site offset, and integration resumes
+directly. Coordinates were saved every 1 ps in the first 10 ns and every 2 ps in the continuation.
+During the first eight production segments, accumulated numerical errors resulted in net-charge
+deviations of up to 0.37 e. Neutral QEq re-evaluation by direct Ewald on four saved configurations
+gave atomic-charge RMS differences of (1.5–2.5) × 10−4 e relative to those from the trajectory. After
+final charge projection was introduced, net-charge deviations in the saved frames remained below
+3.6 × 10−6 e.
+We track atom identities in minimum-image covalent components excluding the electrodes and Li.
+The C–C, C–H, C–O, H–O, O–O, H–H, F–P and O–P cutoff centers are 1.75, 1.30, 1.70, 1.20, 1.55,
+0.90, 2.00 and 1.90 Å. We use 0.15 Å hysteresis and confirm a loss after 6 ps. Sensitivity tests shift
+the cutoff centers by ±0.05 Å. We count product formulas separately. The 10–30 ns loss fractions
+use the intact populations at 10 ns (30 EC, 12 EMC and 30 DMC).
+S3.4
+Reaction-path preparation and metrics
+For EMC ethyl–O cleavage, we tracked the same 15 atoms at 15.986 and 15.988 ns. DFT single
+points on the corresponding neutral, 129-atom cut use zero source offsets. Li-assisted probes of this
+linkage were prepared separately.
+Figure 4a,b uses a periodic 90.0 × 14.76 × 17.04 Å graphite capacitor with 288 carbon atoms per
+slab and one EC. We translate EC along the slab normal away from the −3 V slab across the gap
+20
+
+
+past the midplane and report the minimum atom-to-atom distance to either slab under periodic
+boundaries. Both solvers use Gaussian Ewald electrostatics with a slab correction. The 6 V source
+sets −3 and +3 V on the slabs in increasing x, applied to electrode charges in QEq and to wire
+transfers in SQE. Both offsets are zero in the 0 V calculation.
+The 160 benchmark images satisfy the stored ISPIN=1 electronic stopping criterion. Two other
+unpolarized points failed it. Fourteen geometries also have spin-polarized references, while 93 of
+the benchmark images have odd electron counts. Matching up to atom permutation and periodic
+wrapping found zero exact benchmark geometries in the 2806-configuration MACE-MPA-0 set, the
+full 26 954-record E/F export, or the 27 025-record NEP training pool (related configurations from
+active learning or pretraining are not excluded). We average absolute maximum and endpoint errors
+equally across paths. For forces we average the per-image Cartesian-component RMS error first
+within paths and then across paths. For independent model NEB calculations we check band forces
+and endpoint connectivity. Group charges use the same atom indices at fixed coordinates.
+S4
+Model checkpoints and reproducibility
+Table S4 maps the models to their training targets and tests. The production cell and regional
+constraints are shown in Fig. 1.
+Table S4: Models, reference data and applications.
+Model
+Fit data and charge scheme
+Application
+Production tabulated NEP–QEq
+E/F residuals with targeted Li
+cuts. Tabulated global QEq in
+the GPUMD v5.3-based
+implementation.
+30 ns MD, matched reaction
+paths and EC contact
+comparisons.
+Background-trained learned
+NEP–QEq
+Background E/F and primary
+DDEC6 labels. Learned global
+QEq.
+Matched reaction paths,
+polarization and charge
+comparisons.
+Interface-trained NEP–SQE
+Background E/F, DDEC6
+labels and targeted interface
+paths. Learned SQE in
+GPUMD.
+Matched reaction paths,
+polarization, EC contacts
+and GPU numerical checks.
+Fixed-parameter global QEq
+control
+Short-range energy, χ and J
+from the interface-trained
+NEP–SQE.
+Charge-solver comparison on
+fixed geometries.
+Single-contact global and
+two-state NEP–QEq fits
+One EC contact per fit, from
+common background-trained
+QEq weights.
+Open-minus-closed energies
+on the included and excluded
+contacts (Figs. 5d,e).
+EC-contact-trained two-state
+NEP–QEq
+Both EC contacts and
+background configurations.
+Region-constrained QEq in
+Python for prescribed states.
+Full-cell diagonal voltage
+profiles (Fig. S6).
+Verification NEP–QEq model
+Both EC contacts and
+background E/F and charge
+data. Learned global model
+evaluated with regional
+constraints.
+Projected and direct regional
+solver comparison.
+21
+
+
+Model
+Fit data and charge scheme
+Application
+MACE-OMOL-0 (zero shot)
+Molecular foundation model
+used without fine-tuning.
+Matched reaction energies.
+MACE-MPA-0 (compact E/F
+fit)
+Compact VASP E/F set, 2806
+configurations.
+Matched reaction paths.
+Table S5: GPU MD throughput with PPPM electrostatics on a single RTX PRO 4500 Blackwell
+GPU (450 K, NVE, 0.25 fs step, 6 V, 100 warmup + 300 timed steps, median of three repeats).
+Mean CG iteration counts come from separate profiled runs under identical settings. Learned QEq
+and interface-trained SQE use different stopping criteria (Sec. S1.4).
+Natoms
+Method
+Median (ms/step)
+ns/day (0.25 fs)
+Slowdown vs NEP
+Mean CG iters
+4 380
+NEP only
+1.50
+14.37
+1.00×
+–
+4 380
+Learned QEq
+8.84
+2.44
+5.88×
+34.6
+4 380
+Interface SQE
+55.29
+0.39
+36.78×
+243.8
+8 760
+NEP only
+1.76
+12.25
+1.00×
+–
+8 760
+Learned QEq
+11.38
+1.90
+6.46×
+38.6
+8 760
+Interface SQE
+83.67
+0.26
+47.44×
+290.8
+17 520
+NEP only
+2.27
+9.53
+1.00×
+–
+17 520
+Learned QEq
+16.74
+1.29
+7.38×
+44.3
+17 520
+Interface SQE
+125.98
+0.17
+55.56×
+359.6
+35 040
+NEP only
+3.35
+6.44
+1.00×
+–
+35 040
+Learned QEq
+27.61
+0.78
+8.23×
+51.2
+35 040
+Interface SQE
+239.83
+0.09
+71.53×
+426.0
+22
+
+
+S5
+Supporting figures
+−4
+−2
+0
+2
+4
+6
+(a)
+RMSE 1.42 eV
+−10
+−5
+0
+5
+10
+(b)
+RMSE 0.29 eV/Å
+(c)
+No DDEC6 charge fit
+−4
+−2
+0
+2
+4
+6
+NEP energy (eV)
+(d)
+RMSE 1.02 eV
+−10
+−5
+0
+5
+10
+NEP force (eV/Å)
+(e)
+RMSE 0.26 eV/Å
+−2
+−1
+0
+1
+2
+Model charge (e)
+(f)
+RMSE 0.030 e
+Li RMSE 0.090 e
+−4
+−2
+0
+2
+4
+6
+DFT energy (eV)
+−4
+−2
+0
+2
+4
+6
+(g)
+RMSE 0.79 eV
+−10
+−5
+0
+5
+10
+DFT force (eV/Å)
+−10
+−5
+0
+5
+10
+(h)
+RMSE 0.32 eV/Å
+−2
+−1
+0
+1
+2
+DDEC6 charge (e)
+−2
+−1
+0
+1
+2
+(i)
+RMSE 0.031 e
+Li RMSE 0.118 e
+100
+101
+102
+103
+Force components per bin
+Production tabulated NEP–QEq
+Background-trained NEP–QEq
+Interface-trained NEP–SQE
+Path-relative energy
+132 energies · 28 reaction paths
+Force component
+44,949 components · 160 matched images
+Atomic charge
+46 charge-validation geometries
+H
+C
+O
+F
+P
+Li
+Figure S1: Accuracy on matched reaction geometries and the DDEC6 charge-validation
+set. (a,d,g) Relative total energies on 28 reaction paths. The 28 initial images defining the energy
+zero are excluded, leaving 132 relative energies. (b,e,h) Full Cartesian forces on the 160 PBE-D3
+geometries, shown with a common density scale. Energy and force RMSEs pool 132 relative energies
+and 44,949 Cartesian force components, respectively. (f,i) Atomic charges on 46 geometries reserved
+from DDEC6 charge fitting. Sec. S2.1 gives the overlap with energy and force training. The Li
+RMSE uses 78 Li atoms.
+23
+
+
+10−4
+10−5
+10−6
+10−7
+Relative solver tolerance
+10−1
+100
+Maximum force-component
+deviation (meV/Å)
+Interface configuration · 6 V
+GPU vs float64 reference
+(a)  Charge solver convergence
+0.125
+0.25
+0.5
+Time step (fs)
+0
+5
+10
+15
+20
+25
+30
+35
+Maximum |E(t) −E(0)| (meV)
+2.81
+8.22
+31.73
+2.57
+8.05
+30.99
+Interface-trained NEP–SQE
+(b)  NVE excursion versus time step
+0 V
+6 V
+Figure S2: Numerical verification of the GPU SQE solver. (a) Maximum absolute Cartesian
+force-component difference between GPU and independent float64 CPU evaluations of the interface
+geometry at 6 V, as a function of the relative charge-solver tolerance. (b) Maximum full-energy
+deviation from the initial value in 100 fs NVE runs at 0 and 6 V. Both panels use the interface-trained
+NEP–SQE. The NVE energy includes the kinetic, contact, wire and source terms.
+1.50
+1.75
+2.00
+2.25
+2.50
+2.75
+3.00
+Separation (Å)
+0.00
+0.25
+0.50
+0.75
+1.00
+Conductance multiplier, fc(r)
+(a)  Contact-switching factors
+C–O
+Li–O
+C–Li
+2.90 Å
+fLiO = 0
+2.10 Å
+fLiO = 1
+Illustrative Li positions on a fixed EMC geometry
+(b)  Lithium approach
+Figure S3: Distance switching in the SQE contact graph. (a) Conductance multipliers for
+C–O, Li–O and C–Li, with open circles at the onset and cutoff. (b) Illustrative Li positions on
+a fixed EMC geometry from reactive MD. The highlighted Li–O edge is absent at 2.90 Å and its
+multiplier is unity at 2.10 Å. Li is purple, O red, C dark gray and H light gray.
+24
+
+
+15.986 ns · graphite/electrolyte interface
+(a)  Parent reactive MD frame
+10 Å
+Tracked EMC
+15.986 ns
+Ethyl C–O  1.38 Å
+15.988 ns
+Ethyl C–O  2.46 Å
+(b)  Ethyl–O bond cleavage
+Reactant image · EMC highlighted
+(c)  Neutral 129-atom cut
+Initial model NEB band
+DFT single point
+Other model image
+(d)  Geometries evaluated with DFT
+Reactant
+Product
+Local refinement
+Figure S4: Construction of the EMC ethyl–O cleavage path. (a) The tracked EMC molecule
+in the graphite–electrolyte interface at 15.986 ns, with the accepting slab at left. (b) The same 15
+atoms in the 15.986 and 15.988 ns frames. The ethyl C–O distance increases from 1.38 to 2.46 Å. (c)
+Initial geometry of the corresponding neutral solvent cut (129 atoms, C33H67O29), with the EMC
+atoms highlighted. C is dark gray, O red, and H light gray. (d) Seven spin-unpolarized PBE-D3
+single points. Circles mark six cuts from the initial model NEB band, and the diamond marks one
+from its local refinement.
+25
+
+
+−0.45
+−0.30
+−0.15
+0.00
+Epol −Eunpol (eV)
+0
+5
+8
+0
+3
+0
+5
+8
+0
+4
+8
+0
+4
+8
+Model image index
+(a)  Spin correction at fixed geometry
+EC ring closure
+probe
+EMC ethyl-cleavage
+probe
+DMC homolysis
+EC ring opening
+EC → C2H4O + CO2
+−0.2
+0.0
+0.2
+0.4
+ΔEpol −ΔEunpol (eV)
+(b)  Spin correction relative to the first image
+Odd electron count
+Even electron count
+Figure S5: Sensitivity of selected reaction-path energies to spin polarization. (a) Energy
+differences between spin-polarized and spin-unpolarized PBE-D3 calculations for 14 matched ge-
+ometries on five paths. Numbers give the model image index within each path. (b) The differences
+after subtracting the spin correction of the first image of each path. Colors and symbols indicate the
+electron-count parity. The pairs compare standard collinear ISPIN=2 calculations with ISPIN=1.
+26
+
+
+−2.5
+−2.0
+−1.5
+−1.0
+−0.5
+0.0
+0.5
+1.0
+a  EC
+0 V
+Neutral (0 e)
+Reduced (−1 e)
+b  EC
++6 V
+−2.5
+−2.0
+−1.5
+−1.0
+−0.5
+0.0
+0.5
+1.0
+c  EMC
+d  EMC
+1.5
+1.6
+1.7
+1.8
+1.9
+2.0
+2.1
+−2.5
+−2.0
+−1.5
+−1.0
+−0.5
+0.0
+0.5
+1.0
+e  DMC
+1.5
+1.6
+1.7
+1.8
+1.9
+2.0
+2.1
+f  DMC
+C–O bond length (Å)
+Relative state energy (eV)
+Figure S6: Model energies of prescribed carbonate charge states. Diagonal energies of
+the EC-contact-trained two-state NEP–QEq along fixed full-cell paths for EC, EMC and DMC at
+imposed differences of 0 and 6 V. Both electrodes make up the donor region. The reaction coordinate
+is the ring C–O distance in EC and the methyl C–O distance in EMC and DMC. Each panel uses
+the neutral intact geometry as its reference. The reduced molecule carries −e with a compensating
+change on the donor.
+27

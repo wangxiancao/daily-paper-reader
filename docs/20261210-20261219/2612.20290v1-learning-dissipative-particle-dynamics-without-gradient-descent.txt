@@ -1,0 +1,995 @@
+Learning Dissipative Particle Dynamics
+without gradient descent
+Maissa Nouicer
+Technical University of Munich
+maissa.nouicer@tum.de
+Atamert Rahma
+Technical University of Munich
+atamert.rahma@tum.de
+Maximilian Gollwitzer
+Technical University of Munich
+maximilian.gollwitzer@tum.de
+Felix Dietrich
+Technical University of Munich
+felix.dietrich@tum.de
+Abstract
+Coarse-graining replaces groups of particles with single effective ones, making
+time and length scales accessible that fine-grained molecular dynamics simula-
+tions cannot reach. The effective interaction, however, is no longer conservative:
+modeling it requires a dissipative force and an associated random force by the
+fluctuation-dissipation relation. Machine-learned force fields that integrate physical
+laws offer great promise compared to pure black-box approaches in physically con-
+sistent modeling. Optimizing network parameters using iterative gradient descent
+algorithms (e.g., Adam) is, however, often computationally expensive and can lead
+to slow convergence. In this contribution, we build the dissipative DPD structure
+into a random feature graph network instead: the force is pairwise, acts along the
+line joining the two particles by construction, and splits into a conservative and a
+dissipative term. The hidden weights of the graph network are sampled at random
+from a data-dependent distribution, instead of using iterative optimization with
+gradient descent. This allows us to use a single linear system solve to train the final
+layer weights. We evaluate our framework on coarse-grained data generated with
+LAMMPS and report that training the same architecture with gradient descent is
+3.9× worse on accuracy while being 630× slower. We further evaluate our method
+and report that it can reproduce the physics of the reference: its temperature,
+equilibrium structure, and short-time dynamics.
+\(z_t\)
+\(\mathbf{q}_i,\ \mathbf{v}_i\)
+edge index
+Edge encoder
+\(d_{ji}=\lVert\mathbf{r}_{ji}\rVert\)
+\(\hat{\mathbf{e}}_{ji}=\mathbf{r}_{ji}/d_{ji}\)
+\(s_{ji}=\hat{\mathbf{e}}_{ji}\cdot\mathbf{v}_{ji}\)
+edge block
+node block
+\(\Phi(d)\)
+\(A = [\,\Phi \mid -s\,\Phi \mid \mathbf{1} \mid -s\,]\)
+\(D_{\alpha}=\sum_{j} A\,\hat{e}_{ji,\alpha}\)
+\(D=[\,D_x;\,D_y\,]\)
+least squares
+\(c^{\star}=\arg\min_{c}\)
+\(\|Dc-y\|_2^2\)
+\(c = [\,c^{C},\, c^{D},\, b^{C},\, b^{D}\,]\)
+\(\omega^{C}(d)=\Phi\,c^{C} + b^{C}\)
+\(\omega^{D}(d)=\Phi\,c^{D} + b^{D}\)
+\(\mathbf{F}_{ji}=\big(\omega^{C}-s_{ji}\,\omega^{D}\big)\,\hat{\mathbf{e}}_{ji}\)
+\(\mathbf{F}_{i}=\sum_{j}\mathbf{F}_{ji}\)
+\(y = [\,\mathbf{F}_x ; \mathbf{F}_y\,]\)
+(a) Encoder
+(b) Processor
+(c) Read-out solve
+(d) Weight functions
+(e) Force assembly
+\(d\)
+\(s\)
+\(A\)
+\(\hat{\mathbf{e}}_{ji}\)
+\(D\)
+\(c\)
+\(\omega^{C}\)
+\(\omega^{D}\)
+\(y\)
+\(\hat{\mathbf{e}}_{ji},\ s_{ji}\)
+Figure 1: The SWIM-DPD method is illustrated. Each edge carries the separation dji and the relative
+velocity projected onto the separation direction, sji. One sampled feature map Φ feeds two linear
+read-outs, the conservative weight function ωC and the dissipative weight function ωD, and the
+resulting pair forces are summed onto particles. The whole fit is one least-squares problem.
+40th Conference on Neural Information Processing Systems (NeurIPS 2026). Workshop: ML4Molecules: Agentic Systems
+for Molecular Sciences.
+arXiv:2612.20290v1  [cs.LG]  12 Dec 2026
+
+
+1
+Introduction
+System identification of dynamical systems from data is a long-standing challenge [6]. A model
+that imposes no structure must infer physical laws and symmetries from data alone. Encoding the
+known structure instead avoids the costs [2, 4, 10, 12]. A relevant class of systems with a well-known
+general structure is Molecular dynamics, which simulates the motion and interactions of particles over
+time [9]. This has many important applications, including water purification [25], drug discovery [21],
+and the analysis of material properties [20]. Coarse-graining is an important technique that enables
+large-scale simulations by grouping several particles into a single effective particle and following
+only those, thereby significantly reducing computational cost [8]. The interaction is no longer a
+simple conservative force: a dissipative force appears, which depends on the relative velocity of a pair,
+and a random force is added [8, 14]. Dissipative particle dynamics (DPD) incorporates these terms
+directly into a particle-level model [11, 15]. Graph neural networks are a natural choice for learning
+such particle interactions [1, 24], as they can handle systems with no fixed particle ordering and a
+varying number of neighbors. Recent work has developed DPD-type models that fit conservative
+and dissipative forces to coarse-grained atomistic data [18] or learn structure-preserving coarse-
+grained dynamics from the time evolution of particle trajectories [13], both relying on iteratively
+trained networks. While achieving high accuracies, optimizing network parameters using iterative
+gradient-descent algorithms has many challenges, such as slow convergence [17], sensitivity to many
+hyperparameters, and complex non-convex optimization landscapes. Recent random feature methods
+offer a promising alternative [3], enabling orders of magnitude faster training and allowing rapid
+development of physics-informed architectures [5, 22, 23].
+In this work, we investigate whether dissipative particle dynamics can be learned without gradient
+descent and evaluate this on a system with known weight functions. Our key contributions are as
+follows:
+1. We introduce a training method for graph networks based on data-driven random features
+to allow modeling of dissipative particle systems, which extends earlier work [22, 23] that
+could only model conservative systems.
+2. We parameterize a DPD-hard-constrained model so that it can be trained by sampling
+random features and solving a single least-squares problem, enabling up to 630× faster
+training with comparable or better accuracy in the experiments conducted.
+3. We empirically show that the resulting model is thermodynamically consistent: simulated
+with its own fluctuations restored, it reproduces the reference equilibrium structure and the
+short-time dynamics.
+2
+Method
+In this section, we describe the methodology employed, starting with the model architecture and then
+explaining the random-feature-based training. The model predicts every pair force as a scalar times
+the unit vector between the two particles. The scalar is a weighted sum of random nonlinear features
+of the separation, with one set of coefficients for the conservative and one for the dissipative part.
+Since only the total force on each particle is observed, the pair forces are summed onto particles
+before they are compared with the data. Since summation is linear in the coefficients, fitting the
+coefficients is a single least-squares solve (Figure 1). The rest of this section makes each step precise.
+The learning problem:
+DPD [11, 15] writes the force exerted by particle j on particle i as three
+pairwise terms, Fji = FC
+ji + FD
+ji + FR
+ji, with
+FC
+ji = ωC(dji) ˆeji,
+FD
+ji = −ωD(dji) (ˆeji · vji) ˆeji,
+FR
+ji = ωR(dji) ξji ˆeji,
+(1)
+where ωC, ωD and ωR are scalar weight functions of the distance dji between the two particles, ˆeji
+is the unit vector along the separation, vji the relative velocity of the pair, and ξji Gaussian white
+noise, symmetric in its indices. The dissipative and random forces both originate from the same
+eliminated degrees of freedom, so they are not independent: the first removes energy from the system
+and the second injects it. Omitting the noise would cool the system until the particles stop moving.
+The balance is expressed by the fluctuation–dissipation theorem [7],
+ωR(d) =
+√︂
+2kBT ωD(d),
+(2)
+2
+
+
+and only this choice reproduces the intended temperature. Equation (2) also constrains the dissipative
+weight function itself: since ωR(d) must be real, ωD(d) ≥0. A negative ωD would correspond to
+friction supplying energy to the system, rather than removing it. We keep these structural constraints
+and learn only ωC and ωD, computing ωR from (2). A conservative force field has to be paired with a
+thermostat chosen separately, its friction constant set by convention rather than by the data. Here, the
+friction is the learned ωD, and the only external input is the target temperature, which any thermostat
+needs.
+Graph and edge features.
+We parameterize the forces with a graph neural network, which acts on
+a graph built from each snapshot: The particles are the nodes, and two particles separated by less than
+the cutoff dc are connected by an edge. Separations are minimum-image, and both directed edges are
+stored, so Fij = −Fji holds by construction. The particles move, so the graph is rebuilt for every
+snapshot. Two edge features are used: the separation dji, and the relative velocity projected onto the
+separation direction,
+sji = ˆeji · vji.
+(3)
+Both are invariant under translation and rotation of the whole system, so the invariance of the model
+follows from the choice of features and does not have to be learned.
+The radial reduction:
+Every force in (1) is radial, so the pair force is determined by its projection
+onto the separation direction, gji = Fji · ˆeji with Fji = gji ˆeji. The direction follows from the
+positions, so the only unknown is the signed scalar gji, and the model approximates a scalar function
+of two edge features rather than a vector field. This matters: at a given separation, the pair forces
+point in all directions, so a least-squares fit of a vector-valued model returns their average at each
+separation, which vanishes in an isotropic system. Taking the direction from ˆeji while fitting the
+scale with least-squares removes this degeneracy, and the prediction is radial by construction.
+Read-out solve:
+A simulation records only the total force on each particle: The force is decomposed
+neither into its conservative and dissipative parts, nor into the pair forces it sums. Thus, there are no
+targets to fit ωC and ωD against independently. Only their combination enters the force,
+gji = ωC(dji) −sji ωD(dji),
+(4)
+where the random force is left out because it has zero mean and is not learned. A given separation
+recurs across many edges with different relative velocities; ωC(d) is the same in all of them, while
+only the dissipative term varies with s, so the fit can distinguish the two contributions. Both are
+functions of the same separation, so one feature map Φ of K nonlinear features is sampled, and each
+weight function is given its own linear read-out on it
+ωC(d) = Φ(d) cC + bC,
+ωD(d) = Φ(d) cD + bD .
+(5)
+Substituting into (4) shows that g is linear in all four unknowns. If the pair forces were observed, every
+edge of every training snapshot would supply one sample (dm, sm, gm), m = 1, . . . , M, and the
+read-out would be a single least-squares system over all M samples, covering both weight functions,
+with the edge design matrix
+A = [ Φ | −s Φ | 1 | −s ] ∈RM×(2K+2),
+c = [ cC, cD, bC, bD ] ∈R2K+2.
+(6)
+This would require knowing each pairwise force, whereas only the total aggregated force on each
+particle, Fi = ∑︁
+j Fji, is observed.
+The radial reduction still holds for each pair force, but not for their sum: its terms point along
+different ˆeji, so the total is parallel to none of them and no projection recovers it. The prediction
+stays radial pair by pair, but the target stays a vector, and the unit vectors move into the design matrix.
+Substituting the read-outs of (5) into the force superposition gives, for each spatial component α of
+the force on particle i,
+Fi,α =
+∑︂
+j
+[︂(︁
+Φ(dji) cC + bC)︁
+−sji
+(︁
+Φ(dji) cD + bD)︁]︂
+ˆeji,α ,
+(7)
+which is still linear in the same four unknowns. Collecting them gives one row block per component,
+Dα =
+[︂∑︁
+j Φ ˆeji,α⃓⃓⃓
+−∑︁
+j sjiΦ ˆeji,α⃓⃓⃓
+∑︁
+j ˆeji,α⃓⃓⃓
+−∑︁
+j sjiˆeji,α
+]︂
+,
+(8)
+3
+
+
+and the blocks are stacked into a single system D = [Dx; Dy], y = [Fx; Fy], D c ≈y. Each row
+of the edge design is therefore multiplied by a component of the unit vector and scattered onto the
+particle it acts on.
+Sampling the internal weights:
+The hidden weights of Φ are constructed using data-driven, task-
+dependent random features. They are sampled with the SWIM method [3], which builds them from
+pairs of data points and then freezes them. Once the hidden weights are fixed, the model is a linear
+combination of K nonlinear features, and only the read-out coefficients remain unknown, which only
+require a single convex least-squares solve to train. Which pairs are drawn decides where capacity
+goes: the gradient-informed variant of SWIM favors pairs that are close in input and far apart in
+output, so that neurons concentrate where the function varies most. The per-edge force is exactly
+what node-level supervision removes, so we use uniform sampling instead: every pair is drawn with
+equal probability, so the neurons follow where the data lie, not where the function varies. No learning
+rate, schedule or stopping criterion is needed. We refer to this fit as SWIM-DPD below.
+3
+Experiments
+Data:
+The data is generated with LAMMPS [26] at kBT = 1 with cutoff dc = 1. We use two
+versions of the same trajectory: the noisy one as generated, and a clean one in which the random
+force is suppressed while the dissipative force survives (See Appendix H for details). Both weight
+functions are known here. εωC and εωD are their relative L2 errors, which say whether the shape is
+right, and ˆa, ˆγ the best single scale factor for each, which says whether the scale is. The relative error
+is that of the predicted node forces on the test snapshots.
+Protocol:
+The train/test split is drawn once from a fixed seed and reused throughout, so all methods
+see the same test snapshots, 90% for training and the remaining for testing. Every reported number is
+the mean over the fifteen trials with its standard deviation. The feature map has twenty neurons in
+one hidden layer, and the sampling pairs are drawn uniformly, since node-level supervision provides
+no per-edge target for the gradient-informed scheme. Cost is wall-clock training time on the same
+machine. The code is available at
+https://github.com/MAyssa7/
+sampling-weights-of-graph-networks-for-molecular-dynamics.
+Hardware and software versions are given in Appendix H.
+Validation of the architecture:
+To validate the proposed parameterisation used by SWIM-DPD
+and the iteratively trained model, we compare against a baseline conservative model that directly
+fits the total force without the decomposition into ωC and ωD, which follows the force-matching
+approach of multiscale coarse-graining [16]. Training is done by removing the dissipative columns
+from the design matrix in (8), so that the model class is a single weight function and a radial force,
+F(d) = ω(d) ˆeji. As shown in the "Conservative only" column of Table 1, this model consistently
+achieves errors three orders of magnitude higher than those of SWIM-DPD, validating the proposed
+decomposition. As expected, the recovery of the ground-truth weight functions is also worse, as
+the dissipative contribution does not average out exactly at finite sampling, and the conservative fit
+absorbs these spurious contributions. Conversely, the same two-read-out architecture, fitted to the
+pair forces of a Lennard-Jones fluid with no dissipation returns a dissipative force of only about
+0.3% of the conservative one, consistent with the underlying conservative dynamics, and matches the
+accuracy of the conservative model (Appendix G).
+3.1
+Comparison against iterative optimisation
+To study the effect of the training method, the same model is also trained by gradient descent with
+AdamW [19]. While SWIM trains the hidden layer by sampling and freezing it, gradient descent
+iteratively updates every weight, including the read-out coefficients; everything else is held fixed. It
+is trained past convergence, and the time we report is the time to reach within 5% of its final error, so
+the accounting favors the gradient-trained model (Appendix A).
+4
+
+
+Table 1: Node-level fits on the clean LAMMPS data, mean ± standard deviation over 15 seeds. The
+gradient-descent time is the time to reach within 5% of its final error. Removing the dissipative
+read-out costs three orders of magnitude, and sampling the weights beats training them on every
+quantity at a fraction of the cost.
+Conservative only
+Gradient descent
+SWIM-DPD
+Relative error
+0.3552 ± 1·10−5
+1.05 · 10−3 ± 3·10−4
+2.71 · 10−4 ± 2·10−4
+εωC
+1.23 · 10−2
+1.00 · 10−3
+2.81 · 10−4
+εωD
+—
+8.52 · 10−3
+4.31 · 10−3
+ˆa
+25.21 ± 0.02
+24.99 ± 0.01
+25.00 ± 0.005
+ˆγ
+—
+4.472 ± 0.013
+4.489 ± 0.009
+Train time [s]
+0.10
+183
+0.29 ± 0.04
+SWIM-DPD is 3.9 times more accurate while being 630 times faster, achieving an error of 2.71×10−4
+in 0.29 s against 1.05 × 10−3 in 183 s with AdamW. Compared to the full 2000 epochs, SWIM-DPD
+is 970 times faster. The speed-up depends on the target and on the network size, since the cost of
+the solve grows with the number of features; Appendix G reports it across network sizes on a harder
+target. The margin is larger on the dissipative weight function, εωD = 4.3×10−3 against 8.5×10−3,
+than on the conservative one. Convergence is also erratic: Gradient descent reaches its plateau at
+epoch 1298 ± 366 depending on the seed, so the budget cannot be fixed in advance without either
+wasting computation or stopping early. SWIM-DPD has no such spread, and there is no need to
+choose a learning rate, schedule or stopping criterion. We also conduct an ablation study, the details
+of which are found in (Appendix B), for the number of hidden layers, finding a single hidden layer to
+be the best configuration for both training methods.
+3.2
+Simulation: Thermodynamic consistency
+We now evaluate whether the model generates the right physics rather than only the right instantaneous
+force. The random force, unlearnable noise during the fit, is now mandatory so that the system does
+not freeze. It is regenerated from the learned ωD through equation (2) (Appendix F). As molecular
+trajectories are Lyapunov unstable, we compare the statistics of the equilibrium they sample rather
+than positions. Two rollouts start from the same state and differ only in the weight functions, so any
+difference between them is the error of the fit. The curves are reported as the mean over 5 seeds with
+a one-standard-deviation band.
+The learned run holds the reference temperature, ⟨T⟩= 0.9996 against 1.0024, and with the same
+fluctuation amplitude (Figure 2, left). Total momentum stays below 7 × 10−13 across the five seeds,
+as the pairwise forces require. Both confirm thermodynamic consistency: since the random force
+follows from ωD through (2), the canonical temperature is obtained for any non-negative ωD. The
+conservative weight function is tested by the radial distribution function (Figure 2, middle). The
+learned curve reproduces every feature of the reference. The learned conservative weight function
+recovers the equilibrium structure to within sampling accuracy, whereas the dissipative weight
+function determines how fast it is reached, which we evaluate from time correlations. The velocity
+autocorrelation function, which measures how quickly a particle forgets its velocity, matches the
+reference through its decay. The mean squared displacement sums the velocity correlations over time,
+and there the two runs separate beyond t ≈3 (Figure 2, right): a slightly too-strong friction that stays
+hidden in the autocorrelation noise at each point builds up into a visible gap.
+4
+Conclusion and future work
+We present a framework for learning dissipative coarse-grained force fields with sampled neural
+networks, without iterative parameter optimization via backpropagation. Our approach (SWIM-DPD)
+imposes the structure of dissipative particle dynamics by architecture, where the hidden weights are
+sampled from the data, so the fit is one least-squares solve. On coarse-grained LAMMPS data, it is
+630 times faster than gradient descent on the identical architecture and 3.9 times more accurate. Both
+weight functions are recovered from per-particle forces alone, and in a rollout, the learned model
+reproduces the reference temperature, the equilibrium structure, and the short-time dynamics.
+5
+
+
+0
+2000
+4000
+6000
+8000
+10000
+step
+0.85
+0.90
+0.95
+1.00
+1.05
+1.10
+kinetic temperature T
+analytic weights
+learned weights
+target kBT = 1
+0
+1
+2
+3
+4
+5
+6
+r
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+g(r)
+analytic weights
+learned weights
+0
+1
+2
+3
+4
+5
+t
+0
+1
+2
+3
+4
+MSD(t)
+analytic weights
+learned weights
+Figure 2: Rollout with the learned weight functions against the analytic ones, mean over five noise
+seeds with a one-standard-deviation band are displayed. Left: the kinetic temperature matches the
+reference in mean and fluctuation width, as the fluctuation-dissipation relation guarantees for any
+non-negative ωD. Middle: the radial distribution function lies within the seed band over the whole
+range. Right: the mean squared displacement, the one observable on which the two runs separate.
+Limitations. The dissipative weight function is recovered less accurately than the conservative one:
+with the random force in the targets, ˆγ is underestimated by thirteen percent (Appendix E), and the
+rollout is slightly over-damped, with the mean squared displacement falling below the reference
+beyond t ≈3. On the model side, we note that increasing network depth does not improve the
+accuracy(Appendix B), as also listed in [3]. Moreover, without per-pair forces, the neurons are
+placed uniformly rather than where the weight functions vary most (Appendix C). Finally, most of
+the training cost lies in the linear solve, which grows with the number of particles and snapshots, so
+large systems will require HPC resources.
+Future work. Beyond the present recovery for an analytic DPD at a single state point with temporally
+interleaved frames, the next step is a genuine coarse-graining task, with weight functions not known
+in advance, several state points, and independent trajectories. We also plan a direct comparison with
+published DPD-learning methods [13, 18] on shared data. We further intend to extend the method
+to higher dimensions, then to other forms of DPD, such as energy-conserving DPD (eDPD) or the
+GENERIC formulation, which builds thermodynamic consistency into the equations themselves. On
+noisy data, the recovery of the dissipative weight function should be improved. Another important
+direction is to recover a per-edge signal under node-level supervision, which would enable gradient-
+informed neuron placement, as discussed in Appendix C. Incorporating the positivity of ωD into the
+algorithm as described in Appendix D did not improve the performance in the conducted experiments
+and thus merits further investigation.
+Broader impacts. We demonstrate that data-driven construction of random features can significantly
+outperform the gradient descent optimizer in terms of accuracy and training time. The tremendously
+increased training speeds we report may also speed up the development of nefarious and even
+dangerous applications. Similar to all conservative and DPD models, our specific training method is
+not designed for this purpose. However, specific bad intent as well as significant further development
+would be required for this to happen. We hope that, instead, our work has a profound positive societal
+impact in the future, because training such accurate models from data is important in many sciences
+as well as in engineering – but has been slow up to now, due to the difficulties in training.
+Acknowledgments and Disclosure of Funding
+F.D. acknowledges funding by the German Research Foundation project 468830823, and association
+to DFG-SPP-229. A.R. is funded by the BMFTR project AutoMD-AI.
+6
+
+
+References
+[1] Peter W. Battaglia, Jessica B. Hamrick, Victor Bapst, Alvaro Sanchez-Gonzalez, Vinicius
+Zambaldi, et al. Relational inductive biases, deep learning, and graph networks. arXiv preprint
+arXiv:1806.01261, 2018.
+[2] Tom Bertalan, Felix Dietrich, Igor Mezi´c, and Ioannis G Kevrekidis. On learning hamiltonian
+systems from data. Chaos: An Interdisciplinary Journal of Nonlinear Science, 29(12), 2019.
+[3] Erik Lien Bolager, Iryna Burak, Chinmay Datar, Qing Sun, and Felix Dietrich. Sampling
+weights of deep neural networks. In Advances in Neural Information Processing Systems,
+volume 36, pages 63075–63116. Curran Associates, Inc., 2023.
+[4] Miles Cranmer, Sam Greydanus, Stephan Hoyer, Peter Battaglia, David Spergel, and Shirley Ho.
+Lagrangian neural networks. In ICLR 2020 Workshop on Integration of Deep Neural Models
+and Differential Equations, 2020.
+[5] Chinmay Datar, Taniya Kapoor, Abhishek Chandra, Qing Sun, Erik Lien Bolager, Iryna Burak,
+Anna Veselovska, Massimo Fornasier, and Felix Dietrich. Fast training of accurate physics-
+informed neural networks without gradient descent. In The Fourteenth International Conference
+on Learning Representations, 2026.
+[6] Felix Dietrich and Wil Schilders. Scientific machine learning. Mathematische Semesterberichte,
+2025.
+[7] Pep Español and Patrick Warren. Statistical mechanics of dissipative particle dynamics. Euro-
+physics Letters, 30(4):191–196, 1995. doi: 10.1209/0295-5075/30/4/001.
+[8] Pep Español. Statistical Mechanics of Coarse-Graining, volume 640, pages 69–115. Springer,
+02 2004. ISBN 978-3-540-20916-4. doi: 10.1007/978-3-540-39895-0_3.
+[9] Daan Frenkel and Berend Smit. Understanding molecular simulation: from algorithms to
+applications. elsevier, 2023.
+[10] Samuel Greydanus, Misko Dzamba, and Jason Yosinski. Hamiltonian neural networks. In
+Advances in Neural Information Processing Systems, volume 32, 2019.
+[11] Robert D. Groot and Patrick B. Warren. Dissipative particle dynamics: Bridging the gap
+between atomistic and mesoscopic simulation. The Journal of Chemical Physics, 107(11):
+4423–4435, 1997. doi: 10.1063/1.474784.
+[12] Quercus Hernández, Alberto Badías, David González, Francisco Chinesta, and Elías Cueto.
+Structure-preserving neural networks. Journal of Computational Physics, 2021.
+[13] Quercus Hernández, Max Win, Thomas C O’Connor, Paulo E Arratia, and Nathaniel Trask.
+Data-driven particle dynamics: Structure-preserving coarse-graining for emergent behavior
+in nonequilibrium systems.
+Proceedings of the National Academy of Sciences, 123(20):
+e2519631123, 2026.
+[14] Carmen Hijón, Pep Español, Eric Vanden-Eijnden, and Rafael Delgado-Buscalioni. Mori-
+zwanzig formalism as a practical computational tool. Faraday Discussions, 144:301–322, 2010.
+doi: 10.1039/B902479B.
+[15] PJ Hoogerbrugge and Johannes MVA Koelman. Simulating microscopic hydrodynamic phe-
+nomena with dissipative particle dynamics. EPL (Europhysics Letters), 19(3):155–160, 1992.
+[16] Sergei Izvekov and Gregory A. Voth. Multiscale coarse graining of liquid-state systems. The
+Journal of Chemical Physics, 123(13):134105, 2005. doi: 10.1063/1.2038787.
+[17] Robert A Jacobs. Increased rates of convergence through learning rate adaptation. Neural
+networks, 1(4):295–307, 1988.
+[18] Baocai Jing, Ting Ye, Huiqi Yin, and Shuyuan Zhang. Coarse graining of multiple water
+molecules with intelligent dissipative particle dynamics. Multiscale Modeling & Simulation, 22
+(4):1478–1497, 2024.
+7
+
+
+[19] Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. In International
+Conference on Learning Representations, 2019.
+[20] Isabel Nitzke, Rolf Stierle, Simon Stephan, Michael Pfitzner, Joachim Gross, and Jadran Vrabec.
+Phase equilibria and interface properties of hydrocarbon propellant–oxygen mixtures in the
+transcritical regime. Physics of Fluids, 35(3), 2023.
+[21] Aditya K Padhi, Soumya Lipsa Rath, and Timir Tripathi. Accelerating covid-19 research using
+molecular dynamics simulation. The Journal of Physical Chemistry B, 125(32):9078–9091,
+2021.
+[22] Atamert Rahma, Chinmay Datar, and Felix Dietrich. Training hamiltonian neural networks
+without backpropagation. In Machine Learning and the Physical Sciences Workshop @ NeurIPS
+2024, 2024.
+[23] Atamert Rahma, Chinmay Datar, Ana ˇCukarska, and Felix Dietrich. Rapid training of Hamilto-
+nian graph networks using random features. In International Conference on Learning Represen-
+tations (ICLR), 2026.
+[24] Alvaro Sanchez-Gonzalez, Jonathan Godwin, Tobias Pfaff, Rex Ying, Jure Leskovec, and
+Peter W. Battaglia. Learning to simulate complex physics with graph networks. In Proceedings
+of the 37th International Conference on Machine Learning, volume 119 of PMLR, pages
+8459–8468, 2020.
+[25] Michael Thomas and Ben Corry. A computational assessment of the permeability and salt rejec-
+tion of carbon nanotube membranes and their application to water desalination. Philosophical
+transactions. Series A, Mathematical, physical, and engineering sciences, 374(2060):20150020,
+2016.
+[26] Aidan P. Thompson, H. Metin Aktulga, Richard Berger, Dan S. Bolintineanu, W. Michael
+Brown, Paul S. Crozier, Pieter J. in’t Veld, Axel Kohlmeyer, Stan G. Moore, Trung Dac
+Nguyen, Ray Shan, Mark J. Stevens, Julien Tranchida, Christian Trott, and Steven J. Plimpton.
+LAMMPS – a flexible simulation tool for particle-based materials modeling at the atomic,
+meso, and continuum scales. Computer Physics Communications, 271:108171, 2022. doi:
+10.1016/j.cpc.2021.108171.
+8
+
+
+A
+Convergence of the gradient-descent baseline
+Gradient descent is optimized with AdamW, learning rate 10−3, weight decay 10−5, mini-batches of
+eight snapshots in random order, no learning-rate schedule, Kaiming-uniform initialization with zero
+biases, 2000 epochs. The seed controls the initialization and the batch order. The train/test split is the
+same fixed one every method uses. The loss is the mean squared error of the predicted node force,
+which is the residual that the least-squares system of (8) minimizes as well, so both methods optimise
+the same objective.
+Figure 3 shows the test error against the epoch for all fifteen seeds. The time we report in Table 1 is
+the time to reach within 5% of the final error, which is reached at epoch 1298 ± 366 for one hidden
+layer and 722 ± 476 for two. The full 2000 epochs take 281 ± 13 s and 428 ± 40 s respectively; we
+report the smaller number, which favours the baseline. The spread on the plateau epoch is the reason
+a budget cannot be fixed in advance: the slowest seed needs more than twice as many epochs as the
+fastest.
+0
+500
+1000
+1500
+2000
+epoch
+10−5
+10−4
+10−3
+10−2
+10−1
+100
+101
+102
+train MSE(F)
+0
+500
+1000
+1500
+2000
+epoch
+10−3
+10−2
+10−1
+100
+test relative error
+0
+500
+1000
+1500
+2000
+epoch
+10−5
+10−4
+10−3
+10−2
+10−1
+100
+101
+102
+train MSE(F)
+0
+500
+1000
+1500
+2000
+epoch
+10−3
+10−2
+10−1
+100
+test relative error
+Figure 3: Test relative error against the epoch, fifteen seeds, for one hidden layer (top) and two
+(bottom). The second layer converges roughly an order of magnitude faster over the first hundred
+epochs, but flattens at the same level.
+B
+Network depth
+Neither method gains from a second hidden layer of twenty neurons on the coarse-grained data.
+SWIM is worse with it, 2.18 × 10−3 against 2.71 × 10−4: only the read-out is solved, so both
+networks fit the same number of coefficients, and a second layer can help only by making the features
+better, which sampling in the activation space of the first layer does not do here. Gradient descent
+does not improve either, 1.13 × 10−3 against 1.05 × 10−3, a difference well inside its seed spread,
+which itself widens from 3 × 10−4 to 9 × 10−4. Both methods are therefore reported at one hidden
+layer, which is the best network size for each.
+This is a property of the target rather than of the methods. On the Lennard-Jones system of Ap-
+pendix G, where the steep repulsive core makes the force genuinely harder to approximate, gradient
+descent improves thirteenfold with a second layer and overtakes. The weight functions of (9) are a
+straight line and a parabola, which twenty sampled features already represent to 2.71 × 10−4, so
+capacity is not the binding constraint and adding it changes nothing.
+9
+
+
+Table 2: Neuron placement on the clean data, mean over 15 seeds. Uniform placement is used
+throughout the paper; approximating the gradient-informed scheme with a broadcast node force costs
+a factor of thirty on the force error and a factor of sixteen on the dissipative weight function.
+Placement
+Relative error
+εωC
+εωD
+ˆa
+ˆγ
+Uniform
+2.71 · 10−4
+2.81 · 10−4
+4.31 · 10−3
+25.00
+4.489
+Gradient-informed
+8.24 · 10−3
+1.22 · 10−3
+6.77 · 10−2
+25.00
+4.264
+Table 3: Enforcing ωD ≥0 on the clean data, mean over 15 seeds. The constraint is unnecessary
+here, and imposing it costs accuracy on the quantity it constrains.
+Relative error
+εωC
+εωD
+ˆγ
+Time [s]
+Unconstrained, smooth trunk
+2.71 · 10−4
+2.81 · 10−4
+4.31 · 10−3
+4.489
+0.29
+Unconstrained, ReLU trunk
+3.16 · 10−3
+3.85 · 10−4
+3.72 · 10−2
+4.382
+0.20
+Bounded coefficients (ReLU)
+1.31 · 10−2
+6.82 · 10−4
+1.21 · 10−1
+4.045
+0.66
+C
+Neuron placement at node level
+SWIM places a neuron from a pair of data points and the difference of the target between them, so it
+needs an output value on each edge. Node-level supervision provides none. The scheme can still be
+approximated by broadcasting the norm of the per-particle force to the edges pointing at that particle,
+and the result is worse on every quantity (Table 2). The reason is that the broadcast quantity carries
+no information about the separation: the sample correlation between ∥Fi∥and dji over the training
+edges is −0.02. Neurons are then placed by a signal unrelated to the function being approximated,
+which is worse than placing them uniformly. Every candidate pair is equally likely, so capacity is
+allocated according to where the data lies, without reference to the function being approximated.
+D
+Positivity of the dissipative weight function
+Two routes enforce ωD ≥0. Bounding the read-out coefficients below at zero keeps the problem
+linear, but needs non-negative features, so the trunk must use a non-negative activation function,
+and the optimization problem must be solved with inequality constraints. Reparametrising ωD =
+softplus(zD) is positive for any coefficients and needs no such change, but it is not linear in zD, so
+it is unavailable to the solve; recovering it requires isolating a per-edge quantity from the residual,
+which node-level targets do not provide.
+In our experiments, this was not necessary. The unconstrained solve already returns ωD ≥0
+everywhere, with a minimum of 1.5 × 10−4, and imposing the bound instead increased the error on
+the force by about two orders of magnitude (Table 3). Part of that degradation seems to be caused by
+the ReLU trunk rather than the constraint itself: the unconstrained solve on the same ReLU features
+already degrades to 3.16 × 10−3. Smooth non-negative alternatives to ReLU (such as softplus) in the
+trunk remain to be investigated.
+Gradient descent can take the softplus at any level of supervision, and there it is not free either:
+trained with it, ˆγ = 4.185 ± 0.011 against 4.472 ± 0.013 without, on the same data and the same
+optimizer.
+E
+Recovered weight functions and fit diagnostics
+Figure 4 shows the two learned weight functions against the Groot–Warren truth for the median trial.
+Nothing about their linear and quadratic forms enters the fit, yet both come out. On the clean data
+the fitted curves lie on the truth over the whole range. On the noisy data, both weight functions
+deviate below d ≈0.35, ωD considerably underestimated: at small separations few pairs contribute
+and the random force dominates the signal, which is where the thirteen percent loss in ˆγ reported in
+Section 3.1 comes from.
+10
+
+
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+distance d
+0
+5
+10
+15
+20
+25
+ωC(d)  [force]
+GT
+Clean
+Noisy
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+distance d
+0
+1
+2
+3
+4
+ωD(d)  [force/velocity]
+GT
+Clean
+Noisy
+Figure 4: The learned weight functions against the Groot–Warren truth, median trial. Left: the
+conservative weight function. Right: the dissipative weight function. Both are recovered from
+per-particle forces alone; the dissipative weight function suffers more under noise, and mostly at
+small separations.
+−0.010
+−0.005
+0.000
+0.005
+0.010
+(̂Fi −Fi)α  [force]
+100
+101
+102
+103
+count
+Figure 5: Residuals of the predicted node-force components on all test snapshots, clean data,
+representative trial. The relative error of this trial is 9.2 × 10−5; the mean over all trials is given in
+Table 1.
+Figure 5 shows the residuals of the predicted node-force components over all held-out snapshots.
+They are centred at zero and symmetric, with a standard deviation of 7.1 × 10−4, four orders of
+magnitude below the spread of the forces themselves; the largest residual stays below 0.2% of that
+spread, so the fit does not fail on a subset of the particles.
+We also evaluate the weight functions recovered by SWIM-DPD in the presence of thermal noise.
+Each target is Fi = FC
+i + FD
+i + FR
+i , and the model represents only the first two terms. The random
+force sets a floor: ∥FR∥/∥F∥= 0.9371 on the test split, and the fit reaches 0.9371. The relative error
+on this data is the noise level of the data, not a property of the fit; measured against the deterministic
+part alone, the error is 0.035, and the recovered weight functions are what should be read instead.
+Both are recovered. The conservative amplitude comes out within its seed spread of the true value,
+ˆa = 24.99 ± 0.24. The dissipative side pays first: ˆγ = 3.92 ± 0.33 falls thirteen percent below the
+truth, where on the clean data it was within a fraction of a percent.
+F
+Rollout details and further observables
+The rollout integrates the same velocity-Verlet scheme for both runs, with ∆t = 0.01, 104 steps, of
+which the first 2000 are discarded as equilibration, and a state recorded every 50 steps, matching the
+cadence of the training dumps. The weight functions are tabulated once on a grid of 4096 points over
+[0, dc] and interpolated in the integration loop; the analytic run fills the same tables from (9), so both
+runs exercise the same interpolation path and any difference between them is the error of the fit and
+not of the implementation. The random force is drawn once per pair, with amplitude
+√︁
+2kBT ωD
+from the tabulated dissipative weight function, and applied with opposite sign to the two particles.
+11
+
+
+0
+2000
+4000
+6000
+8000
+10000
+step
+1
+2
+3
+4
+5
+6
+7
+energy per particle
+U/N, analytic
+K/N, analytic
+E/N, analytic
+U/N, learned
+K/N, learned
+E/N, learned
+−4
+−3
+−2
+−1
+0
+1
+2
+3
+4
+v
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+0.40
+P(v)
+analytic weights
+learned weights
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+1.50
+1.75
+2.00
+t
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+1.50
+1.75
+2.00
+C(t)
+analytic weights
+learned weights
+Figure 6: Further rollout observables, mean over five noise seeds with a one-standard-deviation band.
+Left: potential, kinetic and total energy per particle over the run, learned dashed on analytic solid.
+Middle: the velocity distribution. Right: the velocity autocorrelation function.
+The radial distribution function is estimated over the last 200 recorded frames, the velocity autocorre-
+lation and the mean squared displacement over a finely sampled window at the end of the run. Every
+observable is computed identically for both runs.
+Figure 6 gives three observables omitted from the main text. The energies confirm that both runs
+equilibrate and stay at the same level: the potential and kinetic energy per particle are indistinguishable
+between the learned and the analytic run over the whole trajectory. The velocity components are
+Gaussian with unit variance in both, which is the Maxwell–Boltzmann form at kBT = 1, and the
+two distributions overlap over the whole range: the same fluctuation check as the temperature panel,
+resolved in shape rather than in variance alone. The velocity autocorrelation follows the reference
+through the decay, the minimum and the rebound, and lies slightly under it in the tail beyond
+t ≈0.75, which is the pointwise form of the over-damping that the mean squared displacement shows
+integrated.
+G
+The Lennard-Jones system
+Two experiments on a second system support claims made in the main text. Both use a two-
+dimensional Lennard-Jones fluid, where the simulation records the force of each pair, so supervision
+is at edge level and the target is the projected pair force gji of (4) rather than a per-particle sum. The
+Lennard-Jones force has a steep repulsive core, so approximating it is a genuine capacity problem,
+unlike the straight line and parabola of (9).
+The conservative model: depth and placement.
+The first experiment fits the conservative model,
+a single weight function ω(d) with a radial force, and compares training methods across four network
+sizes (Table 4). Here, gradient descent is trained for a fixed budget of 100 epochs. Under this budget,
+Sampling is faster than gradient descent at every size, and with either placement, by a factor between
+ten and forty-five, and with informed placement, it is also more accurate at every size but one. The
+exception is the second hidden layer, where gradient descent improves thirteenfold, from 0.365 to
+0.028, and overtakes. The mechanism is the one described in Section 3.1: only the read-out is solved,
+so depth adds no coefficients to the fit, and accuracy has to be bought with width instead. Where the
+target is easy enough that capacity is not the binding constraint, as it is for the coarse-grained weight
+functions, the effect disappears.
+Placement behaves in the opposite way to Appendix C. A per-edge signal exists at this level of
+supervision, so gradient-informed sampling is available, and it beats uniform placement by a factor of
+five to eight at every size, because the force varies steeply over a region that holds few pairs. Which
+signal guides the placement, the signed radial force or its magnitude, changes nothing beyond the
+seed spread. Informed placement helps when the target is steep and a per-edge signal exists; neither
+holds for the coarse-grained data of the main text, which is why uniform placement is used there.
+The dissipative model: no dissipation to find.
+The second experiment fits the two-read-out model
+of Section 2, unchanged, to the same conservative data, with per-pair supervision and gradient-
+informed placement. The correct answer is ωD ≡0, and the unconstrained solve is the only variant
+that can return it without being forced to. It does: ∥FD∥/∥FC∥= 3.2 × 10−3 ± 1.2 × 10−3, at
+a relative error of 0.0647, against 0.0648 for the conservative model on the same data at the same
+12
+
+
+Table 4: The conservative model on Lennard-Jones data with edge-level supervision, relative error
+and training time, mean over 15 seeds. Gradient descent is trained for a fixed budget of 100 epochs.
+Sampling is faster at every size and more accurate at every size except two hidden layers, where
+gradient descent improves thirteenfold and overtakes, since depth adds no coefficients to the solve.
+Informed placement, available here because per-pair forces are recorded, beats uniform placement
+throughout.
+Relative error
+Train time [s]
+GD
+SWIM
+SWIM
+GD
+SWIM
+SWIM
+Network Size
+informed
+uniform
+informed
+uniform
+[8]
+0.465
+0.149
+0.748
+13.6
+0.37
+0.30
+[20]
+0.365
+0.065
+0.557
+21.1
+0.76
+0.68
+[20, 20]
+0.028
+0.065
+0.534
+54.9
+2.97
+2.47
+[100]
+0.316
+0.047
+0.378
+101.4
+9.88
+8.77
+width. Fitting two weight functions instead of one therefore costs nothing when there is nothing to
+find, so the dissipative read-out is safe as a default rather than a choice that has to be justified for
+each system.
+H
+Data generation and implementation
+The weight functions to be learned are
+ωC(d) = 25 (1 −d),
+ωD(d) = 4.5 (1 −d)2,
+(9)
+a straight line and a parabola. The trajectory is produced with LAMMPS using pair_style dpd
+with a = 25, γ = 4.5 and dc = 1, in a square periodic box of side L =
+√︁
+N/ρ = 11.55 holding
+N = 400 particles at ρ = 3, integrated with velocity Verlet at ∆t = 0.01 and kBT = 1. The particles
+start from a regular lattice, the first 5000 steps are discarded so that the system equilibrates before
+recording begins, and a snapshot is written every 50 steps, giving 201 frames.
+Implementation.
+The train/test split is drawn from a fixed seed, and a second seed, taken from
+fifteen fixed values, controls which training pairs the hidden weights are sampled from in the sampled
+model, and the initialization and batch order for gradient descent. All timings are wall-clock on the
+same machine, an Apple M4 with ten cores and 16 GB of memory. Everything runs on the CPU
+in double precision; no GPU is used. The implementation uses Python 3.13.7, PyTorch 2.10.0 and
+PyTorch Geometric 2.7.0, and the data is generated with LAMMPS (22 Jul 2025, Update 4).
+Why the clean data is reconstructed rather than simulated.
+Setting kBT = 0 and simulating
+again is not an option. Without the random force the dissipative force removes energy until the
+system comes to rest, so the trajectory would visit entirely different states and the two datasets would
+no longer be comparable. Instead the trajectory is simulated once at kBT = 1, and LAMMPS then
+reads the stored frames back and evaluates the forces on them a second time with kBT = 10−20
+in the force law. This second pass integrates nothing: the positions and velocities are those of the
+recorded frame, and the recomputed conservative and dissipative forces are exact functions of that
+state. Since the random force enters with amplitude √2kBTγ while the friction γ and the velocities
+are untouched, the dissipative force survives the change and the random force does not. What remains
+of it scales as √kBT and measures 1.56 × 10−8 per particle, which is five orders of magnitude below
+the errors reported in the paper, so those errors measure the model and not residual noise.
+Two dumps, and what each contains.
+The per-atom dump gives the total force on each particle, the
+sum of the conservative, dissipative and random contributions, and is the supervision used throughout.
+The pair dump gives only the conservative part of each pair force, because compute pair/local
+evaluates the single-pair function of the pair style, which for DPD returns the conservative term
+alone. Per-pair dissipative forces are therefore not recoverable from the dump, which is what forces
+node-level supervision.
+13
+
+
+Velocity convention.
+The dissipative force depends on the relative velocity, so the velocities used
+to build the edge features must be the ones the force was evaluated with. Velocity Verlet updates
+positions and velocities at different points in the step, and the per-atom dump records the velocity
+at the end of the step. The conversion therefore takes the half-step velocities, so that the recorded
+force and the recorded velocity belong to the same instant. Using the end-of-step velocities instead
+decorrelates the projected velocity from the dissipative force, and the recovered friction collapses
+towards zero.
+14

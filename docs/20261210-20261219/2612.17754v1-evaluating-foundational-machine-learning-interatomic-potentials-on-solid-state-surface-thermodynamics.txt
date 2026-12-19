@@ -1,0 +1,1502 @@
+ 
+1 
+Evaluating foundational machine learning interatomic potentials on solid-
+state surface thermodynamics  
+ 
+Kyle Noordhoek1, Christopher Akiki1, Armand J. Lannerd1, and Christopher J. Bartel1* 
+ 
+1 University of Minnesota-Twin Cities, Department of Chemical Engineering and Materials 
+Science, Minneapolis, MN 55455 
+ 
+* correspondence to cbartel@umn.edu  
+ 
+ 
+Abstract 
+ 
+The development of foundation potentials (FPs) has accelerated high-throughput materials design 
+and discovery by providing near-DFT accuracy at orders of magnitude lower computational cost. 
+However, the zero-shot transferability of these bulk-trained potentials on surfaces remains an open 
+question. In this work, we performed an extensive benchmark of the MACE family of FPs on 
+surface thermodynamics across ~2,500 unique bulk oxide compositions, ~12,500 unique surface 
+terminations, and ~1.35 million surface configurations. Bulk-trained FPs were found to generalize 
+well to static estimates of surface energies, achieving mean absolute errors on the order of ~10 
+meV/Å2 compared with DFT. When FPs were used to relax nonequilibrium surface structures, 
+disagreements between the FP-predicted and DFT-calculated potential energy surfaces manifested 
+in an underestimation of FP-relaxed surface energies, but average errors remained low. Beyond 
+the energies of individual surface compositions, accurate surface thermodynamics depends on the 
+ranking of competing surface structures originating from the same parent bulk structure. The 
+mathematics of surface stability is such that small cleavage energy errors are magnified by small 
+changes in surface composition. For the FPs tested here, errors in the transition chemical potential 
+between competing surfaces were found to be on the order of ~1 eV, leading to large errors in 
+predicted transition temperatures and oxygen pressures. When FPs were instead tasked with 
+ranking stoichiometric surface reconstructions, where stability depends only on relative cleavage 
+energies at fixed composition, FPs preserve the DFT-computed relative energy rankings with high 
+fidelity. In summary, these results confirm the immediate utility of FPs as low-cost high-
+throughput screening tools but highlight the very high accuracies required for accurate surface 
+phase transition predictions. 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+
+
+ 
+2 
+1. Introduction 
+ 
+Surfaces and interfaces dictate the performance of materials for catalytic [1], microelectronic [2,3], 
+and energy storage applications [4]. Among solid-state materials, metal oxide surfaces play an 
+important role in these applications [5–7], but their tendency to reconstruct at or near the surface 
+complicates predicting their behavior under realistic operating conditions (e.g., temperature, 
+oxygen pressure) [8–11]. 
+ 
+The surface energy describes the thermodynamic consequence of cleaving a bulk material to 
+expose a particular facet normal to the plane of cleavage. A facet alone does not uniquely define a 
+surface as the position where the bulk is cleaved may lead to the exposure of different atomic 
+species (i.e., “terminations”). In multicomponent systems, a surface is defined by a facet (e.g., 
+[110]) and a termination (e.g., O-rich). Relative surface energies are used to describe the 
+thermodynamic competition between surfaces [12,13], and the resulting surface phase diagrams 
+can guide the selection of thermodynamic conditions for the growth of nanoscale systems (thin 
+films, nanoparticles) or the operation of catalysts, where surface energetics dominate over bulk 
+contributions [14,15].  
+ 
+First-principles methods, such as Density Functional Theory (DFT), are commonly used to obtain 
+surface energies and assess the thermodynamic competition between plausible surfaces [16–19]. 
+While this approach has led to good agreement with experimental measurements for well-defined 
+systems [20–22], it is intrinsically limited in that one cannot know a priori which surfaces are 
+thermodynamically relevant. Selecting surfaces of interest typically relies on chemical intuition 
+that may overlook non-intuitive ground state morphologies including high Miller index facets or 
+significant reconstructions [9,10,23–25]. These chemical and structural complexities create a vast 
+configurational space that makes enumerating all possible surfaces and computing their energies 
+with DFT computationally prohibitive. 
+ 
+The challenge of accelerating thermodynamic property prediction within computational materials 
+science has rapidly evolved with the development of machine learning interatomic potentials 
+(MLIPs) [26–28]. MLIPs learn the relationship between crystal structures and their DFT-
+computed energies and forces, offering near-DFT accuracy with the favorable linear O(N) scaling 
+of empirical potentials [29,30]. For surface science applications, specialized models have been 
+shown to accelerate surface property prediction within specific materials systems [9,31–33]. For 
+bulk systems, the development of largescale first-principles datasets, including Materials Project 
+Trajectory (MPTraj) [34,35], Alexandria (Alex) [36], Open Materials 2024 (OMat/OMat24) [37], 
+and Mat-PES [38], has enabled the training of foundation potentials (FPs) on the diverse chemical 
+environments of bulk inorganic crystals [34,39–50]. Such potentials offer the promise of providing 
+near-DFT accuracy across the periodic table at a fraction of the computational cost of DFT. While 
+FPs have been benchmarked extensively on bulk structures [51–54], their performance on out-of-
+distribution systems (e.g., surfaces, interfaces) is limited [55,56]. 
+ 
+Focassio et al. benchmarked the performance of early FPs (MACE-MP-0 [57], CHGNet-
+0.3.0 [34], and M3GNet [40]) for cleavage energy prediction [55]. Each of the three FPs they 
+investigated were trained on the MPTraj dataset, containing 1,580,395 energies and 49,295,660 
+forces from ~146,000 near-equilibrium bulk inorganic materials composed from 89 elements. The 
+
+
+ 
+3 
+authors preformed single-point energy evaluations (i.e., “static” predictions) on the DFT-relaxed 
+structures of 1,497 unary metal surfaces across 73 elements [58]. They found that these potentials 
+systematically underpredict cleavage energies with root mean squared errors (RMSEs) of ~30 
+meV/Å2. The authors additionally compared FP performance to a moment tensor potential 
+(MTP) [59] and NequIP [42] model trained on a more diverse set of structures, including 
+molecular dynamics trajectory snapshots, defects, deformations, and  surfaces for seven 
+elements [30]. When all models were tested on held-out surfaces from the same seven elements, 
+the authors observed that the MTP and NequIP models exhibited cleavage energy RMSEs at or 
+below those of the bulk-trained FPs. The authors also investigated the effects of finetuning on the 
+diverse subset of data available in [30] and achieved RMSE improvements of 37% in MACE-MP-
+0, the best performing model of the three FPs they evaluated. These results indicate that the 
+diversity in the types of structures sampled within a training dataset largely affects the 
+transferability of a given FP.  
+ 
+More recently, Mehdizadeh and Schindler assessed the residuals of static cleavage energy 
+predictions for 19 FPs spanning diverse architectures trained on MPTraj, Alex, OMat24, or a 
+combination of the three [56]. For a comprehensive summary of the contents of each training 
+dataset, see the Supplemental Information of [56]. Briefly, while Alex expands near-equilibrium 
+structural sampling by orders of magnitude relative to MPTraj, OMat24 uniquely incorporates off-
+equilibrium bulk configurations sampled across diverse potential energy landscapes. Mehdizadeh 
+and Schindler benchmarked static predictive performance on a dataset of 36,718 surfaces that were 
+cleaved from metallic bulk structures containing unary, binary, and ternary systems [60]. This 
+dataset overcame a key limitation of [55] by adding multicomponent systems, however, these 
+surfaces were limited to facets with a maximum Miller index of 1. Nevertheless, the authors found 
+consistent underprediction across all potentials and concluded that training data diversity affects 
+FP performance more than subtle architectural differences. The authors reported that top-
+performing FPs were usually those trained on the OMat24 dataset, with large-scale equivariant 
+FPs (UMA-m-1p1-OMat24 [41], eSEN-30M-OMat24 [50], and EqiformerV2-OMat24 [37,49]) 
+achieving the lowest cleavage energy errors. To highlight the effect of training data, they compared 
+the performance of eSEN-30M trained on either MPTraj or OMat24 and observed that eSEN-30M-
+MP exhibits a five-fold degradation in median absolute percent error on cleavage energy. These 
+results support the notion that structural diversity within the training dataset leads to better out-of-
+distribution performance. 
+ 
+These studies offer insight into the performance of FPs on stoichiometric metallic surfaces, but it 
+remains unclear how these FPs generalize to predictions of off-stoichiometric non-metallic 
+surfaces. In metallic systems, high electronic screening effectively mitigates long-range 
+electrostatic disruptions at the surface [61], creating a “smoother” local potential energy surface 
+(PES) for FPs to evaluate [62,63]. Conversely, metal oxides are characterized by their strong ionic 
+character where the stacking of charged planes can lead to a diverging electrostatic potential at the 
+surface [64]. This divergence leads to complex compensation mechanisms (e.g., surface 
+reconstructions, stoichiometry changes) [65,66] that present a significantly more “rugged” PES 
+for FPs to navigate. Since most FPs rely solely on atomic coordinates as inputs, their ability to 
+implicitly or explicitly capture long-range electrostatics remains an active area for research  [67–
+72]. Furthermore, whereas prior benchmarks focus on bond breaking (cleavage energy) using static 
+evaluations, the thermodynamic stability of oxides under realistic operating conditions is governed 
+
+
+ 
+4 
+by their relative surface energies and must account for the exchange of oxygen between the surface 
+and the environment [8]. 
+ 
+In this work, we present a comprehensive benchmark of the MACE family of FPs (MACE-MP-0, 
+MACE-MPA-0, MACE-OMat-0) [39] on the thermodynamics of metal oxide surfaces. 
+Leveraging the Open Catalyst 2022 (OC22) dataset [73], we assessed FP performance in three 
+primary ways: (1) a static evaluation of ~1.35 million single-point calculations sampled from DFT 
+relaxation trajectories, (2) a more realistic relaxation workflow designed to mimic the practical use 
+of FPs for surface science, (3) a thermodynamically motivated assessment of relative surface 
+energies between competing surface structures. Our findings reveal that while FPs exhibit low 
+average errors on surface energies, small relative energy errors can compound when constructing 
+oxide surface phase diagrams, leading to large uncertainties in surface stability predictions.   
+ 
+2. Methods 
+ 
+2.1 Thermodynamic Formalism for Surface Energetics 
+ 
+The stability of oxide surfaces is determined by their relative surface energies. Here, we follow the 
+ab initio thermodynamic approach established by Reuter and Scheffler [8], which relates the 0 K 
+DFT (or FP) computed total energies to finite temperature and pressure conditions.  
+ 
+2.1.1 Cleavage and Surface Energy 
+ 
+Cleavage energy (γcleavage) is defined as the energy penalty of separating a parent crystal along a 
+specified crystallographic plane and is computed as the difference between the total internal energy 
+of the slab, Eslab, and the total internal energy of the reference bulk, Ebulk, given the same number 
+of atoms, N, as the slab. γcleavage is typically reported per unit area, A, and calculated as: 
+ 
+γcleavage= Eslab −NEbulk
+2A
+ 
+ (1) 
+ 
+Here, and throughout, we assume a symmetric slab, leading to a factor of 2 in the denominator. To 
+account for the non-stoichiometry inherent in oxide surfaces, we employ the grand canonical 
+surface energy, γ(T, p). By assuming the entropic contributions of the solid phases are negligible 
+compared to the gas phase [8], the surface energy can be written as a function of the oxygen 
+chemical potential, μO &T, pO2
+', at a given temperature, T, and oxygen partial pressure, pO2
+: 
+ 
+γ &T, pO2
+' =
+Eslab −NEbulk −ΔNOμO(T, pO2
+)
+2A
+ 
+ (2) 
+ 
+where ΔNO represents the excess (ΔNO > 0) or deficiency (ΔNO < 0) of oxygen atoms on the surface 
+relative to the stoichiometric bulk. For stoichiometric surfaces, ΔNO = 0, and the cleavage energies 
+and surface energies are equivalent. 
+ 
+Assuming an ideal gas relationship, μO &T, pO2
+' is defined as: 
+
+
+ 
+5 
+ 
+μO &T, pO2
+' = μO &T, pO2
+o ' + 1
+2 RT ln )
+pO2
+pO2
+o * 
+ (3) 
+ 
+The temperature-dependent reference chemical potential, μO &T, pO2
+o ', is calculated as the sum of 
+the 0 K internal energy of oxygen, 
+!
+" 𝐸#!, and the temperature-dependent change in oxygen 
+chemical potential, ΔμO(T, pO2
+o ), which we obtain from Barin’s experimental thermochemical 
+tables [74] at a reference pressure, pO2
+o = 1 bar: 
+ 
+μO &T,pO2
+o ' =EO+ΔμO &T, pO2
+o '
+ (4) 
+ 
+Unless otherwise stated, we report surface energies computed at T = 0 K and pO2
+= 1 bar. 
+ 
+2.1.2 Geometric Representation of Surface Stability 
+ 
+To facilitate the comparison of surface stability across unique surfaces cleaved from the same 
+parent structure, we rearrange Equation (2) into a linear function of μO: 
+ 
+γ.μO/= −ΔNO
+2A μO+ Eslab −NEbulk
+2A
+ 
+ (5) 
+ 
+We define the slope, ΓO, representing the surface oxygen density relative to the bulk, and by 
+substituting Equation (1), we obtain: 
+ 
+γ.μO/ = ΓOμO + γcleavage 
+ (6) 
+ 
+ΓO= −ΔNO
+2A 
+ (7) 
+ 
+Equation (6) expresses how γ for a particular surface (facet and termination) responds to a change 
+in μO of the surrounding environment. At a given value of μO, the surface having minimal γ is 
+thermodynamically stable. As μO changes, the surface having minimal γ can also change. This 
+transition between any two competing surfaces occurs at the intersection of their respective γ(μO) 
+lines: 
+ 
+γ1.μO/ = γ2.μO/ 
+ (8) 
+ 
+Substituting in Equation (6) and solving for the critical chemical potential, μO
+crit, where this 
+transition occurs, yields: 
+ 
+μO
+crit = −
+Δγcleavage
+ΔΓO
+ 
+ (9) 
+
+
+ 
+6 
+ 
+where we have defined the relative differences in intercept and slope as: 
+ 
+Δγcleavage = γcleavage,1 −γcleavage,2 
+ (10) 
+ 
+ΔΓO = ΓO,1 −ΓO,2 
+ (11) 
+ 
+For assessing the quality of FP-predicted phase diagrams, we computed the transition error, ΔμO
+crit, 
+defined by the difference between the FP-predicted transition point, μO,FP
+crit , and the DFT-computed 
+transition point, μO,DFT
+crit
+: 
+ 
+ΔμO
+crit = μO,FP
+crit −μO,DFT
+crit
+=
+Δγcleavage,DFT −Δγcleavage,FP
+ΔΓO
+ 
+ (12) 
+ 
+This result illustrates that relative cleavage energies between surfaces belonging to the same bulk 
+parent (Δγcleavage) must be predicted with high accuracy to reproduce DFT-calculated surface 
+phase diagrams because Δγcleavage errors are magnified by differences in surface oxygen density 
+(ΔΓO). Physically, when competing surfaces have nearly identical surface oxygen densities (small 
+ΔΓO), their γ(μO) lines are nearly parallel, so small Δγcleavage errors lead to large errors in the 
+predicted phase transition (ΔμO
+crit). In contrast, when competing surfaces have significant 
+differences in surface oxygen densities (large ΔΓO), their γ(μO) lines intersect at steeper angles, 
+and ΔμO
+crit is less sensitive to Δγcleavage errors. Because μO
+crit is related to T and pO2
+ through Equation 
+(3), we can relate ΔμO
+crit to errors in the predicted range of T and pO2
+where a surface is predicted to 
+be thermodynamically stable.  
+ 
+To illustrate this analysis, we show a surface phase diagram for RuO2(110) in Figure 1a. 
+Considering three terminations (Ocus with ΔNO > 0, Obridge with ΔNO = 0, and Ru with ΔNO < 0), 
+we find that RuO2(110)-Ru is unstable for μO ∈[−2, 0.5], RuO2(110)-Obridge is stable for μO ∈
+[−2, −0.7], and RuO2(110)-Ocus is stable for μO > −0.7 eV. In Figure 1b, we show an illustrative 
+example of how Δγcleavage errors lead to μO
+crit errors. In this illustration, the FP overestimates 
+|Δγcleavage| compared with DFT, predicting the oxygen-rich termination (sloped line) to be too 
+stable relative to the stoichiometric termination (flat line). This leads to an FP-predicted transition 
+from the stoichiometric to the oxygen-rich termination at lower μO than is predicted by DFT.  
+
+
+ 
+7 
+ 
+ 
+Figure 1: a) Surface energies, γ(µ"), of the oxygen-rich RuO2(110)-Ocus, stoichiometric RuO2(110)-Obridge, and 
+oxygen-deficient RuO2(110)-Ru surfaces as a function of µ". The top x-axis displays the 𝑝#! at T = 600 K that results 
+from the µ" depicted on the bottom x-axis. The transition point where the thermodynamically stable termination 
+switches between Ocus and Obridge is indicated by µ"
+$%&'. For illustration, the cleavage energy, γ(µ" = 0), and surface 
+oxygen density (Γ") are indicated for Ocus. b) Illustrating how Δγcleavage errors lead to µ"
+$%&' errors, ΔμO
+crit. DFT-
+computed (solid) and fictitious FP-predicted (dashed) γ(µ") of the thermodynamically stable termination for the (110) 
+facet. Graphical interpretations of both the DFT-computed transition point, μO,DFT
+crit
+, and FP-predicted transition point, 
+μO,FP
+crit , are annotated along with ΔμO
+crit.  
+ 
+2.1.3 Mapping Chemical Potential Errors to Physical Operating Conditions 
+ 
+ΔμO
+crit quantifies the error in the predicted phase boundary between two surfaces. Here, we describe 
+how this error in μO can be related to an error in T at constant pO2
+ or  pO2
+ at constant T . 
+ 
+At a fixed T, substituting Equation (3) for the critical values expressed in Equation (12) yields: 
+ 
+ΔμO
+crit = μO,FP
+crit −μO,DFT
+crit
+= 1
+2 RT ln )
+pO2,FP
+pO2,DFT
+* 
+ (13) 
+ 
+where pO2,FP and pO2,DFT are the partial pressures associated with a transition between terminations 
+predicted by the FP and DFT, respectively. Rearranging Equation (13) to isolate the pressure ratio 
+yields: 
+ 
+𝑝(!,)*
+𝑝(!,+),
+= e
+-"./+
+,-./
+01
+2
+ 
+ (14) 
+ 
+
+
+ 
+8 
+Analogously, at fixed pO2
+, ΔμO
+crit manifests as a shift in the predicted transition temperature, ΔT = 
+TFP −TDFT, and is defined by the following integral: 
+ 
+ΔμO
+crit = μO,FP
+crit −μO,DFT
+crit
+= A
+B
+δμO
+crit &T, pO2
+'
+δT
+C
+pO2
+dT
+TFP
+TDFT
+ 
+ (15) 
+ 
+Which we approximate by evaluating the partial molar entropy of oxygen, so = −
+δμo
+δT . At a 
+reference oxygen partial pressure of 𝑝#!
+3 = 1 bar, we can obtain so(𝑝#!
+3 ) as the slope of a linear fit 
+to Barin’s experimental thermochemical data for oxygen (see Supplemental Information Figure 
+1) [74]: 
+ 
+μO(T,  pO2
+o ) ≈−𝑠#.𝑝#!
+3 /T + ℎ#.𝑝#!
+3 /,
+𝑠#.𝑝#!
+3 / = −1.276 𝑚𝑒𝑉
+𝐾 
+(16) 
+ 
+The partial molar entropy at other oxygen partial pressures can then be estimated using the ideal 
+gas relationship: 
+ 
+−𝑠# & pO2
+' = −sO & pO2
+o ' + 1
+2 Rln )
+pO2
+pO2
+o *  
+(17) 
+ 
+This removes the temperature-dependence of so, resulting in a simplification of Equation (15) to: 
+ 
+ΔμO
+crit ≈−s( &pO2
+' ΔT
+ (18) 
+ 
+Solving for the predicted temperature error gives: 
+ 
+ΔT ≈
+ΔμO
+crit
+−s( &pO2
+'
+ 
+ (19) 
+ 
+ΔT and 
+4+!,12
+4+!,314
+ are used to translate ΔμO
+crit into experimentally relevant quantities.  
+ 
+2.2 Energy Compatibility  
+ 
+For an energy difference to be meaningful, the compared energies must reflect a consistent 
+physical description of the underlying PES. Different pseudopotentials, Hubbard U corrections, 
+and/or exchange-correlation functionals introduce incompatible energy offsets [75], which FPs 
+learn from their training data. Therefore, absolute quantities (e.g., Eslab, Ebulk) are not comparable 
+across FPs trained on data with incompatible settings. However, relative thermodynamic quantities 
+(e.g., 𝛾) are comparable, provided all absolute energy inputs are computed compatibly. In this 
+work, we consider FPs trained on three different data sources – MPTraj (MACE-MP-0), Alex 
+(MACE-MPA-0), and OMat24 (MACE-OMat-0). OMat24 was generated using DFT settings that 
+
+
+ 
+9 
+are incompatible with MPTraj and Alex, therefore absolute energies from MACE-OMat-0 cannot 
+be compared to those from MACE-MP-0 or MACE-MPA-0. For all FP-computed relative 
+quantities that follow, we utilized oxygen reference chemical potentials provided by their 
+respective repositories (i.e. the OMat repository or the Materials Project) which have been 
+computed using consistent DFT settings. All analyses in this work are made only for relative 
+quantities or compatibly computed absolute quantities. 
+ 
+2.3 Dataset Curation  
+ 
+The surface configurations and Eslab for this benchmark were sourced from the OC22 dataset [73], 
+specifically the S2EF (Structure to Energy and Forces) and IS2RE (Initial Structure to Relaxed 
+Energy) relaxation trajectories available for download on the official FAIRChem repository [76]. 
+We filtered all available surfaces to those that do not contain adsorbates on the surface. To ensure 
+access to standardized data for the parent bulk structures, we restricted the clean surfaces to those 
+cleaved from the 3,399 bulk structures that had valid Materials Project IDs (MPIDs). This process 
+yielded a chemically and structurally diverse dataset comprised of 2,768 unique compositions 
+spanning 8,971 facets with maximum Miller indices up to 3, and 14,286 unique terminations. 
+When combined, the full relaxation trajectories comprise 1,560,779 configurations with DFT 
+energies, providing a comprehensive sampling of the PES.  
+ 
+To compute γ, Eslab and Ebulk must be compatible. To ensure this, we recomputed Ebulk for the 3,399 
+unique MPIDs identified above using DFT settings compatible with the calculation procedure 
+outlined by OC22 [73]. We queried conventional unit cells using the Materials Project 
+API [35,77,78] and preformed DFT calculations using the Vienna Ab Initio Simulation 
+Package [79,80] (VASP) and the projector augmented wave [81,82] (PAW) method. We 
+performed structural relaxation within the generalized gradient approximation (GGA) using the 
+Perdew-Burke-Ernzerhof (PBE) exchange-correlation functional [83] and a plane wave energy 
+cutoff of 520 eV. Version 5.4 of the PBE PAW pseudopotentials were used in accordance 
+with  [84]. We set convergence criteria to 10-6 eV for electronic optimizations and 0.03 eV/Å for 
+ionic relaxations. We employed a Γ-centered k-point mesh with a density of 
+56
+75
+ × 
+56
+85
+ × 
+56
+95
+ and 
+applied Hubbard U corrections [85] to transition metal species consistent with the standardized 
+values reported by the Materials Project and adopted by OC22 [73,78]. Following this, 3,239 of 
+the initial 3,399 reference bulk structures reached convergence while the 160 non-converged bulk 
+structures and their associated slabs were removed from our evaluation dataset. For a comparison 
+of our recomputed Ebulk and Ebulk obtained by querying Materials Project, see Supplemental 
+Information Figure 2. These DFT settings are compatible with those used to generate the OMat 
+dataset which allows for absolute quantities to be compared between the two. 
+ 
+We note that in accordance with best practices for computing surface energetics established by 
+Sun and Ceder [86], it is recommended to reorient the bulk reference cell to match the periodicity 
+of each specific facet to avoid spurious divergence in γ. However, such effects are inherently 
+thickness-dependent and have been shown by Sun and Ceder to diminish as slabs become thinner, 
+due to the factor N in Equation (2). We confirmed through a random selection of several bulk 
+structures that the effect of reorientation on Ebulk, and consequently γ, is negligible for the slab 
+thicknesses utilized in this benchmark (see Supplemental Information Figure 3 and Figure 4). 
+
+
+ 
+10 
+Therefore, we maintain a single consistent bulk reference for each unique MPID across all facets 
+to simplify the thermodynamic comparison.  
+ 
+Finally, to ensure the integrity of the benchmark, we implemented a multi-stage filtering protocol 
+beginning with a force-convergence check on the final frame of each DFT relaxation trajectory. 
+Specifically, we excluded an entire trajectory if any per-atom forces in the final configuration 
+exceeded the 0.05 eV/Å threshold established by OC22 [67]. This initial filter removed trajectories 
+that reached maximum step limits without converging or those where high interatomic forces 
+caused structural divergence. In the subsequent stages, we applied a modified Z-score analysis (Z 
+= 5.0) to the DFT surface energies of all steps in the remaining relaxation trajectories, followed by 
+a local rolling median filter within each individual relaxation trajectory. For the local rolling 
+median filter, a window of 3 relaxation steps and a median γ threshold of 50 meV/Å2 were used. 
+These statistical filters were used to identify outliers where the DFT surface energies of individual 
+steps deviated significantly from either the global dataset distribution or from the surface energies 
+of surrounding steps despite possessing seemingly reasonable geometries. In the absence of 
+detailed electronic convergence logs, we speculate that these points represent frames with poor 
+self-consistent field convergence, rendering them less physically meaningful for benchmarking. 
+Any configuration flagged as an outlier during these stages was also excluded from all subsequent 
+relaxation analyses to prevent unphysical starting points from biasing model performance metrics. 
+After applying these filters, the final dataset comprises 2,489 compositions, 8,010 facets, 12,581 
+terminations, and 1,353,096 single-point configurations. Since the MACE-MP-0, MACE-MPA-0, 
+and MACE-OMat-0 FPs were not trained on any portion of the OC22 dataset, this study constitutes 
+a rigorous zero-shot transferability test of these potentials. 
+ 
+2.4 Surface Evaluation Workflows and Structural Sensitivity 
+ 
+To comprehensively evaluate the robustness of the MACE-MP-0, MACE-MPA-0, and MACE-
+OMat-0 FPs, we employed a multi-stage evaluation workflow that distinguishes between the 
+prediction of single-point (static) energies and the ability to navigate the PES during relaxation. 
+ 
+2.4.1 Static Pipeline 
+ 
+The first stage of our evaluation involves static energy predictions on the 1,353,096 single-point 
+calculations sampled from DFT surface relaxation trajectories, as well as static energy predictions 
+on the 3,239 DFT-relaxed bulk reference structures. This allowed us to benchmark FP surface 
+energies across the ground-truth relaxation pathway, therefore establishing a baseline for 
+comparing relaxation performance.  
+ 
+2.4.2 Evaluating Static Force Errors 
+ 
+To better understand the baseline performance of FPs on surfaces, we examined per-atom force 
+errors and first nearest-neighbor cation-oxygen coordination as a function of distance from the 
+solid/vacuum interface (i.e., “depth”) using static predictions on DFT-relaxed slab structures. 
+Here, we explicitly define the depth of an atom as the minimum distance along the surface normal 
+between that atom and the outermost atom at either solid/vacuum interface. By using only the 
+converged slab structures, we ensure any depth-dependent trends in FP force errors reflect FP 
+performance rather than significant variations in the magnitude of DFT-computed forces. We 
+
+
+ 
+11 
+filtered the DFT-relaxed slabs to be at least 10 Å thick, where thickness is measured as the distance 
+along the surface normal between the two outermost atoms. This allowed us to probe FP force 
+errors up to a maximum depth of 5 Å, where atoms are expected to recover bulk-like first nearest-
+neighbor coordination. The application of this filter yields 9,913 slabs (2,314 bulk compositions) 
+with a total of 664,558 atoms summed across a depth of 5 Å from either solid/vacuum interface. 
+We evaluated the errors between FP and DFT forces by grouping atoms into 0.25 Å depth intervals 
+ranging from either solid/vacuum interface to a maximum depth of 5 Å. The mean per-atom L2 
+force error was then computed from all atoms within each respective bin: 
+ 
+‖Δ𝐅‖2 = 
+1
+𝑛𝑎𝑡𝑜𝑚𝑠
+" #𝑭*,+, −𝑭*,-+.#/
+0!"#$%
+*12
+ 
+(20) 
+ 
+To probe the relationship between local force errors and cation-oxygen (M-O) coordination, we 
+developed a systematic measure of undercoordination in surface structures relative to their parent 
+bulk structures. To determine the first nearest-neighbor coordination, we defined an M-O bond 
+cutoff independently for each unique parent bulk structure as 1.4× its shortest M-O bond distance. 
+The coordination number (CN) of a cation within each slab was then computed as the number of 
+O atoms within its respective parent bulk cutoff. Each cation CN was then normalized by the mean 
+CN of the same element in its parent bulk structure, and the normalized fractions were averaged 
+within each depth bin.  
+ 
+2.4.3 Relaxation Pipelines 
+ 
+To evaluate how static force discrepancies affect relaxation, we move beyond single-point 
+evaluations to relaxation trajectories. For slab relaxation, the internal atomic positions were 
+allowed to relax while the lattice parameters were fixed. For bulk relaxation, all degrees of freedom 
+were allowed to relax. Atomic positions were relaxed until the max force was less than 0.03 eV/Å. 
+Structures that could not reach this level of convergence within 1,500 ionic steps were discarded 
+from the analysis. 
+ 
+We further investigated FP PESs by initializing slab relaxations from either the unrelaxed initially 
+cleaved slab structure (“initial” state) or the DFT equilibrium slab structure (“final” state). 
+Energetic discrepancies between the end-states of these two pathways and DFT reveal the extent 
+to which FP minima deviate from the DFT reference. By comparing the end states of both FP 
+trajectories, we determined the consistency of FP relaxation when starting from different initial 
+configurations. Following the exclusion of slab structures that did not converge, the relaxation 
+datasets consisted of 13,023 unique terminations used for the initial relaxation workflow and 
+13,007 unique terminations used for the final relaxation workflow. The surface energies for either 
+relaxation pipeline were computed using compatible bulk energies from FP-relaxed bulk reference 
+structures. The γ errors were computed by comparing the FP surface energies of FP equilibrium 
+slab configurations to the DFT surface energies of DFT equilibrium slab configurations. The 
+resulting surface energies from the initial state relaxations were used to construct surface phase 
+diagrams (Section 2.1.2). These choices are meant to mimic a realistic surface science application 
+of FPs, where the bulk equilibrium structures have been computed with DFT, but the slab 
+structures are unknown. 
+
+
+ 
+12 
+ 
+ 
+2.4.4 Stoichiometric Surface Reconstructions 
+ 
+We assessed the ability of each FP to maintain correct relative energy rankings by evaluating the 
+MACE family of FPs on stoichiometric perovskite oxide reconstructions available from Mochizuki 
+et. al. [10]. Mochizuki et. al. used ab initio evolutionary structure search to obtain nonpolar 
+stoichiometric reconstructions for the (001) surfaces of KNbO3 (Pm3Rm), KTaO3 (Pm3Rm), BaZrO3 
+(Pm3Rm), BaTiO3 (Pm3Rm), SrTiO3 (Pm3Rm), CaTiO3 (Pbnm), NaTaO3 (Pbnm), YAlO3 (Pbnm), 
+LaAlO3 (Pbnm), and LaGaO3 (Pbnm). They found four distinct surface reconstructions (cation 
+exchange, checker, stripe, and zigzag) present for each system. We performed both static 
+predictions and relaxations on each reconstructed slab starting from the DFT equilibrium 
+configurations made available by the authors. In order to obtain parent bulk structures, we queried 
+Materials Project for structures matching the previously listed compositions and symmetries. A 
+LaAlO3 bulk structure with Pbnm symmetry could not be obtained through the Materials Project, 
+therefore LaAlO3 and its associated (001) reconstructions were removed from our analysis. Static 
+predictions (Section 2.4.1) and relaxations (Section 2.4.3) for parent bulk structures and slab 
+structures were performed in accordance with the details provided previously. Through the use of 
+stoichiometric reconstructions, we further isolate the impact of surface coordination on model 
+accuracy by eliminating compositional dependencies. 
+ 
+3. Results and Discussion 
+ 
+Evaluating how bulk-trained foundation potentials (FPs) translate to out-of-distribution surface 
+environments is essential for establishing their reliability for computational surface science. To 
+address this, we computed the surface energetics of metal oxides using DFT reference data from 
+the Open Catalyst 2022 (OC22) dataset. By focusing our benchmark on the MACE family of FPs 
+(MACE-MP-0, MACE-MPA-0, and MACE-OMat-0), we isolate the effect that varying training 
+data has on out-of-distribution model performance rather than the effect of varying architecture, 
+which has been shown in prior cleavage energy benchmarks to be less significant  [55,56]. 
+ 
+3.1 Static Predictions 
+ 
+We begin our discussion with the residuals of FP single-point surface energies, shown in Figure 
+2a, which have been computed at each step along the DFT relaxation trajectories of the OC22 
+slabs (Section 2.3). A schematic representation of the static prediction pipeline used to generate 
+these distributions (Section 2.4.1) is illustrated in Figure 2b.  
+ 
+
+
+ 
+13 
+ 
+ 
+Figure 2: a) Residual distributions for static γ predictions of MACE FPs trained using MPTraj (MP), MPTraj + Alex 
+(MPA), and OMat. The width of each violin is proportional to the number of data points that exhibit a given error. 
+The mean and median of the residual distributions are indicated by the dot-dashed red line and solid black line, 
+respectively, and one standard deviation from the mean is indicated by the black dashed lines. The mean absolute error 
+(MAE) and median absolute error (MedAE) are shown above each distribution. The number of configurations 
+evaluated (N) is shown below the legend. b) A schematic representation of the static prediction workflow used to 
+generate the distributions shown in (a). Static predictions were performed using each FP on each individual step of 
+the DFT relaxation trajectory for the slab and for the final step of the DFT-relaxed bulk. The resulting Eslab and Ebulk 
+were used to compute γ of each step at T = 0 K, 𝑝#! = 1 bar. 
+ 
+In Figure 2a, we summarize the residual distributions of FP single-point surface energies across 
+1,353,096 DFT relaxation steps, evaluated across three MACE FPs. MACE-MP-0 exhibits the 
+broadest error distribution (±𝜎), and the majority of errors lie below zero, indicating a systematic 
+underprediction of surface energies relative to DFT. MACE-MPA-0 exhibits a tighter error 
+distribution and improved agreement with DFT, reducing the MAE by 31%, and exhibiting a 
+smaller underprediction bias compared with MACE-MP-0. MACE-OMat-0 achieves the tightest 
+error distribution and lowest absolute errors. The positions of the mean and median, centered 
+slightly above the zero line, indicate a slight overprediction of surface energies on average. 
+ 
+The systematic underprediction of surface energies observed in both MACE-MP-0 and MACE-
+MPA-0 agrees with previously reported underpredictions of cleavage energies [55,56] and is 
+consistent with the known “zeroth-order (energy) softening” phenomena reported for FPs trained 
+predominantly on near-equilibrium structures [37,52]. For surfaces, we hypothesize that energy 
+softening may manifest in overpredicting the stability of undercoordinated atoms at the 
+solid/vacuum interface. In the context of this work, the underprediction is shown to be most 
+prevalent in MACE-MP-0, trained exclusively on MPTraj consisting of bulk DFT relaxation 
+trajectories concentrated in low-energy, fully coordinated states. Incorporating a subset of Alex 
+into the training of MACE-MPA-0 introduces several orders of magnitude more data that includes 
+more chemically diverse and slightly higher energy structures. This enhanced structural and 
+chemical sampling likely accounts for the ~30% reduction in MAE and MedAE relative to MACE-
+
+
+ 
+14 
+MP-0. However, because the structures in Alex remain largely near-equilibrium, MACE-MPA-0 
+still exhibits some underprediction bias. 
+ 
+Contrary to the other two models, MACE-OMat-0 does not exhibit systematic underprediction. 
+This is likely due to the inclusion of off-equilibrium configurations in OMat24, generated through 
+atomic rattling and molecular dynamics [37]. While surface configurations are not included in 
+OMat24, the inclusion of bulk off-equilibrium structures improves FP performance on the 
+distorted, symmetry-broken atomic environments characteristic of surfaces. Because OMat24 and 
+OC22 have compatible energies, we compared the absolute errors of MACE-OMat-0 on bulk and 
+slab structures and found that Eslab errors (MAE = 8 meV/atom) are only slightly larger than Ebulk 
+errors (MAE = 5 meV/atom) (Supplemental Information Figure 5). This indicates that the 
+lingering γ errors shown for MACE-OMat-0 in Figure 2a are not due to systematic misprediction 
+of Eslab.  
+ 
+Overall, the observed range of MAEs and MedAEs represent only a small fraction of the mean 
+(100 meV/Å2) and median (87 meV/Å2) DFT surface energies in this dataset. From this, we 
+conclude that bulk-trained FPs achieve high accuracies on static γ predictions, with performance 
+improving as the training data expands to include off-equilibrium bulk configurations. While 
+instructive, static energy evaluations as done for Figure 2 are not a typical use case for FPs. In 
+practice, FPs are deployed as force calculators to drive structural relaxations, where accurate PES 
+gradients are required. Inaccuracies in the FP PES gradient will manifest as force errors. To 
+evaluate inaccuracies in the FP PES and examine the previously speculated connection between 
+FP errors and atomic undercoordination, we computed depth-dependent force errors (Figure 3a) 
+alongside first nearest-neighbor cation-oxygen coordination (Figure 3b) for converged DFT slab 
+configurations (Section 2.4.2). 
+ 
+ 
+ 
+Figure 3: a) Mean per-atom L2 force error for MACE-MP-0, MACE-MPA-0, and MACE-OMat-0, relative to DFT, 
+on the converged final frames of DFT slab relaxations. This analysis was restricted to the 9,913 slabs that are at least 
+10 Å thick. The OC22 convergence threshold is shown as a black dashed line as a visual reference. b) First-shell 
+cation–oxygen coordination versus depth for the same slabs. The gray dashed line indicates mean cation-oxygen 
+
+
+ 
+15 
+coordination in corresponding parent bulk structures. Both panels depict rolling averages, where the depth is binned 
+in 0.25 Å intervals. 
+ 
+In Figure 3a, we show the mean per-atom L2 force error across all atoms within 0.25 Å depth 
+intervals ranging from the solid/vacuum interface to a depth of 5 Å. All FPs exhibit significantly 
+higher force errors near the solid/vacuum interface than in the bulk, and the relative performance 
+of each FP matches the performance hierarchy depicted in Figure 2a. In Figure 3b, we plot the 
+mean of the first nearest-neighbor cation-oxygen coordination normalized to the coordination 
+numbers in their corresponding parent bulk structures. Near the solid/vacuum interface, cation 
+coordination decreases to 52% of the bulk coordination before recovering asymptotically to near 
+100% beyond 4.5 Å of depth. Comparing the depth-dependent force errors against cation-oxygen 
+coordination reveals a clear physical correlation between atomic undercoordination and PES 
+gradient errors. Throughout the first 2 Å of depth, where cation-oxygen coordination is below 
+~85% of its bulk reference, force errors plateau at elevated values for all three FPs. At depths 
+greater than 2 Å, as cation-oxygen coordination increases toward bulk-like coordination, force 
+errors decrease with increasing depth. Notably, while cation-oxygen coordination is bulk-like by 
+4.5 Å, force errors continue to decrease through 5 Å without plateauing. Furthermore, the 
+performance gap between FPs varies strongly with depth. At the solid/vacuum interface, the 
+performance gap between MACE-OMat-0 and MACE-MP-0 is much larger than in the bulk-like 
+region. This narrowing gap indicates that while all FPs perform more similarly in bulk-like 
+environments, including non-equilibrium configurations during training has a larger beneficial 
+effect on force errors at the undercoordinated surface.  
+ 
+Importantly, we find that even in the deepest evaluated interval, the mean force errors are several 
+times the ionic convergence criteria used by OC22  [73]. These error magnitudes indicate that 
+these DFT-relaxed geometries are not minima on the FP-predicted PES. Instead, FP relaxations 
+starting from these configurations would lead to additional atomic displacements, with the largest 
+residual forces acting on atoms within 2 Å of the solid/vacuum interface. 
+ 
+3.2 Relaxation Performance 
+ 
+To assess how inaccuracies in the local PES may lead to compounding errors during structural 
+relaxation, we performed slab relaxations starting from unrelaxed, initially cleaved surface 
+configurations. This choice is meant to mirror practical computation workflows where equilibrium 
+slab geometries are unknown and initial slab geometries are generated by cutting relaxed bulk 
+structures along a 2D plane. For consistency in determining surface energies, DFT-relaxed bulk 
+structures were relaxed using each FP. Surface energies were computed using FP or DFT energies 
+from their corresponding equilibrium bulk and slab structures. The resulting γ errors are shown in 
+Figure 4a with a schematic representation of the relaxation pipeline used to generate them 
+(Section 2.4.3) shown in Figure 4b. 
+ 
+
+
+ 
+16 
+ 
+ 
+Figure 4: a) Residual distributions for relaxed γ predictions of MACE FPs trained using MPTraj (MP), MPTraj + 
+Alex (MPA), and OMat. The width of each violin is proportional to the number of data points that exhibit a given 
+error. The mean and median of the residual distributions are indicated by the dot-dashed red line and solid black line 
+respectively, and one standard deviation from the mean is indicated by the black dashed lines. The mean absolute error 
+(MAE) and median absolute error (MedAE) are shown above each distribution. The number of configurations 
+evaluated (N) is shown below the legend. b) A schematic representation of the relaxation workflow used to generate 
+the distributions shown in (a). Relaxations were performed using each model starting from the first step of the DFT 
+relaxation trajectory for the slab and for the final step of the DFT-relaxed bulk. The resulting Eslab and Ebulk predictions 
+were used to compute γ at T = 0 K, 𝑝#! = 1 bar. 
+ 
+In Figure 4a, we summarize the residual distributions of relaxed surface energies across 13,023 
+unique surface terminations, evaluated across three MACE FPs. MACE-MP-0 exhibits the 
+broadest error distribution, and the majority of errors lie below zero, indicating a systematic 
+underprediction of surface energies for the FP equilibrium slab relative to DFT. MACE-MPA-0 
+exhibits a tighter error distribution and improved agreement with DFT relative to MACE-MP-0, 
+while still exhibiting systematic underprediction. Again, MACE-OMat-0 achieves the lowest 
+absolute errors and tightest error distribution. In contrast to the static predictions shown in Figure 
+2, the mean and median errors are centered slightly below the zero-reference line, indicating an 
+average underprediction of relaxed surface energies. The relative performance hierarchy between 
+FPs remains consistent with static predictions (Figure 2a) although evaluated FPs exhibit ~56-
+63% increases in MAE relative to static predictions.  
+ 
+To understand the significant increase in errors moving from static to relaxation predictions, we 
+probed the associated PES. Forces are computed as the negative gradient of the PES (F = −∇𝐸), 
+and force errors manifest in FP equilibrium structures deviating significantly from DFT 
+equilibrium structures. To probe this, we compared the thickness of FP and DFT equilibrium slabs 
+(Supplemental Information Figure 6a), finding median absolute percent errors (MedAPE) of 
+~1.5% for all models. To identify the origin of thickness variations, we computed the depth-
+
+
+ 
+17 
+dependent root-mean-squared displacements (RMSD) associated with FP equilibrium slabs 
+compared with their DFT equilibrium counterparts (Supplemental Information Figure 6b). 
+Again, we found the largest deviation for atoms near the solid/vacuum interface, with RMSDs for 
+near-surface atoms being more than twice as large as bulk-like atoms for all three FPs.  
+ 
+While the incorporation of non-equilibrium structures leads to better γ prediction, we find that FP-
+driven relaxations result in underpredicted energetic minima relative to DFT on average. These 
+underpredictions are more significant than they are for static evaluations of the exact DFT-relaxed 
+slabs. Even so, the MAE and MedAE of MACE-OMat-0 on γ remains small at ~7-12% of the 
+mean (104 meV/Å2) and median (88 meV/Å2) of the DFT surface energies. We therefore conclude 
+that the inclusion of off-equilibrium bulk configurations during training helps to mitigate energetic 
+differences between surface energies of DFT and FP equilibrium structures despite lingering 
+differences between the DFT and FP PES.  
+ 
+To further evaluate the learned PES, we compared relaxations starting from two distinct 
+configurations: the unrelaxed, initially cleaved surface structure (“initial” state) and the DFT-
+relaxed equilibrium surface structure (“final” state). By comparing the surface energies resulting 
+from these two relaxations, shown in Figure 5 for MACE-OMat-0, we assessed whether the 
+relaxation trajectories are robust against differences in starting configuration.  
+ 
+ 
+ 
+ 
+Figure 5: a) Parity plot comparing the relaxed γ for MACE-OMat-0 when starting from a DFT-relaxed equilibrium 
+surface structure (final) vs. an unrelaxed surface structure (initial). The red dashed line indicates when γ is equivalent 
+between the two starting configurations. Hexagons are colored based on the number of points that fall within that bin. 
+Histograms with kernel density estimates are shown on the top or right of their respective axes. The mean absolute 
+difference (MAD), R2, and number of points (N) are displayed in the legend. b) A histogram of differences in relaxed 
+surface energies starting from the final compared to the initial starting structures. The mean (red dot-dashed line), 
+median (black solid line), and number of points (N) are displayed in the legend. 
+ 
+
+
+ 
+18 
+In Figure 5a, we compare the relaxed γ starting from the final or initial state and find, in general, 
+there is a high degree of linear correlation and low MAD. The accompanying residual distribution, 
+shown in Figure 5b, is tightly centered around zero and confirms that both relaxations converge 
+to nearly identical energetic minima on the FP PES. This degree of agreement suggests that the FP 
+equilibrium structure is robust with respect to these starting configurations, though the relaxed γ 
+is similarly underpredicted relative to DFT. The energetic agreement between relaxations, together 
+with the large FP force errors we observed in Figure 2a, indicates that the DFT equilibrium 
+structure is not preserved as a local minimum on the FP PES, and the FPs instead optimize towards 
+a different minimum.  
+ 
+3.3 Surface Phase Diagram Predictions 
+ 
+While γ errors characterize FP performance on isolated terminations, practical applications rely 
+on surface phase diagrams that compare the stability of competing terminations to determine which 
+is thermodynamically stable at a given set of conditions. To systematically probe the quality of FP 
+surface phase diagrams, we modeled γ as a linear function with respect to oxygen chemical 
+potential, γ.μO/ = ΓOμO + γcleavage, where the slope (ΓO) is defined by the surface oxygen density 
+relative to the parent bulk stoichiometry (Section 2.1.2). The phase stability boundary between 
+two competing surfaces occurs at a critical oxygen chemical potential (μO
+crit) where their respective 
+surface energy lines intersect (Equation 9). We computed the error in FP phase boundaries as the 
+difference in critical chemical potentials, ΔμO
+crit = μO,FP
+crit −μO,DFT
+crit
+, to understand the implications of 
+γ errors on thermodynamic stability. We computed ΔμO
+crit across all three MACE FPs using FP 
+surface energies following the Figure 4b workflow. In Figure 6a, we present the distributions of 
+ΔμO
+crit for 18,386 surface phase transitions occurring in the OC22 dataset. MACE-MP-0 exhibits 
+the broadest transition error distribution and largest absolute errors. MACE-MPA-0 exhibits a 
+tighter error distribution and reduced absolute errors relative to MACE-MP-0. MACE-OMat-0 
+again achieves the highest accuracy with a slightly narrower error distribution relative to MACE-
+MPA-0. Despite incremental improvements with increasingly diverse datasets, all three FPs 
+exhibit a wide range of errors. The error scale is not only orders of magnitude larger than the γ 
+errors observed in Figure 4a but also expands well beyond any physically meaningful chemical 
+potential window, which typically spans ~2 eV (Figure 1). Interestingly, the distributions shown 
+in Figure 6a are zero-centered, suggesting that the underprediction bias observed in relaxed γ 
+(Figure 4a) does not lead to systematically higher or lower transition chemical potentials.  
+ 
+As discussed in Section 2.1.2, accurately predicting surface phase diagrams requires accurate 
+relative cleavage energy predictions as relative cleavage energy errors are scaled by surface 
+oxygen density differences (|ΔΓO|) (Equation 12). In Figure 6b, we show the distribution of 
+absolute critical chemical potential errors (|ΔμO
+crit|) for MACE-OMat-0 partitioned into low- and 
+high-|ΔΓO| regimes. The significant right shift of the low-|ΔΓO| error distribution compared with 
+the high-|ΔΓO| distribution suggests that it is more challenging to estimate phase transitions 
+between surfaces having similar surface oxygen density. This makes sense intuitively as this 
+requires estimating the intersection of two similarly sloped lines (ΔΓO being the slope of γ.μO/).  
+To isolate the effect of ΔΓO, in Figure 6c, we show the corresponding distributions of relative 
+cleavage energy errors (|Δγ@ABCDCEB,+), −Δ𝛾9FG7H7IG,JK|) and find the opposite trend. Cleavage 
+
+
+ 
+19 
+energies are predicted slightly more accurately for surfaces involved in low-|ΔΓO| transitions. By 
+comparing these two panels, we highlight the mathematical sensitivities present in the construction 
+of surface phase diagrams. Since ΔμO
+crit scales inversely with |ΔΓO| (Equation 12), constructing 
+surface phase diagrams inherently amplifies XΔγ@ABCDCEB,+), −Δ𝛾9FG7H7IG,JKX for surfaces with 
+similar ΓO. This is confirmed by the low-|ΔΓO| transitions, which yield a 2.6× higher median 
+|ΔμO
+crit| despite having a 0.62× lower median XΔγ@ABCDCEB,+), −Δ𝛾9FG7H7IG,JKX. The longer high-
+error tail of the low-|ΔΓO| error distribution in Figure 6b also confirms that near-parallel pairs are 
+responsible for the majority of extreme errors observed in Figure 6a. Even so, the overall 
+distribution shapes remain similar between the high and low slope bins. This indicates that while 
+near-parallel surface energy lines are responsible for the largest outliers, both regimes exhibit 
+errors that are significant relative to physically meaningful chemical potential windows (∼2 eV).  
+ 
+ 
+ 
+ 
+Figure 6: a) Residual distributions for μO
+crit predicted by MACE FPs trained using MPTraj (MP), MPTraj + Alex 
+(MPA), and OMat. The width of each violin is proportional to the number of data points that exhibit a given error. 
+The mean and median of the residual distributions are indicated by the dot-dashed red line and solid black line 
+respectively, and a distance of one standard deviation from the mean is indicated by the black dashed lines. The mean 
+absolute error (MAE) and median absolute error (MedAE) are shown above each distribution. The number of transition 
+points evaluated (N) is shown below the legend. b) Distributions of |ΔμO
+crit|  for high surface oxygen density differences 
+(|ΔΓO| > 0.028 O/Å2) and low surface oxygen density differences (|ΔΓO| ≤ 0.028 O/Å2), as predicted by MACE-
+OMat-0. c) Distributions of |Δ𝛾𝑐𝑙𝑒𝑎𝑣𝑎𝑔𝑒| errors for high surface oxygen density differences (|ΔΓO| > 0.028 O/Å2) and 
+low surface oxygen density differences (|ΔΓO| ≤ 0.028 O/Å2), as predicted by MACE-OMat-0. In both histogram 
+panels, median values are indicated by the dashed lines, and each histogram contains ~9,200 points. 
+ 
+ 
+To translate ΔμO
+crit into experimentally observable parameters, we mapped them into pO2
+ and T 
+space (Section 2.1.3). Since µ( depends logarithmically on pO2
+ (Equation 3), errors in μO
+crit 
+
+
+ 
+20 
+propagate exponentially into 
+4+!,12
+4+!,314
+ (Equation 14). Conversely, µ( scales linearly with T through 
+sO (Equation 19). In Figure 7, we show the results of mapping ΔμO
+crit onto oxygen pressure ratio 
+and transition temperature errors for each MACE FP, where each curve tracks the cumulative 
+probability of evaluated transition points falling at or below a given ΔμO
+crit threshold. The top x-
+axes correspond to the temperature errors (at a fixed pO2
+ of 10-9 atm) or oxygen pressure ratio (at 
+a fixed T of 1000 K). The fixed pressure and temperature were chosen as they are consistent with 
+ultra-high vacuum (UHV) conditions typical for surface science studies [87]. 
+  
+ 
+  
+Figure 7: Cumulative probability distribution of absolute critical chemical potential errors (|ΔµO
+crit|) across MACE 
+FPs. Solid curves track the cumulative fraction of evaluated phase transitions falling at or below a given error 
+threshold. Top x-axes represent the transition temperature shifts (|Δ𝑇|, evaluated at a fixed oxygen pressure of 
+1 × 10<= atm) and transition oxygen pressure ratios (𝑝FP/𝑝DFT, evaluated at a fixed temperature of 1000 K) across 
+the same error range. Markers along the top axes indicate the median absolute error (MedAE) for each FP. 
+ 
+For ΔμO
+crit ∈[0, 1 𝑒𝑉], the performance of each model on phase transitions tracks with the 
+hierarchy shown in Figure 6a. MedAEs in ΔμO
+crit range from 0.29 eV for MACE-OMat-0 to 0.44 
+eV for MACE-MP-0.  Mapping these ΔμO
+crit errors to temperature yields median mispredictions in 
+surface phase transition temperatures ranging from 134 K to 203 K at pO2
+ = 10-9 atm.  Due to the 
+exponential relationship between µ( and pO2
+, translating these same ΔμO
+crit errors into oxygen 
+partial pressure ratios result in median mispredictions ranging from 8.4 ⨉ 102 to 2.7 ⨉ 104 at 1000 
+K. Framing these phase transition errors against the operational limits of UHV equipment 
+highlights the practical feasibility of using FPs to guide surface science experiments. Under typical 
+UHV conditions, background oxidant pressures range from ~10-11 atm to ~10-8 atm and represent 
+
+
+ 
+21 
+a total accessibility window of ~3 orders of magnitude. Consequently, the median 
+4+!,12
+4+!,314
+  of 
+MACE-OMAT-0 falls slightly below the operational pressure range of common synthesis and 
+characterization techniques, while MACE-MPA-0 and MACE-MP-0 exceed the operational 
+pressure range. In contrast, typical substrate temperatures range from ~300-1200 K, so the 
+corresponding range of median Δ𝑇 represents a smaller fraction (~15-23%) of the accessible 
+experimental temperature range. Importantly, this distinction does not imply that FP-predictions 
+are inherently more accurate for T than for pO2
+ as these errors reflect the same underlying errors 
+in μO
+crit. The scale of T vs. pO2
+ errors are a consequence of the linear vs. exponential relationship 
+between µ( and these quantities. 
+ 
+3.4 Stoichiometric Reconstructions 
+ 
+The previous analysis addresses the ability for FPs to predict the conditions where a surface having 
+one stoichiometry transitions to a surface having a different stoichiometry. To isolate the errors 
+inherent to local geometry changes, we compared the ability for FPs to rank the relative energies 
+of competing stoichiometric reconstructions. Since stoichiometric reconstructions do not contain 
+excess or deficient atoms relative to their bulk references, stability predictions are reduced to a 
+comparison of their relative cleavage energies. To determine if local structural changes degrade 
+FP relative energy rankings, we evaluated both the static predictive performance and relaxation 
+performance of MACE-OMat-0 on four (001) surface reconstructions (cation exchange, checker, 
+stripe, and zigzag) across nine perovskite oxides, shown in Figure 8. 
+ 
+ 
+  
+Figure 8: a) Static and b) relaxed γ predictions from the MACE-OMat-0 FP for stoichiometric reconstructions. The 
+shape of each data point indicates the geometry of the reconstructed surface, and the color indicates the ranking 
+accuracy relative to DFT. Green indicates a correct ranking by the model, blue indicates an overprediction, and red 
+indicates an underprediction. 
+ 
+
+
+ 
+22 
+In Figure 8, we show MACE-OMat-0 predictions of γ across nine perovskite oxides and compared 
+the rankings of static predictions for the DFT equilibrium geometries (Figure 8a) with FP 
+equilibrium configurations (Figure 8b). In both plots, each unique marker shape represents one of 
+four reconstruction geometries. Marker colors indicate alignment or disagreement with the DFT 
+rankings obtained from [11].  
+ 
+For static predictions (Figure 8a), MACE-OMat-0 achieves high fidelity, correctly ranking 78% 
+of the reconstructions and identifying the DFT ground-state reconstruction in 89% of the systems. 
+For relaxation (Figure 8b), we observe a systematic underprediction in FP surface energies 
+relative to their static counterparts, which is consistent with the results of Figure 4a. Ranking 
+accuracy remains similar with 67% of the reconstructions correctly ranked and 67% of the ground 
+state geometries correctly identified. Incorrect assignments stem almost exclusively from pairwise 
+swaps between near-degenerate configurations (e.g., the zigzag and stripe geometries of CaTiO3). 
+To further test whether undercoordination drives the observed underprediction bias in the FP 
+equilibrium structures, we computed interfacial energies for coherent interfaces built from the 
+same perovskite reconstructions, where each boundary atom remains fully coordinated by the 
+adjacent solid (Supplemental Information Figure 7). We observe that restoring coordination in 
+this way largely eliminates the underprediction bias observed when solid/vacuum interfaces are 
+present, further supporting surface undercoordination as the origin of surface energy 
+underprediction. Overall, these results suggest that relative energy rankings at fixed composition 
+remain accurate enough for bulk-trained FPs to provide strong utility in cases such as high-
+throughput screening, where rapidly identifying plausible low-energy structures takes precedence 
+over resolving near-degenerate energy differences. 
+  
+Conclusion 
+ 
+In this work, we assessed the zero-shot transferability of MACE FPs (MACE-MP-0, MACE-MPA-
+0, MACE-OMat-0) for predicting the thermodynamics of metal oxide surfaces. By benchmarking 
+these models across ~1.35 million surface configurations sourced from the Open Catalyst Project, 
+we systematically evaluated how the nature of bulk training data affects transferability to surface 
+property prediction. Through static evaluations across DFT relaxation pathways, we found that 
+bulk-trained FPs achieve low absolute errors relative to DFT. When using these FPs for relaxation, 
+we observed systematic underpredictions of surface energies for the FP-predicted equilibrium 
+relative to DFT. We found that training data significantly influences the extent of underprediction 
+with MACE-OMat-0 consistently outperforming MACE-MPA-0 and MACE-MP-0. Although FPs 
+relax structures to different minima, we found that the absolute magnitude of surface energy errors 
+remained small relative to DFT. 
+ 
+By extending our analysis to thermodynamic stability predictions, we demonstrated how energetic 
+errors propagate during phase diagram construction. We determined that differences in surface 
+oxygen densities (ΔΓO) mathematically amplify even modest energy errors, producing significant 
+transition point errors (ΔμO
+crit). We observed zero-centered residual distributions that indicated a 
+degree of error cancellation. However, when mapping chemical potential errors onto relevant 
+experimental handles (temperature and oxygen pressure), we found that an exponential pressure 
+dependence and linear temperature dependence led to significant discrepancies between DFT and 
+FP-predicted phase transition temperatures and oxygen pressures.  
+
+
+ 
+23 
+ 
+Evaluating applied surface science problems beyond absolute errors underscores the strong utility 
+of current FPs as well as current limitations. On stoichiometric surface reconstructions, where 
+stability depends only on relative cleavage energies, we found FPs preserve relative energy 
+rankings with high fidelity, supporting their use as powerful, low-cost screening tools for 
+determining low-energy structures prior to DFT refinement. Incorporating non-equilibrium bulk 
+structures improves out-of-distribution performance for all tasks assessed in this work, but 
+reaching the level of accuracy required to precisely guide experiments will likely require the 
+explicit incorporation of surface configurations into large-scale training sets or fine-tuning on 
+targeted surface subsets.  
+ 
+AI Disclosure 
+ 
+Generative AI tools were used to assist with writing code, identifying relevant literature, editing 
+parts of the manuscript for readability, and creating figures. The authors proposed the research 
+question, developed the core methodology, and analyzed the results. We have reviewed all AI-
+assisted work and take responsibility for the final content of this work. 
+ 
+Acknowledgments  
+ 
+KN acknowledges support from the Air Force Office of Scientific Research under award number 
+FA9550-23-F-0014 in the amount of $129,600. CA and CJB acknowledge the funding support of 
+the AFOSR DEPSCoR program under Award No. FA9550-25-1-0291. AJL acknowledges support 
+from the National Science Foundation Graduate Research Fellowship Program under Grant No. 
+2237827. Any opinions, findings, and conclusions or recommendations expressed in this material 
+are those of the author(s) and do not necessarily reflect the views of the National Science 
+Foundation. The authors acknowledge the Minnesota Supercomputing Institute (MSI) at the 
+University of Minnesota for providing resources that contributed to the research results reported 
+within this paper. 
+ 
+Data Availability 
+ 
+The data and code that support the findings of this article are openly available  [88]. 
+ 
+References 
+ 
+[1] 
+J. H. Sinfelt, Role of surface science in catalysis, Surf. Sci. 500, 923 (2002). 
+[2] 
+H. Kroemer, Nobel Lecture: Quasielectric fields and band offsets: teaching electrons new tricks, 
+Rev. Mod. Phys. 73, 783 (2001). 
+[3] 
+X. Zhou, Q. Shen, Y. Wang, Y. Dai, Y. Chen, and K. Wu, Surface and interfacial sciences for future 
+technologies, Natl. Sci. Rev. 11, nwae272 (2024). 
+[4] 
+J. B. Goodenough and Y. Kim, Challenges for Rechargeable Li Batteries, Chem. Mater. 22, 587 
+(2010). 
+[5] 
+A. Manthiram, A reflection on lithium-ion battery cathode chemistry, Nat. Commun. 11, 1550 
+(2020). 
+[6] 
+H.-J. Freund, The Surface Science of Catalysis and More, Using Ultrathin Oxide Films as 
+Templates: A Perspective, J. Am. Chem. Soc. 138, 8985 (2016). 
+
+
+ 
+24 
+[7] 
+D. P. Kumah, J. H. Ngai, and L. Kornblum, Epitaxial Oxides on Semiconductors: From 
+Fundamentals to New Devices, Adv. Funct. Mater. 30, 1901597 (2020). 
+[8] 
+K. Reuter and M. Scheffler, Composition, structure, and stability of RuO2(110) as a function of 
+oxygen pressure, Phys. Rev. B 65, 3 (2001). 
+[9] 
+J. Timmermann et al., IrO2 Surface Complexions Identified through Machine Learning and Surface 
+Investigations, Phys. Rev. Lett. 125, 206101 (2020). 
+[10] Y. Mochizuki, H.-J. Sung, T. Gake, and F. Oba, Chemical Trends of Surface Reconstruction and 
+Band Positions of Nonmetallic Perovskite Oxides from First Principles, Chem. Mater. 35, 2047 
+(2023). 
+[11] J. Zhang, Z. Wu, and F. Polo-Garzon, Recent Developments in Revealing the Impact of Complex 
+Metal Oxide Reconstruction on Catalysis, ACS Catal. 13, 15393 (2023). 
+[12] G. Wulff, XXV. Zur Frage der Geschwindigkeit des Wachsthums und der Auflösung der 
+Krystallflächen, Z. Krist. - Cryst. Mater. 34, 449 (1901). 
+[13] C. Herring, Some Theorems on the Free Energies of Crystal Surfaces, Phys. Rev. 82, 87 (1951). 
+[14] A. Navrotsky, Nanoscale Effects on Thermodynamics and Phase Equilibria in Oxide Systems, 
+ChemPhysChem 12, 2207 (2011). 
+[15] J. A. Venables, G. D. T. Spiller, and M. Hanbucken, Nucleation and growth of thin films, Rep. 
+Prog. Phys. 47, 399 (1984). 
+[16] P. Raybaud, M. Digne, R. Iftimie, W. Wellens, P. Euzen, and H. Toulhoat, Morphology and Surface 
+Properties of Boehmite (γ-AlOOH): A Density Functional Theory Study, J. Catal. 201, 236 (2001). 
+[17] P. Havu, V. Blum, V. Havu, P. Rinke, and M. Scheffler, Large-scale surface reconstruction 
+energetics of Pt(100) and Au(100) by all-electron density functional theory, Phys. Rev. B 82, 
+161418 (2010). 
+[18] H. Perron, C. Domain, J. Roques, R. Drot, E. Simoni, and H. Catalette, Optimisation of accurate 
+rutile TiO2 (110), (100), (101) and (001) surface models from periodic DFT calculations, Theor. 
+Chem. Acc. 117, 565 (2007). 
+[19] J. Rogal, K. Reuter, and M. Scheffler, Thermodynamic stability of PdO surfaces, Phys. Rev. B 69, 
+075421 (2004). 
+[20] X.-G. Wang, W. Weiss, Sh. Shaikhutdinov, M. Ritter, M. Petersen, F. Wagner, R. Schlögl, and M. 
+Scheffler, The Hematite (α-Fe2O3) (0001) Surface: Evidence for Domains of Distinct Chemistry, 
+Phys. Rev. Lett. 81, 1038 (1998). 
+[21] A. M. Kolpak, D. Li, R. Shao, A. M. Rappe, and D. A. Bonnell, Evolution of the Structure and 
+Thermodynamic Stability of the BaTiO3(001) Surface, Phys. Rev. Lett. 101, 036102 (2008). 
+[22] T. Wang, J. Jelic, D. Rosenthal, and K. Reuter, Exploring Pretreatment–Morphology Relationships: 
+Ab Initio Wulff Construction for RuO2 Nanoparticles under Oxidising Conditions, ChemCatChem 
+5, 3398 (2013). 
+[23] G. Binnig, H. Rohrer, Ch. Gerber, and E. Weibel, (7×7) Reconstruction on Si(111) Resolved in Real 
+Space, Phys. Rev. Lett. 50, 120 (1983). 
+[24] R. Bliem et al., Subsurface cation vacancy stabilization of the magnetite (001) surface, Science 346, 
+1215 (2014). 
+[25] S. Gerhold, Z. Wang, M. Schmid, and U. Diebold, Stoichiometry-driven switching between surface 
+reconstructions on SrTiO3(001), Surf. Sci. 621, L1 (2014). 
+[26] R. Jacobs et al., A practical guide to machine learning interatomic potentials – Status and future, 
+Curr. Opin. Solid State Mater. Sci. 35, 101214 (2025). 
+[27] V. L. Deringer, M. A. Caro, and G. Csányi, Machine Learning Interatomic Potentials as Emerging 
+Tools for Materials Science, Adv. Mater. 31, 1902765 (2019). 
+[28] K. Noordhoek and C. J. Bartel, Accelerating the prediction of inorganic surfaces with machine 
+learning interatomic potentials, Nanoscale 16, 6365 (2024). 
+[29] V. L. Deringer, A. P. Bartók, N. Bernstein, D. M. Wilkins, M. Ceriotti, and G. Csányi, Gaussian 
+Process Regression for Materials and Molecules, Chem. Rev. 121, 10073 (2021). 
+
+
+ 
+25 
+[30] Y. Zuo et al., Performance and Cost Assessment of Machine Learning Interatomic Potentials, J. 
+Phys. Chem. A 124, 731 (2020). 
+[31] L. Chanussot et al., Open Catalyst 2020 (OC20) Dataset and Community Challenges, ACS Catal. 
+11, 6059 (2021). 
+[32] J. Timmermann, Y. Lee, C. G. Staacke, J. T. Margraf, C. Scheurer, and K. Reuter, Data-efficient 
+iterative training of Gaussian approximation potentials: Application to surface structure 
+determination of rutile IrO2 and RuO2, J. Chem. Phys. 155, 244107 (2021). 
+[33] T. Gao and J. R. Kitchin, Modeling palladium surfaces with density functional theory, neural 
+networks and molecular dynamics, Catal. Today 312, 132 (2018). 
+[34] B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J. Bartel, and G. Ceder, CHGNet as a pretrained 
+universal neural network potential for charge-informed atomistic modelling, Nat. Mach. Intell. 5, 9 
+(2023). 
+[35] M. K. Horton et al., Accelerated data-driven materials science with the Materials Project, Nat. 
+Mater. 24, 1522 (2025). 
+[36] J. Schmidt, T. F. T. Cerqueira, A. H. Romero, A. Loew, F. Jäger, H.-C. Wang, S. Botti, and M. A. 
+L. Marques, Improving machine-learning models in materials science through large datasets, Mater. 
+Today Phys. 48, 101560 (2024). 
+[37] L. Barroso-Luque, M. Shuaibi, X. Fu, B. M. Wood, M. Dzamba, M. Gao, A. Rizvi, C. L. Zitnick, 
+and Z. W. Ulissi, Open Materials 2024 (OMat24) Inorganic Materials Dataset and Models, 
+arXiv:2410.12771. 
+[38] A. D. Kaplan, R. Liu, J. Qi, T. W. Ko, B. Deng, J. Riebesell, G. Ceder, K. A. Persson, and S. P. 
+Ong, A Foundational Potential Energy Surface Dataset for Materials, arXiv:2503.04070. 
+[39] I. Batatia, D. P. Kovács, G. N. C. Simm, C. Ortner, and G. Csányi, MACE: Higher Order 
+Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields, 
+arXiv:2206.07697. 
+[40] C. Chen and S. P. Ong, A universal graph deep learning interatomic potential for the periodic table, 
+Nat. Comput. Sci. 2, 718 (2022). 
+[41] B. M. Wood et al., UMA: A Family of Universal Models for Atoms, arXiv:2506.23971. 
+[42] S. Batzner, A. Musaelian, L. Sun, M. Geiger, J. P. Mailoa, M. Kornbluth, N. Molinari, T. E. Smidt, 
+and B. Kozinsky, E(3)-equivariant graph neural networks for data-efficient and accurate interatomic 
+potentials, Nat. Commun. 13, 1 (2022). 
+[43] Y. Lysogorskiy, A. Bochkarev, and R. Drautz, Graph atomic cluster expansion for foundational 
+machine learning interatomic potentials, Npj Comput. Mater. 12, 114 (2026). 
+[44] H. Yang et al., MatterSim: A Deep Learning Atomistic Model Across Elements, Temperatures and 
+Pressures, arXiv:2405.04967. 
+[45] M. Neumann, J. Gin, B. Rhodes, S. Bennett, Z. Li, H. Choubisa, A. Hussey, and J. Godwin, Orb: A 
+Fast, Scalable Neural Network Potential, arXiv:2410.22570. 
+[46] B. Rhodes, S. Vandenhaute, V. Šimkus, J. Gin, J. Godwin, T. Duignan, and M. Neumann, Orb-v3: 
+Atomistic Simulation at Scale, arXiv:2504.06231. 
+[47] I. Batatia et al., A Foundation Model for Atomistic Materials Chemistry, arXiv:2401.00096. 
+[48] Y.-L. Liao and T. Smidt, Equiformer: Equivariant Graph Attention Transformer for 3D Atomistic 
+Graphs, arXiv:2206.11990. 
+[49] Y.-L. Liao, B. Wood, A. Das, and T. Smidt, EquiformerV2: Improved Equivariant Transformer for 
+Scaling to Higher-Degree Representations, https://arxiv.org/abs/2306.12059v2. 
+[50] X. Fu, B. M. Wood, L. Barroso-Luque, D. S. Levine, M. Gao, M. Dzamba, and C. L. Zitnick, 
+Learning Smooth and Expressive Interatomic Potentials for Physical Property Prediction, 
+arXiv:2502.12147. 
+[51] J. Riebesell, R. E. A. Goodall, P. Benner, Y. Chiang, B. Deng, G. Ceder, M. Asta, A. A. Lee, A. 
+Jain, and K. A. Persson, Matbench Discovery -- A Framework to Evaluate Machine Learning 
+Crystal Stability Predictions, arXiv:2308.14920. 
+
+
+ 
+26 
+[52] B. Deng, Y. Choi, P. Zhong, J. Riebesell, S. Anand, Z. Li, K. Jun, K. A. Persson, and G. Ceder, 
+Overcoming Systematic Softening in Universal Machine Learning Interatomic Potentials by Fine-
+Tuning, arXiv:2405.07105. 
+[53] T. Warford, F. L. Thiemann, and G. Csányi, Better without U: Impact of Selective Hubbard U 
+Correction on Foundational MLIPs, https://arxiv.org/abs/2601.21056v1. 
+[54] A. Loew, D. Sun, H.-C. Wang, S. Botti, and M. A. L. Marques, Universal Machine Learning 
+Interatomic Potentials Are Ready for Phonons, arXiv:2412.16551. 
+[55] B. Focassio, L. P. M. Freitas, and G. R. Schleder, Performance Assessment of Universal Machine 
+Learning Interatomic Potentials: Challenges and Directions for Materials’ Surfaces, ACS Appl. 
+Mater. Interfaces 17, 13111 (2025). 
+[56] A. Mehdizadeh and P. Schindler, Surface stability modeling with universal machine learning 
+interatomic potentials: a comprehensive cleavage energy benchmarking study, AI Sci. 1, 025002 
+(2025). 
+[57] I. Batatia et al., A Foundation Model for Atomistic Materials Chemistry, arXiv:2401.00096. 
+[58] R. Tran, Z. Xu, B. Radhakrishnan, D. Winston, W. Sun, K. A. Persson, and S. P. Ong, Surface 
+energies of elemental crystals, Sci. Data 3, 1 (2016). 
+[59] A. V. Shapeev, Moment Tensor Potentials: A Class of Systematically Improvable Interatomic 
+Potentials, Multiscale Model. Simul. 14, 1153 (2016). 
+[60] P. Schindler, E. R. Antoniuk, G. Cheon, Y. Zhu, and E. J. Reed, Discovery of Stable Surfaces with 
+Extreme Work Functions by High-Throughput Density Functional Theory and Machine Learning, 
+Adv. Funct. Mater. 34, 2401764 (2024). 
+[61] N. D. Lang and W. Kohn, Theory of Metal Surfaces: Charge Density and Surface Energy, Phys. 
+Rev. B 1, 4555 (1970). 
+[62] E. Prodan and W. Kohn, Nearsightedness of electronic matter, Proc. Natl. Acad. Sci. 102, 11635 
+(2005). 
+[63] W. Kohn, Density Functional and Density Matrix Method Scaling Linearly with the Number of 
+Atoms, Phys. Rev. Lett. 76, 3168 (1996). 
+[64] P. W. Tasker, The stability of ionic crystal surfaces, J. Phys. C Solid State Phys. 12, 4977 (1979). 
+[65] J. Goniakowski, F. Finocchi, and C. Noguera, Polarity of oxide surfaces and nanostructures, Rep. 
+Prog. Phys. 71, 016501 (2007). 
+[66] C. Noguera, Polar oxide surfaces, J. Phys. Condens. Matter 12, R367 (2000). 
+[67] A. Grisafi and M. Ceriotti, Incorporating long-range physics in atomic-scale machine learning, J. 
+Chem. Phys. 151, 204105 (2019). 
+[68] T. W. Ko, R. Liu, A. R. Mishra, Z. Yu, J. Qi, and S. P. Ong, A Linear-Scaling, Charge-Aware 
+Foundation Potential for Atomistic Simulations, arXiv:2511.07249. 
+[69] T. W. Ko, J. A. Finkler, S. Goedecker, and J. Behler, A fourth-generation high-dimensional neural 
+network potential with accurate electrostatics including non-local charge transfer, Nat. Commun. 
+12, 398 (2021). 
+[70] D. M. Anstine, R. Zubatyuk, and O. Isayev, AIMNet2: a neural network potential to meet your 
+neutral, charged, organic, and elemental-organic needs, Chem. Sci. 16, 10228 (2025). 
+[71] M. U. Maruf, S. Kim, and Z. Ahmad, Equivariant Machine Learning Interatomic Potentials with 
+Global Charge Redistribution, J. Phys. Chem. Lett. 16, 9078 (2025). 
+[72] D. S. King, D. Kim, P. Zhong, and B. Cheng, Machine learning of charges and long-range 
+interactions from energies and forces, Nat. Commun. 16, 8763 (2025). 
+[73] R. Tran et al., The Open Catalyst 2022 (OC22) Dataset and Challenges for Oxide Electrocatalysts, 
+ACS Catal. 13, 3066 (2023). 
+[74] Compilation of Thermochemical Data, in Thermochemical Data of Pure Substances (John Wiley & 
+Sons, Ltd, 1995), pp. 33–34. 
+[75] A. Jain, Formation enthalpies by mixing GGA and GGA+U calculations, Phys. Rev. B 84, (2011). 
+[76] Fairchem/DATASET.Md at Oc22 · Facebookresearch/Fairchem, 
+https://github.com/facebookresearch/fairchem/blob/oc22/DATASET.md. 
+
+
+ 
+27 
+[77] S. P. Ong, S. Cholia, A. Jain, M. Brafman, D. Gunter, G. Ceder, and K. A. Persson, The Materials 
+Application Programming Interface (API): A simple, flexible and efficient API for materials data 
+based on REpresentational State Transfer (REST) principles, Comput. Mater. Sci. 97, 209 (2015). 
+[78] A. Jain et al., Commentary: The Materials Project: A materials genome approach to accelerating 
+materials innovation, APL Mater. 1, 011002 (2013). 
+[79] G. Kresse and J. Furthmüller, Efficient iterative schemes for ab initio total-energy calculations using 
+a plane-wave basis set, Phys. Rev. B 54, 11169 (1996). 
+[80] G. Kresse and J. Furthmüller, Efficiency of ab-initio total energy calculations for metals and 
+semiconductors using a plane-wave basis set, Comput. Mater. Sci. 6, (1996). 
+[81] G. Kresse and D. Joubert, From ultrasoft pseudopotentials to the projector augmented-wave method, 
+Phys. Rev. B 59, 1758 (1999). 
+[82] P. E. Blöchl, Projector augmented-wave method, Phys. Rev. B 50, 17953 (1994). 
+[83] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized Gradient Approximation Made Simple, 
+Phys. Rev. Lett. 77, 3865 (1996). 
+[84] Open-Catalyst-Dataset/Ocdata/Oc22_dataset/Oc22_oxides.Py at 
+23cdca3e7f14f6f5d8c3971ef2dbdcdba9dfeee3 · Open-Catalyst-Project/Open-Catalyst-Dataset, 
+https://github.com/Open-Catalyst-Project/Open-Catalyst-
+Dataset/blob/23cdca3e7f14f6f5d8c3971ef2dbdcdba9dfeee3/ocdata/oc22_dataset/oc22_oxides.py. 
+[85] S. L. Dudarev, G. A. Botton, S. Y. Savrasov, C. J. Humphreys, and A. P. Sutton, Electron-energy-
+loss spectra and the structural stability of nickel oxide:  An LSDA+U study, Phys. Rev. B 57, 1505 
+(1998). 
+[86] W. Sun and G. Ceder, Efficient creation and convergence of surface slabs, Surf. Sci. 617, 53 (2013). 
+[87] D. G. Schlom, L.-Q. Chen, X. Pan, A. Schmehl, and M. A. Zurbuchen, A Thin Film Approach to 
+Engineering Functionality into Oxides, J. Am. Ceram. Soc. 91, 2429 (2008). 
+[88] Bartel-Group/FP-Surface-Benchmarking, https://github.com/Bartel-Group/FP-Surface-
+Benchmarking. 
+  
+
+
+Supplementary Information 
+ 
+Evaluating foundational machine learning interatomic potentials on solid-
+state surface thermodynamics  
+ 
+Kyle Noordhoek1, Christopher Akiki1, Armand J. Lannerd1, and Christopher J. Bartel1* 
+ 
+1 University of Minnesota-Twin Cities, Department of Chemical Engineering and Materials 
+Science, Minneapolis, MN 55455 
+ 
+* correspondence to cbartel@umn.edu  
+ 
+ 
+ 
+Figure 1. Experimental thermochemical data for the temperature dependent chemical potential of oxygen, 𝜇!(T). 
+Purple points denote the experimentally measured chemical potential, and the solid red line shows a linear fit. The 
+slope of the linear fit was used to approximate -sO "T,pO2
+o # in the main text. Data was obtained from Ref.  [1].  
+
+
+ 
+Figure 2: a) Parity plot comparing recomputed Ebulk using OC22 compatible settings to Ebulk obtained from querying 
+the Materials Project. The red dashed line indicates a 1:1 correlation. Hexagons are colored based on the number of 
+points which fall withing each bin. Kernel density estimations are shown on the top or right of the respective axis. The 
+mean absolute difference (MAD), R2, and number of points (N) are displayed in the legend. b) Residual distribution 
+for Ebulk of the reoriented and standard unit cells. The mean (red dot-dashed line) and median (black solid line) are 
+displayed in the legend. Three structures were omitted from this comparison as GGA energies were not available from 
+Materials Project. 
+ 
+ 
+ 
+ 
+
+
+Figure 3: a) Parity plot comparing Ebulk of reoriented unit cells to Ebulk of standard unit cells. The red dashed line 
+indicates a 1:1 correlation. Hexagons are colored based on the number of points which fall withing each bin. Kernel 
+density estimations are shown on the top or right of the respective axis. The mean absolute difference (MAD), R2, and 
+number of points (N) are displayed in the legend. b) Residual distribution for Ebulk of the reoriented and standard unit 
+cells. The mean (red dot-dashed line) and median (black solid line) are displayed in the legend. 
+ 
+Figure 4: a) Parity plot comparing the γ of slabs using reoriented bulk unit cells as reference to γ of slabs using 
+standard bulk unit cells as reference. The red dashed line indicates a 1:1 correlation. Hexagons are colored based on 
+the number of points which fall withing each bin. Kernel density estimations are shown on the top or right of the 
+respective axis. The mean absolute difference (MAD), R2, and number of points (N) are displayed in the legend. b) 
+Residual distribution for γ when using reoriented and standard bulk unit cells as reference. The mean (red dot-dashed 
+line) and median (black solid line) are displayed in the legend. 
+ 
+
+
+Figure 5: a) Residual distribution for MACE-OMat-0 static predictions of Ebulk. The mean (red dot-dashed line), 
+median (black solid line), and number of points (N) are displayed in the legend. b) Residual distribution for MACE-
+OMat-0 static predictions of Eslab. 
+ 
+Figure 6: a) Histograms of absolute percentage error in slab thickness (|tFP −tDFT|/tDFT) relative to DFT reference 
+structures, with median absolute percentage errors (MedAPE) indicated in the legend. b) Root-mean-square 
+displacement (RMSD) of relaxed atomic coordinates as a function of depth below the surface (Å). 
+ 
+Interfacial Thermodynamics and Generation of Interface Structures 
+Interfaces provide an interesting test case for isolating the origin of surface-energy prediction 
+errors, as they exhibit low symmetry relative to the bulk while retaining full atomic coordination. 
+In this work, we model interfaces as two materials of the same crystal system and Miller index that 
+form a fully periodic iso-structural interface. In such a model, one material, which we refer to as 
+the film, is assumed to be elastically strained to adopt the in-plane lattice parameters of the other, 
+hereby referred to as the substrate. The interfacial energy, normalized by area 𝐴, is then given by: 
+ 
+γinterfacial= 1
+2A "Efilm/sub −NfilmEfilm
+strained, bulk −NsubEsub
+bulk$
+(19) 
+ 
+where Efilm/sub is the 0 K total internal energy of the interface structure, Nfilm and Nsub are the 
+number of atoms belonging to the film and substrate regions of the interface respectively, 
+Efilm
+strained, bulk is the bulk energy per atom of the film strained to the in-plane lattice parameters of the 
+substrate, and Esub
+bulk  is the bulk energy per atom of the substrate. The interfacial energy is analogous 
+to surface energy in that it quantifies the excess energy associated with forming a boundary 
+between two solids, rather than a boundary between a solid and vacuum. 
+
+
+Interface structures were generated from the Pm3)m polymorphs of the perovskite oxides outlined 
+in Section 2.4.3 of the main text, except for YAlO3 where no Pm3)m polymorph is available through 
+the Materials Project. We performed DFT relaxations on all conventional-cell bulk polymorphs 
+using VASP [2,3] and the PAW method [4,5] within the generalized gradient approximation 
+(GGA) using the PBE exchange-correlation functional [6] and a plane wave energy cutoff of 520 
+eV. We employed a Γ-centered k-point mesh corresponding to a minimum reciprocal-space spacing 
+of 0.22 Å-1. We set convergence criteria to 10-6 eV for electronic optimizations and 0.03 eV/Å for 
+ionic relaxations. 
+Interfaces were constructed by selecting a relaxed material as the substrate, applying a 
+[1 × 1 × 14] supercell transformation, and replacing the cations above the interfacial midplane 
+with the symmetrically equivalent cations of the target film. In this construction, the film region 
+of the interface is coherently strained because it adopts the in-plane lattice parameters of the 
+substrate region. The resulting interface structures were subsequently relaxed with a Γ-centered 
+[6 × 6 × 1] k-point mesh, with the in-plane lattice parameters held fixed and only the out-of-plane 
+lattice parameter and internal atomic coordinates allowed to relax. Strained film reference 
+structures were relaxed under identical cell constraints using a Γ-centered k-point mesh 
+corresponding to a minimum reciprocal-space spacing of 0.22 Å-1. In total, this procedure yielded 
+81 distinct interface structures, of which 65 converged successfully with DFT and were used in the 
+following interfacial energy analysis. 
+For the FP evaluation of these interfaces, we use our best performing model on surface energies, 
+namely, MACE-OMat-0. We omit the static prediction on DFT-relaxed interfaces and instead 
+perform only the relaxation workflow previously detailed for surfaces (Section 2.4.1). For these 
+interfaces generated from FP-relaxed substrate structures, partitioning at the geometric midplane 
+occasionally produced compositions differing slightly from those obtained from the corresponding 
+DFT-relaxed interfaces due to small differences in the equilibrium structures predicted by FP and 
+DFT. In such cases, the partitioning scheme was adjusted by moving the position of the interface 
+plane to preserve the same film and substrate compositions as those of the corresponding DFT-
+generated interface structures.` 
+By comparing the resulting interfacial energies directly to DFT-calculated values, we can 
+determine if the restoration of full atomic coordination at the interface corrects the systematic 
+underprediction previously reported for undercoordinated surfaces. In Figure 7a, we show a parity 
+plot of the relaxed interfacial energy predictions of MACE-OMat-0 across 65 coherent perovskite 
+oxide heterostructures. In Figure 7b, we show the residuals of these interfacial energy predictions. 
+
+
+ 
+Figure 7: a) Parity plot comparing γ"#$%&'()"(* of MACE-OMat-0 and DFT-computed γ"#$%&'()"(*. The red dashed line 
+indicates a 1:1 correlation. Hexagons are colored based on the number of points which fall within each bin. b) Residual 
+histogram of the difference between MACE-OMat-0 predicted and DFT-computed γ"#$%&'()"(*. The black line 
+represents the median and the red dashed line represents the mean. 
+The parity plot depicts a strong linear correlation between MACE-OMat-0 and DFT, with a low 
+MAE and MedAE. The residual error distribution is zero-centered, as characterized by the mean 
+and median error both falling near zero. This zero-centered behavior directly contrasts with the 
+pronounced, systematic underprediction bias observed for FP-relaxed surfaces containing 
+solid/vacuum interfaces. From these results, we conclude that removing the vacuum interface 
+effectively eliminated the systematic bias, leaving atomic undercoordination as the primary source 
+of FP bias in structures containing solid/vacuum interfaces. 
+ 
+[1] Compilation of Thermochemical Data, in Thermochemical Data of Pure Substances (John 
+Wiley & Sons, Ltd, 1995), pp. 33–34. 
+[2] G. Kresse and J. Furthmüller, Efficient iterative schemes for ab initio total-energy 
+calculations using a plane-wave basis set, Phys. Rev. B 54, 11169 (1996). 
+[3] G. Kresse and J. Furthmüller, Efficiency of ab-initio total energy calculations for metals and 
+semiconductors using a plane-wave basis set, Comput. Mater. Sci. 6, (1996). 
+[4] G. Kresse and D. Joubert, From ultrasoft pseudopotentials to the projector augmented-wave 
+method, Phys. Rev. B 59, 1758 (1999). 
+[5] P. E. Blöchl, Projector augmented-wave method, Phys. Rev. B 50, 17953 (1994). 
+[6] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized Gradient Approximation Made 
+Simple, Phys. Rev. Lett. 77, 3865 (1996). 
+ 
+ 

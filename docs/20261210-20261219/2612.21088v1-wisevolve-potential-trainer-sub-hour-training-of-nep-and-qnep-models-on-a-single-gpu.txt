@@ -1,0 +1,3053 @@
+Wisevolve Potential Trainer: Sub-Hour Training of NEP and qNEP Models on a
+Single GPU
+Hekai Bu1, 2, ∗and Zheyong Fan1, 2, †
+1Wisevolve, Jinzhou, P. R. China
+2College of Physical Science and Technology,
+Bohai University, Jinzhou 121013, P. R. China
+Training machine-learned interatomic potentials for diverse compositions and structures
+often requires large reference datasets and substantial computational time. We present the
+Wisevolve Potential Trainer (WPT), CUDA-native software for training the neuroevolution
+potential (NEP) and the neuroevolution potential with dynamic charges (qNEP). For each
+mini-batch, WPT evaluates the loss, computes its analytical gradients, and updates the model
+parameters on the GPU. On a single RTX 5090, each of the 44 selected NEP fits across 19
+datasets takes at most 46.3 min. Training each of the three qNEP modes on water data with
+Born effective charge labels takes less than 30 min. On the same GPU, WPT completes 100
+epochs on the original NEP89 dataset (537,641 configurations) in 37.6 min at a batch size
+of 512. We then expand this dataset to broaden its chemical coverage and train a separate
+model, NEP89-WPT. Among the models compared on the Matbench Discovery molecular
+dynamics benchmark, NEP89-WPT achieves the highest combined molecular dynamics score
+(0.825) and the shortest reported simulation time (6.8 min).
+I.
+INTRODUCTION
+Machine-learned interatomic potentials approximate first-principles energies and forces at sub-
+stantially lower computational cost, enabling molecular dynamics (MD) simulations of larger systems
+over longer times [1]. Universal potentials such as MACE-MP-0 [2], MatterSim [3], and NEP89
+[4] are trained on large, diverse datasets to describe a wide range of compositions and structures.
+The Materials Project Trajectory (MPtrj) [5] and Open Materials 2024 (OMat24) [6] datasets, for
+example, contain approximately 1.6 million and 118 million configurations, respectively. Because
+each epoch requires a full pass through the training set, fitting potentials at this scale can be
+computationally expensive.
+Among these universal potentials, NEP89 [4] is based on the neuroevolution potential (NEP)
+framework [7]. NEP expresses the total potential energy as a sum of atomic site energies. Each
+∗hekai_bu@whu.edu.cn
+† brucenju@gmail.com
+arXiv:2612.21088v1  [physics.comp-ph]  13 Dec 2026
+
+
+2
+site energy is predicted by a feedforward neural network with a single hidden layer from radial and
+angular descriptors of the local atomic environment. NEP models have been applied to a wide
+range of materials research problems, including heat transport in amorphous silica [8], mechanical
+deformation of monolayer fullerene networks [9], radiation damage in tungsten [10], structural phase
+transitions in inorganic halide perovskites [11], and lithium-ion transport in garnet electrolytes
+[12]. To describe charge redistribution and the associated long-range electrostatic interactions, the
+neuroevolution potential with dynamic charges (qNEP) [13] extends NEP by predicting environment-
+dependent partial charges and using them to evaluate an explicit electrostatic energy term. The
+charge model also enables the calculation of Born effective charge (BEC) tensors, which quantify
+the response of polarization to atomic displacements.
+NEP and qNEP can be trained using the separable natural evolution strategy (SNES) [14]
+implemented in the Graphics Processing Units Molecular Dynamics (GPUMD) package [15, 16].
+SNES updates a search distribution based on the loss values of a population of candidate parameter
+sets. Evaluating the loss for this population at each iteration can make fitting time-consuming for
+large reference datasets. Gradient-based fitting uses the loss gradient at the current parameter
+values to guide each update. Analytical gradients have been used to train NEP in the CUDA-based
+gradient-optimized NEP (GNEP) implementation [17] and in TorchNEP [18], which uses PyTorch
+and a two-stage training procedure. However, both implementations are limited to the standard
+NEP framework and do not support gradient-based training of qNEP. Extending gradient-based
+training to qNEP requires differentiating the electrostatic contributions to energies, forces, and
+virials with respect to the model parameters, including their dependence on the predicted charges.
+Fitting to reference BECs additionally requires parameter derivatives of the predicted polarization
+response.
+We present the Wisevolve Potential Trainer (WPT), a CUDA implementation of gradient-based
+training for NEP and qNEP. WPT combines the force and virial contributions to the loss gradient
+in a single directional derivative and supports BEC fitting in all three qNEP modes. The GPU
+performs the forward calculation, analytical differentiation, and parameter updates. We benchmark
+single-GPU NEP training across 19 datasets and three GPU models, train qNEP models on water
+data, and test large-scale training on the original NEP89 dataset. We train NEP89-WPT on
+an expanded dataset and evaluate it on Matbench Discovery. For the MD benchmark, we run
+NEP89-WPT and report the combined molecular dynamics score (CMDS). We compare liquid-water
+radial distribution functions (RDFs) from classical MD (CMD) and path-integral MD (PIMD) with
+experiment.
+
+
+3
+II.
+THEORY AND GPU IMPLEMENTATION
+A.
+The NEP Method
+In NEP4, the site energy of each atom is expressed as a function of radial and angular descriptors
+of its local atomic environment [16, 19]. For a configuration s containing Ns atoms, the columns
+of the cell matrix Hs are the cell vectors. Let rij = rj −ri denote the displacement from atom
+i to the relevant periodic image of its neighbor j. The distance rij = ∥rij∥2 and unit direction
+ˆ︁rij = rij/rij enter the descriptor construction. The radial descriptor components are obtained by
+summing radial functions over neighbors within the radial cutoff rR
+c ,
+di
+n =
+∑︂
+j̸=i
+gR
+n (rij),
+(1)
+where 0 ≤n ≤nR
+max.
+The radial functions used in both radial and angular descriptors are expressed as linear combi-
+nations of basis functions. Let X ∈{R, A} denote the radial and angular channels, respectively.
+For a central atom of species I and a neighbor of species J,
+gX
+n (rij) =
+NX
+bas
+∑︂
+k=0
+cIJ,X
+nk
+fX
+k (rij),
+(2)
+where cIJ,X
+nk
+are trainable expansion coefficients for the ordered species pair I, J in channel X. The
+two channels have independent sets of expansion coefficients, cutoff radii rX
+c , maximum descriptor
+orders nX
+max, and basis expansion orders NX
+bas. The basis expansion contains NX
+bas + 1 terms. The
+basis functions are constructed from Chebyshev polynomials of the first kind Tk and a smooth
+cutoff function fX
+c
+[16, 20],
+fX
+k (rij) = 1
+2
+[︄
+Tk
+(︄
+2
+(︃rij
+rX
+c
+−1
+)︃2
+−1
+)︄
++ 1
+]︄
+fX
+c (rij),
+(3)
+fX
+c (rij) =
+⎧
+⎪
+⎪
+⎨
+⎪
+⎪
+⎩
+1
+2
+[︃
+1 + cos
+(︃
+π rij
+rX
+c
+)︃]︃
+,
+rij ≤rX
+c ,
+0,
+rij > rX
+c .
+(4)
+The angular descriptors additionally depend on the relative orientations of neighboring atoms.
+The three-body descriptor components are defined in terms of Legendre polynomials Pℓ[16, 20],
+di
+nℓ= 2ℓ+ 1
+4π
+∑︂
+j̸=i
+∑︂
+k̸=i
+gA
+n (rij)
+× gA
+n (rik)Pℓ(cos θijk),
+(5)
+
+
+4
+where cos θijk = ˆ︁rij · ˆ︁rik, 0 ≤n ≤nA
+max, and 1 ≤ℓ≤ℓ3b
+max. Both neighbor sums are restricted to
+the angular cutoff rA
+c . Using the spherical-harmonic addition theorem, these components can be
+evaluated without explicitly summing over pairs of neighbors. The spherical-harmonic moments are
+Ai
+nℓm =
+∑︂
+j̸=i
+gA
+n (rij)Yℓm(ˆ︁rij),
+(6)
+where Yℓm is an orthonormal complex spherical harmonic of degree ℓand order m. The rotationally
+invariant three-body components are equivalently expressed as
+di
+nℓ=
+ℓ
+∑︂
+m=−ℓ
+(−1)mAi
+nℓmAi
+nℓ,−m.
+(7)
+This formulation reduces the computational complexity of evaluating the three-body components
+from quadratic to linear in the number of neighbors for fixed descriptor orders. Higher-body
+rotational invariants can also be constructed from these spherical-harmonic moments [16, 20].
+The radial and angular descriptors form the descriptor vector di. Its scaled components xi
+ν = σνdi
+ν
+are inputs to a feedforward neural network with a single hidden layer for species I, with the scale
+factors σν held fixed during differentiation. The activation of hidden neuron µ is
+ai
+µ = tanh
+⎛
+⎝
+Ndes
+∑︂
+ν=1
+w(0),I
+µν
+xi
+ν −b(0),I
+µ
+⎞
+⎠,
+(8)
+and the site energy is
+Ui =
+Nneu
+∑︂
+µ=1
+w(1),I
+µ
+ai
+µ −b(1).
+(9)
+Here, µ and ν index the Nneu hidden neurons and Ndes descriptor components, respectively. The
+input weights w(0),I
+µν
+, output weights w(1),I
+µ
+, and hidden biases b(0),I
+µ
+depend on the species of the
+central atom. The output bias b(1) is shared across species [19].
+The local energy of configuration s is given by the sum of the atomic site energies,
+Es,0 =
+Ns
+∑︂
+i=1
+Ui.
+(10)
+For NEP, the total potential energy is Es = Es,0. The force on atom i and the configurational
+virial tensor can be expressed in terms of derivatives of the site energies with respect to the relative
+displacement vectors [15, 16],
+Fsi =
+∑︂
+j̸=i
+(︄
+∂Ui
+∂rij
+−∂Uj
+∂rji
+)︄
+,
+(11)
+
+
+5
+Ws =
+Ns
+∑︂
+i=1
+∑︂
+j̸=i
+rij ⊗∂Uj
+∂rji
+,
+(12)
+where ⊗denotes the outer product.
+For the subsequent derivation of analytical gradients, it is convenient to express the forces and
+virials for both NEP and qNEP as derivatives of the total potential energy. The force on atom i is
+the negative gradient of Es with respect to its position at fixed cell,
+Fsi = −∇riEs.
+(13)
+The configurational virial follows from a homogeneous deformation of the atomic positions and cell
+vectors. Both are transformed by left multiplication with I3 + ηT, where I3 is the 3 × 3 identity
+matrix and η is a dimensionless deformation tensor. For Cartesian indices α and β, the virial
+component is
+Ws,αβ = −∂Es
+∂ηαβ⃓⃓⃓⃓⃓η=0
+.
+(14)
+B.
+The qNEP Method
+qNEP extends the local energy model of Section II A by introducing environment-dependent
+partial charges [13]. The site energy and raw charge are predicted by two separate outputs of the
+same hidden layer. Using the hidden-neuron activations ai
+µ defined in Eq. (8), the raw charge of
+atom i of species I is given by
+ˆ︁qi =
+Nneu
+∑︂
+µ=1
+w(Q),I
+µ
+ai
+µ,
+(15)
+where w(Q),I
+µ
+are the species-dependent charge-output weights. For a charge-neutral configuration,
+the projected charges are obtained by subtracting the mean raw charge,
+qi = ˆ︁qi −1
+Ns
+Ns
+∑︂
+j=1
+ˆ︁qj,
+(16)
+which ensures ∑︁Ns
+i=1 qi = 0.
+In vector form, this projection is expressed as q = P ˆ︁q, where
+P = INs −1Ns1T
+Ns/Ns is a symmetric projection matrix, INs is the Ns × Ns identity matrix, and
+1Ns is the vector of ones.
+The projected charges are used to evaluate the electrostatic contribution to the total potential
+energy.
+For the three-dimensionally periodic configurations considered here, the electrostatic
+
+
+6
+energy is evaluated using the Ewald decomposition into real-space, reciprocal-space, and self-energy
+contributions [13, 21]. The real-space contribution is
+Er = ke
+2
+∑︂
+(i,j)∈ER
+qiqj
+erfc(αEwrij)
+rij
+,
+(17)
+where ke = 1/(4πϵ0) is the Coulomb constant, ϵ0 is the vacuum permittivity, and erfc is the
+complementary error function. The set ER contains all directed neighbor pairs within the radial
+cutoff rR
+c , including the relevant periodic images. The factor 1/2 accounts for the double counting
+of interacting pairs. The Ewald splitting parameter is chosen as αEw = π/rR
+c .
+The reciprocal lattice vectors are given by k = 2πH−T
+s
+h, where h ∈Z3. Let K+ contain one
+representative of each pair {k, −k} satisfying 0 < |k| < 2παEw. The reciprocal-space contribution is
+Ek = ke
+∑︂
+k∈K+
+Gk|Sq(k)|2,
+(18)
+where the structure factor is
+Sq(k) =
+Ns
+∑︂
+j=1
+qj exp(−ik · rj),
+(19)
+and the reciprocal-space weight is
+Gk =
+4π
+Ωs|k|2 exp
+(︄
+−|k|2
+4α2
+Ew
+)︄
+.
+(20)
+Here, i is the imaginary unit, rj is the position of atom j in the reference cell, and Ωs = | det Hs| is
+the cell volume. Since Sq(−k) = S∗
+q(k), the weight in Eq. (20) accounts for both reciprocal lattice
+vectors in each pair. The self-energy correction is
+Eself = −keαEw
+√π
+Ns
+∑︂
+i=1
+q2
+i .
+(21)
+WPT supports three qNEP modes that differ in the electrostatic contributions included in the
+total potential energy. All three modes share the same local energy and charge models and retain
+the reciprocal-space contribution. The electrostatic energy for mode m is expressed as
+E(m)
+el
+= Ek + χ(m)
+r
+Er + χ(m)
+s
+Eself,
+(22)
+where χ(m)
+r
+and χ(m)
+s
+are binary coefficients controlling the inclusion of the real-space and self-energy
+contributions, respectively. The coefficient pairs (χ(m)
+r
+, χ(m)
+s
+) are (1, 1), (0, 0), and (0, 1) for modes
+1, 2, and 3, respectively. The total potential energy is given by the sum of the local energy in
+Eq. (10) and the electrostatic energy,
+Es = Es,0 + E(m)
+el
+.
+(23)
+
+
+7
+The forces and virials are obtained from the derivatives of the total potential energy according
+to Eqs. (13) and (14). Unlike the case of fixed charges, the partial charges in qNEP depend on the
+local atomic environment. Consequently, the derivative of the electrostatic energy with respect to a
+position or deformation component ξ consists of two contributions,
+dE(m)
+el
+dξ
+= ∂E(m)
+el
+∂ξ⃓⃓⃓⃓⃓
+q
++
+Ns
+∑︂
+i=1
+∂E(m)
+el
+∂qi
+∂qi
+∂ξ .
+(24)
+The first term arises from the explicit dependence of the electrostatic energy on the atomic geometry
+and cell geometry at fixed charges. The second term accounts for the implicit dependence through
+the geometry-dependent charges. At fixed αEw, the self-energy contributes only through the second
+term.
+The charge response to atomic displacements also enables the evaluation of the Born effective
+charge (BEC) tensor, which characterizes the linear response of polarization to atomic displacements
+[13]. To account for electronic screening, the charges used to evaluate the polarization response are
+scaled by γ = √ϵ∞, where ϵ∞is the isotropic high-frequency relative permittivity. WPT treats γ
+as a trainable scalar parameter shared across configurations and optimizes it through the BEC loss.
+For periodic systems, the BEC tensor is expressed in terms of relative displacement vectors.
+Let e = (ie, je) denote a directed neighbor pair from a central atom ie to a neighbor je. The
+corresponding relative displacement and local raw-charge derivative are re = rieje and ge = ∇re ˆ︁qie,
+respectively. The unscaled BEC tensor of atom i is written as
+Z(0)
+i
+= qiI3 + 1
+2
+∑︂
+e
+(δi,ie −δi,je)re ⊗ge,
+(25)
+where δij is the Kronecker delta. The sum includes the local raw-charge derivatives arising from
+both radial and angular descriptors. The BEC tensor is then given by Zi = γZ(0)
+i , with the
+first Cartesian index corresponding to the polarization direction and the second to the atomic
+displacement direction. The contributions from the two endpoints of each directed pair cancel when
+summed over all atoms. Together with charge neutrality, this ensures that the BEC tensors satisfy
+the acoustic sum rule ∑︁Ns
+i=1 Zi = 0.
+C.
+Training Loss and Analytical Gradients
+1.
+Total Loss
+For a mini-batch B, the training objective is constructed from weighted mean squared er-
+rors between the predicted and reference properties.
+The energy, force, and virial losses use
+
+
+8
+the energy per atom es = Es/Ns, the atomic force vector Fsi, and the virial components per
+atom vs,αβ = Ws,αβ/Ns, respectively.
+The six Cartesian virial components are indexed by
+C6 = ((x, x), (y, y), (z, z), (x, y), (y, z), (z, x)). For any observable Y , the residual is defined as
+∆Y = Y −Y ref.
+Let ws denote the configuration weight, mE
+s the energy-label weight, and ωF
+si the squared
+force weight associated with the species of atom i. For the virial loss, ωV
+αβ is unity for diagonal
+components and the squared shear weight for off-diagonal components. Let BV denote the subset of
+configurations with reference virials or equivalent stress labels. The energy, force, and virial losses
+are
+LE = λE
+|B|
+∑︂
+s∈B
+w2
+smE
+s (∆es)2,
+(26)
+LF =
+λF
+3 ∑︁
+s∈B Ns
+∑︂
+s∈B
+w2
+s
+Ns
+∑︂
+i=1
+ωF
+si∥∆Fsi∥2
+2,
+(27)
+LV =
+λV
+6|BV |
+∑︂
+s∈BV
+w2
+s
+∑︂
+(α,β)∈C6
+ωV
+αβ(∆vs,αβ)2,
+(28)
+where λE, λF , and λV are the corresponding loss coefficients. Setting mE
+s = 0 removes the energy
+contribution of configuration s without changing the normalization factor |B|. The force loss is
+normalized by the total number of Cartesian force components in the batch, whereas the virial loss
+averages over the six components of each labeled configuration.
+For qNEP, the charge projection in Eq. (16) enforces charge neutrality in the electrostatic
+calculation. To constrain the network output before projection, the training loss penalizes the
+deviation of the raw total charge ˆ︁Qs = ∑︁Ns
+i=1 ˆ︁qsi from the reference total charge Qref
+s
+= 0. The loss
+can also include BEC residuals for configurations with reference BEC tensors. Let BZ denote the
+subset of configurations with BEC labels. The charge and BEC losses are
+LQ = λQ
+|B|
+∑︂
+s∈B
+w2
+s
+(︄ˆ︁Qs −Qref
+s
+Ns
+)︄2
+,
+(29)
+LZ =
+λZ
+9|BZ|
+∑︂
+s∈BZ
+w2
+s
+Ns
+Ns
+∑︂
+i=1
+∥∆Zsi∥2
+F,
+(30)
+where λQ and λZ are the charge and BEC loss coefficients, respectively, and ∥· ∥F denotes the
+Frobenius norm. The BEC loss averages over the atoms and the nine tensor components in each
+labeled configuration. The complete data-fitting loss for qNEP is
+LB = LE + LF + LV + LQ + LZ.
+(31)
+
+
+9
+For NEP, only LE, LF , and LV are included. Loss terms with zero coefficients or empty labeled
+subsets are omitted.
+2.
+General Gradient Formulation
+We differentiate the mini-batch loss with respect to the trainable model parameters. For each
+property Y , let yY denote the vector of its predictions in the current batch. For a parameter θp,
+the chain rule gives
+∂LB
+∂θp
+=
+∑︂
+Y
+∑︂
+a
+∂LB
+∂yY,a
+∂yY,a
+∂θp
+,
+where a indexes the components of yY . Defining the loss sensitivity ρY = ∇yY LB and the parameter
+Jacobian JY = ∂yY /∂θ, the mini-batch gradient can be written as
+∇θLB =
+∑︂
+Y ∈{e,F,v,ˆ︁
+Q,Z}
+JT
+Y ρY .
+(32)
+Only the properties contributing to the current batch loss are included. The evaluation of these
+vector–Jacobian products does not require explicit construction of the full prediction Jacobians.
+The energy loss requires first derivatives of the total potential energy with respect to the model
+parameters. The force and virial losses additionally require mixed derivatives because the forces
+and virials are themselves energy derivatives. From Eqs. (13) and (14), we obtain
+∂Fsi
+∂θp
+= −∇ri
+∂Es
+∂θp
+,
+and
+∂vs,αβ
+∂θp
+= −1
+Ns
+∂
+∂ηαβ
+∂Es
+∂θp⃓⃓⃓⃓⃓η=0
+.
+The order of geometric and parameter differentiation can be interchanged away from changes in the
+neighbor and reciprocal-vector sets, with the descriptor scale factors held fixed.
+Substituting these derivatives into the force and virial contributions to Eq. (32) gives
+[︂
+JT
+F,sρF,s + JT
+v,sρv,s
+]︂
+p
+= −
+Ns
+∑︂
+i=1
+ρT
+F,si∇ri
+∂Es
+∂θp
+−1
+Ns
+∑︂
+(α,β)∈C6
+ρv,s,αβ
+∂
+∂ηαβ
+∂Es
+∂θp
+,
+(33)
+
+
+10
+evaluated at zero deformation. We combine the force and virial terms in Eq. (33) using the
+directional derivative operator
+Ds =
+Ns
+∑︂
+i=1
+ρT
+F,si∇ri + 1
+Ns
+∑︂
+(α,β)∈C6
+ρv,s,αβ
+∂
+∂ηαβ
+.
+(34)
+Holding the loss sensitivities fixed during differentiation, Eq. (33) becomes
+JT
+F,sρF,s + JT
+v,sρv,s = −∇θ(DsEs)|η=0 .
+(35)
+Including the energy contribution, the combined energy, force, and virial loss gradient for
+configuration s is
+GEFV
+s
+=
+[︃ρe,s
+Ns
+∇θEs −Ds∇θEs
+]︃
+η=0
+.
+(36)
+The factor 1/Ns in the first term follows from the use of energy per atom in the loss.
+For NEP, the total energy consists of the local energy Es,0. For qNEP, it additionally includes
+the electrostatic energy E(m)
+el
+, as defined in Eq. (23). The gradient in Eq. (36) can therefore be
+evaluated separately for the local and electrostatic energy contributions.
+3.
+Local-Energy Gradients
+Substituting the local energy Es,0 = ∑︁
+i Ui into Eq. (36) gives
+Gloc
+s
+=
+Ns
+∑︂
+i=1
+[︃ρe,s
+Ns
+∇θUi −Ds∇θUi
+]︃
+η=0
+.
+(37)
+The evaluation of the local-energy contribution thus requires the first parameter derivatives of the
+site energy and their directional derivatives.
+The site energy depends on the atomic geometry through the radial and angular descriptors. To
+evaluate its directional derivatives, we first consider the action of Ds on the relative displacement
+vectors. Let Bs be a 3 × 3 matrix with components (Bs)αβ = ρv,s,αβ/Ns for (α, β) ∈C6, and zero
+otherwise. Using the deformation convention of Section II A, we obtain
+Dsrij = ρF,sj −ρF,si + BT
+s rij
+at zero deformation. The first two terms arise from atomic displacements, whereas the third arises
+from homogeneous deformation.
+
+
+11
+Let Rs collect the 3Ns Cartesian coordinates. The directional derivative of an energy parameter
+derivative can equivalently be expressed as
+Ds
+∂Es
+∂θp⃓⃓⃓⃓⃓η=0
+= d
+dζ
+∂Es(Rs + ζρF,s, ζBs; θ)
+∂θp⃓⃓⃓⃓⃓
+ζ=0
+,
+(38)
+where the second argument specifies the homogeneous deformation of the atomic positions and cell
+vectors. These directional derivatives are evaluated analytically rather than by finite differences.
+For a trainable descriptor coefficient c of the form cIJ,X
+nk
+, the site energy depends on c through
+the scaled descriptor vector xi. The first parameter derivative follows from the chain rule,
+∂Ui
+∂c = (∇xiUi)T ∂xi
+∂c .
+Applying Ds to this expression gives
+Ds
+∂Ui
+∂c = (Ds∇xiUi)T ∂xi
+∂c
++ (∇xiUi)TDs
+∂xi
+∂c .
+The first term involves the directional change in the network response, whereas the second involves
+the directional change in the descriptor sensitivity to c.
+Defining ˙xi = Dsxi and HUi = ∇2
+xiUi, the mixed derivative becomes
+Ds
+∂Ui
+∂c = (HUi ˙xi)T ∂xi
+∂c
++ (∇xiUi)TDs
+∂xi
+∂c .
+(39)
+This expression applies to the expansion coefficients in both the radial and angular channels.
+For the single-hidden-layer network defined in Eqs. (8) and (9), the network response is
+∇xiUi =
+Nneu
+∑︂
+µ=1
+w(1),I
+µ
+[︂
+1 −(ai
+µ)2
+]︂
+w(0),I
+µ
+,
+where w(0),I
+µ
+is the column vector of input weights associated with hidden neuron µ. Differentiating
+this response along ˙xi gives
+HUi ˙xi = −2
+Nneu
+∑︂
+µ=1
+w(1),I
+µ
+ai
+µ
+[︂
+1 −(ai
+µ)2
+]︂
+× w(0),I
+µ
+[︂
+(w(0),I
+µ
+)T ˙xi
+]︂
+.
+
+
+12
+The Hessian–vector product can therefore be evaluated without explicitly constructing the descriptor-
+space Hessian.
+For a neural-network parameter, the scaled descriptor vector is independent of that parameter.
+The corresponding first and mixed derivatives are obtained by differentiating the network output
+and its response along the same geometric direction.
+These derivatives provide the local-energy contribution in Eq. (37). The same derivation applies
+to the raw charge output by replacing Ui with ˆ︁qi, providing the charge parameter derivatives and
+their directional derivatives required for qNEP.
+4.
+Electrostatic-Energy and Charge Gradients
+For qNEP, the gradient additionally contains contributions from the electrostatic energy and
+the raw total-charge constraint. For configuration s, the quantities to be evaluated are
+Gel,Q
+s
+= ρe,s
+Ns
+∇θE(m)
+el
+−∇θ(DsE(m)
+el
+)
++ ∇θLQ,s,
+(40)
+where LQ,s denotes the contribution of configuration s to Eq. (29), and all terms are evaluated at
+zero deformation.
+The real-space, reciprocal-space, and self-energy contributions defined in Section II B are
+quadratic functions of the projected charges at fixed geometry.
+The electrostatic energy can
+therefore be written as
+E(m)
+el
+= 1
+2qTKmq,
+(41)
+where Km is the symmetric electrostatic Hessian with respect to the projected charges treated as
+independent variables. It depends on the geometry and the electrostatic mode.
+Differentiation with respect to the projected charges gives
+∇qE(m)
+el
+= Kmq.
+Using the symmetric projection q = P ˆ︁q, the derivative with respect to the raw charges becomes
+ψq ≡∇ˆ︁qE(m)
+el
+= PKmq.
+(42)
+The corresponding Hessian with respect to the raw charges is PKmP.
+
+
+13
+The energy and total-charge losses can now be differentiated through the raw charge output.
+Holding the site-energy output fixed, their combined sensitivity to the raw charges is
+∇ˆ︁q(LE + LQ) = ρe,s
+Ns
+ψq
++ 2λQw2
+s( ˆ︁Qs −Qref
+s )
+|B|N2s
+1Ns.
+(43)
+Contracting this sensitivity with JT
+ˆ︁q gives the first and third terms in Eq. (40).
+The remaining force and virial contribution requires the parameter derivative of DsE(m)
+el
+. Apply-
+ing Ds to Eq. (41) gives
+DsE(m)
+el
+= 1
+2qT(DsKm)q
++ (Dsq)TKmq.
+The first term describes the directional change in the electrostatic interactions at fixed charges,
+whereas the second describes the contribution from the directional change in the projected charges.
+For compactness, we define KDs = DsKm and uDs = Dsq = PDsˆ︁q. Since Km and KDs are
+independent of the trainable parameters at fixed geometry and fixed loss sensitivities, differentiation
+with respect to θ gives
+−∇θ(DsE(m)
+el
+) = −JT
+ˆ︁q P
+(︁
+KDsq + KmuDs
+)︁
+−JT
+Dsˆ︁qψq.
+(44)
+The first contraction propagates the directional changes in the electrostatic interactions and projected
+charges through the raw charge output. The second propagates through the directional derivative
+of the raw charge output.
+The charge-output derivatives and their directional derivatives are evaluated using the procedure
+described in Section II C 3. Only the actions of Km and KDs on charge vectors are required, rather
+than explicit construction of these matrices. The same formulation applies to all three qNEP modes
+through the mode-dependent electrostatic operator Km.
+5.
+Born Effective Charge Gradients
+The remaining contribution to the qNEP loss gradient arises from the BEC loss. According to
+Eq. (25), the BEC tensors depend on the projected charges, the local raw-charge derivatives ge,
+and the dielectric scale γ. For a labeled configuration s, let LZ,s denote its contribution to Eq. (30).
+
+
+14
+Applying the chain rule to these intermediate quantities gives
+∇θLZ,s = JT
+ˆ︁q ∇ˆ︁qLZ,s⃓⃓⃓diag
++
+∑︂
+e
+JT
+ge∇geLZ,s
++ ∂LZ,s
+∂γ ∇θγ.
+(45)
+The first term represents the dependence through the diagonal charge contribution, the second
+through the local charge derivatives, and the third through the dielectric scale.
+To evaluate these contributions, we first differentiate the BEC loss with respect to the predicted
+BEC tensors. From Eq. (30), we obtain
+∂LZ,s
+∂Zi
+= 2λZw2
+s
+9|BZ|Ns
+∆Zi,
+where the configuration index s is omitted from the atomic quantities for clarity. We denote this
+sensitivity by RZ
+i = ∂LZ,s/∂Zi.
+The diagonal contribution to the BEC tensor is γqiI3. Its derivative with respect to the projected
+charge qi gives
+∂LZ,s
+∂qi⃓⃓⃓⃓
+diag
+= γ tr RZ
+i .
+Propagating this sensitivity through the charge-neutrality projection gives
+∇ˆ︁qLZ,s⃓⃓⃓diag
+= γP
+[︁
+tr RZ
+i
+]︁Ns
+i=1,
+(46)
+where the bracketed vector contains one matrix trace per atom.
+For the local charge-derivative contribution, each directed neighbor pair e = (ie, je) contributes
+γre ⊗ge/2 and −γre ⊗ge/2 to the BEC tensors of its two endpoints, respectively. Differentiating
+these contributions with respect to ge gives
+∇geLZ,s = γ
+2
+(︁
+RZ
+ie −RZ
+je
+)︁Tre.
+(47)
+Because ge = ∇re ˆ︁qie, its parameter derivative involves mixed derivatives of the raw charge output
+with respect to the relative displacement and model parameters. The contraction with ∇geLZ,s can
+therefore be evaluated using the same local mixed-derivative procedure described in Section II C 3.
+Unlike the diagonal contribution, this term does not require an additional charge-neutrality projec-
+tion.
+Finally, differentiating Zi = γZ(0)
+i
+with respect to the dielectric scale gives
+∂LZ,s
+∂γ
+=
+Ns
+∑︂
+i=1
+⟨RZ
+i , Z(0)
+i ⟩F,
+(48)
+
+
+15
+where ⟨·, ·⟩F denotes the Frobenius inner product.
+Substituting these three sensitivities into Eq. (45) completes the evaluation of the BEC loss
+gradient.
+Combining the local-energy, electrostatic, total-charge, and BEC contributions, the complete
+mini-batch gradient for qNEP is
+∇θLB =
+∑︂
+s∈B
+(︂
+Gloc
+s
++ Gel,Q
+s
+)︂
++
+∑︂
+s∈BZ
+∇θLZ,s.
+(49)
+For NEP, only the local-energy contribution is retained. The contributions from the site-energy
+and charge outputs are accumulated for the shared hidden-layer and descriptor parameters. These
+analytical contractions provide the complete mini-batch gradients for NEP and all three qNEP
+modes without explicitly constructing the full prediction Jacobians.
+D.
+Parameter Optimization with AdamW
+At update t, AdamW uses the gradient of the mini-batch loss in Eq. (32), evaluated at the
+current parameter vector θt−1 [22]. Let gt denote the gradient supplied to the optimizer after any
+norm clipping. The first- and second-moment estimates are initialized as m0 = v0 = 0 and updated
+as
+mt = β1mt−1 + (1 −β1)gt,
+(50)
+vt = β2vt−1 + (1 −β2)g⊙2
+t .
+(51)
+The bias-corrected estimates are
+ˆ︂
+mt =
+mt
+1 −βt
+1
+,
+(52)
+ˆ︁vt =
+vt
+1 −βt
+2
+.
+(53)
+With learning rate ηt and weight-decay coefficient d, the parameter update is
+θt = (1 −ηtd)θt−1 −ηt
+ˆ︂
+mt
+√
+ˆ︁vt + ϵ.
+(54)
+The square, square root, and division are applied componentwise. The default moment coefficients
+are β1 = 0.9 and β2 = 0.999, and ϵ = 10−8 stabilizes the denominator. The factor 1 −ηtd applies
+weight decay directly to the parameters, independently of the moment estimates.
+By default, WPT maintains an exponential moving average of the model parameters with a
+decay coefficient of τ = 0.99. Starting from ˜︁θ0 = θ0, the average is updated as
+˜︁θt = τ ˜︁θt−1 + (1 −τ)θt.
+(55)
+
+
+16
+The epoch evaluation uses the averaged parameters. For the parameter vector being evaluated,
+the global energy bias b(1) is calibrated separately. Since Eq. (9) contains −b(1) for each atom,
+increasing b(1) by the weighted mean per-atom energy residual centers the residuals under the
+weights w2
+smE
+s .
+E.
+GPU Implementation of WPT
+Figure 1(a) shows how WPT carries out a training update on a single GPU. The forward kernels
+evaluate the radial and angular descriptors and use them to compute site energies. In qNEP, the
+network also predicts the raw charges, which are projected before evaluating the electrostatic energy.
+The energy, force, virial, and charge-response predictions are compared with the available reference
+labels to obtain the loss sensitivities in Eq. (32).
+The gradient kernels use these sensitivities and the intermediates from the forward calculation
+to accumulate derivatives directly with respect to the fitted parameters. The parameters, gradients,
+and AdamW moments reside on the GPU, and device workspaces are reused across batches. If
+one update is computed over several smaller batches, each loss-term gradient is weighted by the
+smaller batch’s share of the corresponding normalization count. For the force term, this is the
+fraction of Cartesian force components represented by that smaller batch. AdamW then updates
+the parameters using the accumulated gradient.
+At the end of each epoch, WPT evaluates the training set, computes error statistics for each batch
+on the GPU, and combines them to obtain the training metrics. WPT exports trained potentials
+in a GPUMD-compatible format for prediction and MD. Figure 1(b–e) shows training times and
+training-set root mean square errors (RMSEs) for the original NEP89 dataset. Figure 1(f–i) shows
+the wall times and liquid-water RDFs for the best checkpoint from the batch-512 run.
+III.
+TRAINING EFFICIENCY AND FITTING ACCURACY
+A.
+Effects of Batch Size and Weight Decay
+We examine how batch size and AdamW weight decay affect training time and generalization
+by fitting NEP to MB-pol water [24–26]. All runs use the same model architecture and disjoint
+training and test sets of 1,250 and 103,352 configurations, respectively.
+The radial and angular cutoff radii are 6 and 4 Å, the maximum descriptor orders are 9 and
+7, and the basis expansion orders are 12 and 8, respectively. The angular representation includes
+
+
+17
+30
+60
+120
+180
+min
+(b)
+1 hour
+Training time
+48
+52
+56
+60
+64
+meV/atom
+(c)
+NEP89
+Energy RMSE
+64
+128
+256
+512
+1024
+2048
+370
+380
+390
+400
+410
+420
+meV/Å
+(d)
+NEP89
+Force RMSE
+64
+128
+256
+512
+1024
+2048
+95
+100
+105
+110
+115
+120
+meV/atom
+(e)
+NEP89
+Virial RMSE
+0
+10
+20
+30
+40
+Time (min)
+PIMD
+CMD
+Train
+(f)
+100 epochs
+37.56
+400 ps
+8.02
+30 ps
+15.20
+Wall time on a single RTX 5090
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+gOO(r)
+(g)
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+4
+gOH(r)
+(h)
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+4
+gHH(r)
+(i)
+(a)
+Reference data
+E, F, V
+Charge / BEC*
+WPT
+NEP
+qNEP
+Descriptors + ANN
+E, F, V, …
+Loss
+Analytical gradients
+AdamW update
+Mini-batches  ·  CUDA
+Trained NEP / qNEP
+GPUMD + WPE
+Molecular dynamics
+Training batch size
+Experiment
+NEP89-B512, CMD
+NEP89-B512, PIMD
+FIG. 1. Single-GPU WPT workflow and application to the original NEP89 dataset. (a) Mini-batch training
+for NEP and qNEP, from reference labels to analytical gradients and AdamW updates. The asterisk marks
+charge and BEC information used for qNEP when available. (b) Training wall times for six 100-epoch runs
+on the original NEP89 dataset. (c–e) Training-set energy, force, and virial RMSEs for the best checkpoints.
+Dashed lines mark 60 min in (b) and the NEP89 reference RMSEs in (c–e). The red star marks the batch-512
+run, whose best checkpoint is denoted NEP89-B512. (f) Wall times for training and for CMD and PIMD with
+NEP89-B512 on a single RTX 5090. (g–i) O-O, O-H, and H-H RDFs from the same simulations, compared
+with the experimental reference [23].
+
+
+18
+three-body terms up to ℓ3b
+max = 4 and the four-body invariant q222. Each element has a network
+with 60 hidden neurons. On an RTX 5090, we train all 63 combinations of nine batch sizes from 1
+to 256 in powers of two and seven weight-decay coefficients of 0, 10−4, 10−3, 2 × 10−3, 3 × 10−3,
+3.5 × 10−3, and 5 × 10−3. One candidate, reported as 3.5 × 10−3, is obtained by squaring GPUMD’s
+default L2 regularization coefficient for this model [16]. Each run follows a two-stage schedule with
+400 planned epochs per stage. The first stage starts at a learning rate of 0.01 and uses loss weights
+of 1 for forces and 0.01 for energy. The second stage starts at 0.001 and increases the relative
+emphasis on energy, with loss weights of 0.05 for forces and 1 for energy. The virial loss has zero
+weight in both stages. This benchmark and the multi-system fits below use a plateau scheduler
+with a reduction factor of 0.7 and a patience of 15 epochs.
+To assess whether weight decay mitigates overfitting, we compare the training and test errors
+across the grid of settings.
+Alongside the RMSEs, we compute two statistics on each set to
+characterize large force errors. The first is the sum of absolute errors over Cartesian force components
+whose absolute errors exceed 1 eV/Å, and the second is the maximum absolute error over all force
+components. To track how weight decay affects the magnitude of the fitted parameters, we also
+compute the root mean square (RMS) of 7,048 model parameters, excluding the global output bias,
+descriptor scaling factors, and elemental reference energy coefficients.
+At fixed weight decay, increasing the batch size beyond 4 raises the test-set force RMSE, and the
+time savings diminish at larger batch sizes, as shown in Figure 2(a, c). At a weight decay of 10−4,
+increasing the batch size from 4 to 16 reduces training time from 22.2 to 8.5 min and raises the
+test-set force RMSE from 37.9 to 42.0 meV/Å. Batch sizes of 128 and 256 both take approximately
+5.1 min, with test-set force RMSEs of 57.8 and 66.0 meV/Å, respectively. At a fixed batch size of 4,
+increasing the weight decay from 10−4 to 2 × 10−3 reduces the parameter RMS from 2.6 to 1.1. As
+shown in Figure 2(a, b, e, h, i), the sum of absolute force errors above the threshold increases from
+42.9 to 205.7 eV/Å on the training set and decreases from 122.0 to 50.2 eV/Å on the test set, even
+as the test-set force RMSE and maximum absolute error increase.
+The six settings in the upper-left corner, with batch sizes of 1, 2, and 4 and weight decays of 0
+and 10−4, illustrate how low training errors and relatively low test-set RMSEs can coexist with
+large individual test errors. At batch size 1 with zero weight decay, for example, the test-set force
+RMSE is 41.2 meV/Å, and the largest absolute force error reaches 16.5 eV/Å. Such large errors
+occur in only a small fraction of the force components and can therefore be obscured by the RMSE
+over the full test set. Their occurrence alongside low training errors is consistent with overfitting
+under weak regularization. Within the red boxes, the test-set sum above the threshold ranges from
+
+
+19
+1
+2
+4
+8
+16
+32
+64
+128
+256
+Training batch size
+41.2 40.5 43.5 45.2 49.0 50.8 57.4
+38.6 38.8 39.6 40.7 42.5 43.3 46.7
+38.0 37.9 39.4 40.7 41.8 42.3 44.5
+39.8 39.7 40.5 41.7 42.9 43.5 45.3
+41.9 42.0 42.9 43.6 44.5 45.0 46.6
+45.7 45.8 46.5 47.2 47.9 48.2 49.4
+49.3 49.4 49.8 50.3 50.8 51.0 52.2
+57.7 57.8 58.3 58.9 59.4 59.6 60.1
+66.0 66.0 66.0 66.1 66.1 66.3 66.5
+F RMSE (test, meV/Å)
+35
+40
+50
+60
+70
+4.0
+3.8
+1.9
+1.4
+1.0
+0.8
+0.7
+3.7
+3.2
+1.9
+1.2
+1.1
+1.2
+1.1
+2.7
+2.6
+1.7
+1.1
+0.9
+1.0
+0.7
+1.7
+1.6
+1.2
+1.0
+0.9
+0.9
+0.9
+1.1
+1.1
+0.9
+0.9
+0.9
+0.9
+1.0
+0.8
+0.8
+0.8
+0.7
+0.8
+0.8
+0.8
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+0.5
+0.5
+0.5
+0.5
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+0.6
+Parameter RMS
+0
+1
+2
+3
+4
+39.5 41.1 41.6 42.0 39.7 40.9 40.4
+36.3 35.2 36.9 35.6 36.5 27.8 28.2
+21.8 22.2 22.5 23.1 21.8 23.0 21.1
+12.9 12.7 14.2 12.8 13.3 13.1 13.1
+8.3
+8.5
+8.8
+8.4
+8.8
+8.5
+8.6
+6.8
+7.1
+7.0
+6.7
+6.9
+7.1
+6.7
+5.8
+5.8
+5.9
+5.8
+5.8
+5.6
+5.9
+5.3
+5.1
+5.3
+5.4
+5.3
+5.1
+5.3
+5.3
+5.1
+5.1
+5.2
+5.3
+5.1
+5.1
+Training time (min)
+4
+8
+15
+30
+60
+1
+2
+4
+8
+16
+32
+64
+128
+256
+Training batch size
+1.1
+1.4
+2.7
+1.7
+1.9
+2.4
+5.8
+1.4
+1.4
+1.7
+1.5
+1.9
+2.6
+3.2
+1.2
+1.2
+1.5
+1.8
+2.0
+2.1
+2.4
+1.6
+1.5
+1.8
+2.0
+2.2
+2.4
+2.8
+2.0
+2.0
+2.2
+2.4
+2.5
+2.6
+2.7
+2.7
+2.7
+2.8
+3.0
+3.2
+3.2
+3.4
+3.2
+3.2
+3.3
+3.4
+3.5
+3.5
+3.8
+4.0
+4.0
+4.1
+4.2
+4.3
+4.3
+4.4
+4.9
+4.9
+4.9
+4.9
+5.1
+5.0
+5.1
+E RMSE (train, meV/atom)
+1
+2
+3
+4
+5
+6
+0.8
+0.7
+1.9
+2.8
+3.7
+4.3
+7.1
+0.3
+0.4
+0.5
+1.3
+2.7
+2.9
+4.0
+0.5
+0.4
+1.1
+2.1
+2.5
+2.5
+3.7
+1.3
+1.3
+1.7
+2.4
+2.7
+2.9
+3.9
+2.0
+2.0
+2.4
+2.8
+3.2
+3.4
+3.8
+3.4
+3.4
+3.7
+4.0
+4.3
+4.4
+4.7
+4.6
+4.6
+4.9
+5.1
+5.4
+5.5
+6.3
+6.4
+6.5
+6.7
+7.0
+7.3
+7.5
+7.8
+10.2 10.1 10.5 10.7 10.8 10.7 10.9
+∑|ΔF| (train, 10
+2
+ eV/Å)
+0.3
+1
+3
+10
+20
+2.8
+3.3
+7.3
+7.9
+7.8
+7.8
+8.0
+2.0
+2.1
+2.8
+5.0
+7.9
+7.9
+7.9
+2.2
+1.8
+3.4
+7.8
+7.9
+7.8
+7.9
+7.8
+7.9
+7.6
+7.5
+7.6
+7.7
+7.8
+7.5
+7.5
+7.5
+7.6
+7.7
+7.7
+7.8
+7.6
+7.6
+7.6
+7.6
+7.7
+7.7
+7.8
+7.7
+7.7
+7.6
+7.6
+7.6
+7.6
+7.7
+7.6
+7.6
+7.6
+7.6
+7.6
+7.6
+7.6
+7.5
+7.5
+7.5
+7.5
+7.5
+7.5
+7.5
+max|ΔF| (train, eV/Å)
+1.5
+3
+6
+12
+18
+0 0.1 1
+2
+3 3.5 5
+Weight decay (×10
+−3
+)
+1
+2
+4
+8
+16
+32
+64
+128
+256
+Training batch size
+1.1
+1.5
+2.8
+1.6
+1.7
+2.0
+5.1
+1.2
+1.3
+1.6
+1.5
+1.6
+2.3
+2.5
+1.2
+1.2
+1.4
+1.6
+1.7
+1.8
+2.1
+1.4
+1.3
+1.6
+1.8
+2.0
+2.1
+2.3
+1.8
+1.8
+1.9
+2.0
+2.1
+2.1
+2.2
+2.2
+2.2
+2.3
+2.3
+2.4
+2.4
+2.4
+2.3
+2.3
+2.3
+2.4
+2.4
+2.4
+2.5
+2.6
+2.6
+2.7
+2.7
+2.8
+2.8
+2.8
+2.9
+2.9
+3.0
+3.0
+3.0
+3.0
+3.0
+E RMSE (test, meV/atom)
+1
+2
+3
+4
+5
+6
+0 0.1 1
+2
+3 3.5 5
+Weight decay (×10
+−3
+)
+2.3
+1.2
+0.5
+0.5
+0.8
+1.1
+3.4
+1.3
+1.7
+1.6
+1.0
+0.5
+0.5
+0.9
+1.6
+1.2
+0.7
+0.5
+0.5
+0.5
+0.8
+0.9
+0.9
+0.7
+0.5
+0.5
+0.5
+0.7
+0.7
+0.7
+0.6
+0.5
+0.5
+0.6
+0.8
+0.8
+0.8
+0.9
+1.1
+1.3
+1.4
+1.5
+1.5
+1.5
+1.6
+1.9
+2.2
+2.4
+3.4
+4.0
+4.1
+4.4
+4.8
+5.2
+5.4
+6.0
+14.3 14.2 15.1 16.0 16.2 15.9 16.7
+∑|ΔF| (test, 10
+2
+ eV/Å)
+0.3
+1
+3
+10
+20
+0 0.1 1
+2
+3 3.5 5
+Weight decay (×10
+−3
+)
+16.5 6.1
+4.4
+5.0
+5.0
+4.6
+4.6
+5.0
+8.8 15.8 4.8
+5.1
+5.0
+4.9
+4.0
+3.9
+4.0
+4.8
+5.1
+4.7
+4.7
+4.2
+4.0
+4.3
+4.7
+4.8
+4.8
+4.8
+4.8
+4.9
+4.8
+4.8
+4.8
+4.8
+4.8
+4.6
+4.6
+4.6
+4.6
+4.6
+4.6
+4.6
+4.7
+4.7
+4.7
+4.7
+4.7
+4.7
+4.7
+4.5
+4.5
+4.6
+4.6
+4.6
+4.6
+4.6
+4.8
+4.8
+4.8
+4.8
+4.8
+4.8
+4.8
+max|ΔF| (test, eV/Å)
+1.5
+3
+6
+12
+18
+(a)
+(b)
+(c)
+(d)
+(e)
+(f)
+(g)
+(h)
+(i)
+FIG. 2. Effect of batch size and AdamW weight decay on NEP fitting for MB-pol water. Panels (a–c) show
+the test-set force RMSE, parameter RMS, and training time, respectively. Panels (d–f) show the training-set
+energy RMSE, the sum of absolute errors over force components with an absolute error above 1 eV/Å, and
+the maximum absolute force-component error, respectively. Panels (g–i) show the corresponding test-set
+metrics. The sums in (e, h) are given in units of 102 eV/Å. Red boxes highlight batch sizes of 4, 8, and 16
+and weight-decay coefficients of 2 × 10−3, 3 × 10−3, and 3.5 × 10−3.
+45.4 to 57.0 eV/Å, and the maximum absolute error ranges from 4.7 to 5.1 eV/Å.
+To account for both the frequency and magnitude of large force errors, we use the sum of
+absolute force-component errors above 1 eV/Å as the model selection criterion. The model trained
+
+
+20
+with batch size 8 and weight decay 3 × 10−3 gives the lowest test-set sum above the threshold,
+with a training time of 13.3 min and a test-set force RMSE of 42.9 meV/Å. We use this model,
+denoted NEP-WPT, for the liquid-water simulations in Section V. The batch sizes in the red boxes
+correspond to approximately 80–310 parameter updates per epoch for this dataset.
+B.
+Training Across Materials and GPU Architectures
+Following the batch-size study on MB-pol water, we assess WPT on the 19 datasets listed in
+Table I. They span elemental solids, compounds, alloys, heterostructures, and liquids, and range
+from 124 configurations for PbTe to 9,615 for Pd-Cu-Ni-P. The water datasets include configurations
+labeled using density functional theory (DFT) with the strongly constrained and appropriately
+normed (SCAN) functional [27]. We fit a separate NEP4 potential to each dataset. Table II
+summarizes the model settings and fitting results shown in Figure 3(b, c). We use short runs to
+compare throughput and longer fits to assess the training time and accuracy attainable in practice.
+Because some of the original datasets contain overlapping training and test geometries, we use
+training-set RMSEs to assess fitting accuracy.
+We first measure throughput in single-stage, 100-epoch runs at six batch sizes from 4 to 128. Of
+the 114 RTX 5090 runs underlying Figure 3(a), 113 average less than 5 s per epoch and 100 average
+less than 1 s per epoch. To determine what fitting accuracy can be attained within a practical
+training time, we then run longer fits using the two-stage schedule of Section III A. We set the
+weight decay to 3 × 10−3 and choose batch sizes that typically give 50–500 parameter updates per
+epoch. When virials are fitted, their loss weights are 0.01 and 0.2 in the first and second stages,
+respectively. The other fits use a virial weight of zero. The 44 fits shown in Figure 3(b, c) all
+take less than one hour on a single RTX 5090, with a maximum training time of 46.3 min. Their
+median training-set RMSEs are 0.8 meV/atom for energy and 46.6 meV/Å for forces. For example,
+increasing the batch size from 32 to 128 for Pd-Cu-Ni-P reduces training time from 20.4 to 8.6 min,
+with nearly identical force RMSEs of 107.8 and 107.7 meV/Å, respectively.
+We repeat the 100-epoch benchmark on the RTX 3060 Ti and RTX 4090, comparing the three
+GPUs on the same 19 systems at all six batch sizes (Figure 4). At batch size 4, the RTX 3060 Ti
+achieves 72% of the mean throughput of the RTX 4090 and 82% of that of the RTX 5090. This
+relatively small gap is consistent with the limited parallel workload at small batch sizes. At batch
+size 128, the RTX 4090 and RTX 5090 achieve 2.2 and 2.4 times the mean throughput of the RTX
+3060 Ti, respectively. The LiH fit illustrates how the gap widens. The RTX 3060 Ti reaches 95%
+
+
+21
+TABLE I. Source datasets for the multi-system benchmark. Configuration and atom counts refer to the
+training sets.
+Material or system
+Material type
+Configurations
+Atoms
+References
+qH-C60
+Molecular solid
+152
+20,040
+[28]
+Silica
+Oxide
+2,348
+205,760
+[8, 29]
+CsPbBr3
+Halide perovskite
+1,200
+96,000
+[30]
+CsPbCl3
+Halide perovskite
+1,200
+96,000
+[30]
+CsPbI3
+Halide perovskite
+1,200
+96,000
+[30]
+Liquid water
+Liquid
+1,388
+532,992
+[31, 32]
+qH-C60
+Molecular solid
+240
+28,800
+[9]
+HKUST-1
+Metal-organic framework
+774
+120,744
+[33]
+MOF-5
+Metal-organic framework
+774
+82,044
+[33]
+ZIF-8
+Metal-organic framework
+774
+106,812
+[33]
+Pd-Cu-Ni-P
+Metallic alloy
+9,615
+736,798
+[34]
+β-Ga2O3
+Crystalline oxide
+1,000
+160,000
+[35]
+κ-Ga2O3
+Crystalline oxide
+999
+79,920
+[35]
+PbTe
+Compound semiconductor
+124
+26,784
+[36]
+Si
+Elemental semiconductor
+970
+62,080
+[36]
+MoSe2/WSe2
+Layered heterostructure
+150
+16,200
+[37]
+LiH
+Ionic solid
+447
+111,750
+[38]
+Liquid water
+Liquid
+601
+67,602
+[25]
+Cu-C
+Metal-carbon system
+1,498
+59,728
+[39]
+of the RTX 5090 throughput at batch size 4, and the RTX 5090 reaches 2.6 times the RTX 3060
+Ti throughput at batch size 128. At the two largest batch sizes tested, 64 and 128, the mean
+throughputs of the RTX 4090 and RTX 5090 differ by less than 7%.
+
+
+22
+100
+200
+500
+1k
+2k
+5k
+10k
+Number of training configurations
+50k
+200k
+1M
+3M
+Throughput (atom-epochs/s)
+1
+5
+20
+60
+0.1
+0.3
+1
+3
+10
+30
+Energy RMSE (meV/atom)
+1
+5
+20
+60
+10
+20
+50
+100
+200
+300
+Force RMSE (meV/Å)
+0.05
+0.2
+1
+5
+Time per epoch (s)
+100
+500
+2k
+10k
+Number of configurations
+Training time (min)
+(a)
+(b)
+(c)
+Batch 4
+Batch 8
+Batch 16
+Batch 32
+Batch 64
+Batch 128
+1 hour
+FIG. 3. Single-GPU training across materials systems on an RTX 5090. Panel (a) shows throughput in
+single-stage, 100-epoch runs versus training-set size, colored by time per epoch. At each batch size, the
+displayed throughput for the three CsPb-halide cases is their mean, and the displayed epoch time is derived
+from that mean and their common atom count. Panels (b, c) show the training-set energy and force RMSEs
+versus WPT training time for the 44 selected two-stage fits. Color indicates training-set size, marker shape
+indicates batch size, and the vertical line marks 60 min.
+
+
+23
+TABLE II. Fitting results by system on an RTX 5090. Each pair of values for the cutoff radius rc, maximum
+descriptor order nmax, and basis expansion order Nbas gives the radial and angular settings, respectively.
+Nneu is the number of hidden neurons per element. Energy and force RMSEs are evaluated on the training
+sets.
+Material or system
+Batch size
+rc
+nmax
+Nbas
+Nneu
+Time (min)
+Energy
+Force
+(Å)
+(meV/atom)
+(meV/Å)
+qH-C60
+4
+7/4
+10/8
+10/8
+50
+3.3
+7.1
+166.2
+Silica
+8, 16, 32
+6/4
+8/8
+8/8
+80
+6.3–18.2
+4.4–5.5
+150.7–155.0
+CsPbBr3
+4, 8, 16
+5/4
+8/4
+10/8
+50
+1.6–4.5
+0.7–0.8
+42.5–46.3
+CsPbCl3
+4, 8, 16
+5/4
+8/4
+10/8
+50
+1.7–5.1
+0.8–0.9
+54.6–57.4
+CsPbI3
+4, 8, 16
+5/4
+8/4
+10/8
+50
+1.5–4.3
+0.9
+47.0–47.5
+Liquid water
+4, 8, 16
+6/4
+9/7
+9/7
+100
+18.3–46.3
+1.2–1.3
+67.0–70.8
+qH-C60
+4
+4.2/3.7
+10/8
+10/8
+50
+2.8
+7.9
+184.1
+HKUST-1
+4, 8
+6/4
+12/8
+12/8
+80
+5.6–10.3
+0.5–0.6
+38.6–44.5
+MOF-5
+4, 8
+6/4
+12/8
+12/8
+80
+5.3–10.1
+0.6
+41.0–46.0
+ZIF-8
+4, 8
+6/3
+12/8
+12/8
+80
+6.7–12.4
+0.5–0.6
+39.3–43.1
+Pd-Cu-Ni-P
+32, 64, 128
+6/4
+8/8
+8/8
+50
+8.6–20.4
+6.0–6.1
+107.0–107.8
+β-Ga2O3
+4, 8, 16
+8/4
+8/8
+6/6
+50
+6.7–20.9
+0.3
+26.3–29.0
+κ-Ga2O3
+4, 8, 16
+8/4
+8/8
+6/6
+50
+5.8–19.0
+0.3
+25.4–27.5
+PbTe
+4
+8/4
+4/4
+12/12
+30
+0.9
+0.8
+40.8
+Si
+4, 8, 16
+5/5
+8/8
+6/6
+50
+3.6–9.5
+0.6
+26.6–27.0
+MoSe2/WSe2
+4
+5/5
+8/8
+12/8
+50
+1.3
+0.2
+19.1
+LiH
+4, 8
+5/5
+8/8
+6/6
+30
+7.2–12.4
+0.1
+8.0–8.3
+Liquid water
+4, 8
+6/4
+9/7
+12/8
+60
+11.4–19.6
+4.4–4.7
+139.0–143.6
+Cu-C
+4, 8, 16
+6/4
+8/8
+12/12
+50
+8.1–25.0
+17.2–27.7
+252.2–266.7
+
+
+24
+4
+8
+16
+32
+64
+128
+Batch size
+0
+5
+10
+15
+20
+Relative throughput
+RTX 3060 Ti
+RTX 4090
+RTX 5090
+FIG. 4. Relative throughput of 100-epoch runs for the 19 systems evaluated on all three GPUs. Bars show
+the mean throughput across systems, normalized by the RTX 3060 Ti mean at batch size 4 (1.2 × 105 atom-
+epoch/s). Whiskers indicate the minimum and maximum across systems in each group.
+C.
+Training qNEP Models on the SCAN Water Dataset
+To extend the benchmarks to potentials with explicit electrostatics, we train all three qNEP
+modes described in Section II B on the published SCAN water dataset [13, 40]. The dataset contains
+1,388 training and 500 validation configurations, of which 164 and 30, respectively, have BEC
+labels. The three modes share the same local model, with radial and angular cutoffs of 6 and 4 Å,
+maximum descriptor orders of 4 and basis expansion orders of 8 for both channels, and 30 hidden
+neurons per element. The angular descriptors include three-body terms up to ℓ3b
+max = 4 and the
+four-body invariant q222. We use a batch size of 8 and the two-stage schedule of Section III A, with
+400 planned epochs per stage, the same energy and force loss weights, and an AdamW weight decay
+of 3 × 10−3. Following a sweep of the virial and BEC loss weights, we use the same weights across
+all three modes. The virial weight increases from 0.01 in the first stage to 0.05 in the second, and
+the total-charge and BEC weights remain fixed at 0.1 and 0.05, respectively.
+All three modes train in 27.0–27.9 min on a single RTX 5090 (Table III). Among the WPT
+fits, qNEP2 gives the lowest validation RMSEs for forces, virials, and stresses. Compared with
+the published SNES qNEP2 fit, WPT qNEP2 reduces the force RMSE from 70.3 to 62.3 meV/Å
+and the stress RMSE from 204.5 to 110.6 MPa. The energy RMSE increases slightly, from 0.8 to
+0.9 meV/atom. Across all 194 BEC-labeled configurations, WPT qNEP2 gives the lowest BEC
+RMSEs among the three WPT fits, with values of 36.3 × 10−3 e for H and 57.2 × 10−3 e for O. The
+
+
+25
+TABLE III. Fitting accuracy and training times for SCAN water. Energy, force, virial, and stress RMSEs are
+evaluated on the 500 validation configurations. For the WPT models, BEC RMSEs are computed over all
+194 labeled configurations across the training and validation sets. The SNES results are taken from Ref. [13].
+WPT training times are measured on a single RTX 5090.
+Model
+Energy
+Force
+Virial
+Stress
+BEC (H)
+BEC (O)
+Time
+(meV/atom)
+(meV/Å)
+(meV/atom)
+(MPa)
+(10−3 e)
+(10−3 e)
+(min)
+SNES NEP
+1.1
+81.1
+7.2
+219.1
+—
+—
+—
+SNES qNEP1
+0.9
+72.8
+6.4
+179.2
+42.0
+61.0
+—
+SNES qNEP2
+0.8
+70.3
+6.3
+204.5
+39.0
+60.0
+—
+WPT qNEP1
+1.1
+72.9
+4.9
+149.5
+44.8
+66.4
+27.9
+WPT qNEP2
+0.9
+62.3
+3.7
+110.6
+36.3
+57.2
+27.1
+WPT qNEP3
+0.9
+66.6
+3.9
+119.2
+44.2
+62.1
+27.0
+corresponding published SNES qNEP2 values are 39.0 × 10−3 e and 60.0 × 10−3 e, respectively.
+
+
+26
+D.
+Single-GPU Training on the Original NEP89 Dataset
+The preceding benchmarks fit separate potentials to individual systems. We now use WPT to
+train a single universal potential on the publicly released NEP89 dataset, which contains 537,641
+configurations and approximately 18 million atoms [41]. We use the same model architecture and
+descriptor hyperparameters as the original NEP89 model [4]. On a single RTX 5090, we train for
+100 epochs in two stages of 50 epochs each, using batch sizes of 64, 128, 256, 512, 1024, and 2048.
+Both stages use a weight-decay coefficient of 3 × 10−3.
+TABLE IV. Training times on a single RTX 5090 and training-set RMSEs for the best checkpoints of the
+100-epoch runs on the original NEP89 dataset. The last row gives the NEP89 reference RMSEs [4].
+Batch size
+Time (min)
+Energy (meV/atom)
+Force (meV/Å)
+Virial (meV/atom)
+64
+181.7
+59.0
+406.7
+108.9
+128
+102.4
+51.7
+385.3
+98.9
+256
+60.1
+48.5
+375.9
+94.8
+512
+37.6
+48.4
+375.1
+95.4
+1024
+29.4
+52.0
+386.0
+100.7
+2048
+29.4
+62.3
+416.7
+116.7
+NEP89 reference
+—
+58.1
+401.6
+100.4
+As shown in Table IV and Figure 1(b), the runs at batch sizes of 512, 1024, and 2048 complete
+training within one hour. Of these three runs, the batch-512 run takes 37.6 min and yields the
+lowest energy, force, and virial RMSEs. Its best checkpoint, NEP89-B512, is marked by a red star
+in Figure 1(b–e). The RMSEs are 48.4 meV/atom, 375.1 meV/Å, and 95.4 meV/atom, respectively,
+all below the corresponding NEP89 reference values. Increasing the batch size from 256 to 512
+reduces the training time from 60.1 to 37.6 min with little change in fitting accuracy.
+IV.
+DEVELOPMENT AND BENCHMARKING OF NEP89-WPT
+A.
+Dataset Expansion and Model Training
+Although the original NEP89 model defines 89 element types, its publicly released training
+dataset contains no Ne or Ar atoms. Following the descriptor-space sampling strategy used for
+NEP89 [4], we select 74,485 configurations from OMat24 [6] to add Ne and Ar and improve the
+representation of sparsely sampled chemical environments. The expanded training set contains
+
+
+27
+approximately 0.6M configurations and covers 89 elements. It retains the heterogeneous reference
+methods of NEP89, including inorganic calculations with the Perdew-Burke-Ernzerhof (PBE)
+functional [42] and D3 dispersion with Becke-Johnson (BJ) damping [43, 44], ωB97M-D3(BJ) for
+SPICE [45, 46], BLYP-D3(0) for ANI-1xnr [47–49], and MB-pol for water [4, 24]. The reference
+labels therefore include van der Waals contributions where these are part of the underlying method.
+NEP89-WPT uses radial and angular cutoffs of 6 and 5 Å, respectively. We set both maximum
+descriptor orders to eight and include the four additional four-body invariants q112, q123, q233, and
+q134. We then use the two-stage WPT workflow described in Section III D to train NEP89-WPT in
+a longer run.
+0.0
+0.5
+1.0
+Coverage fraction
+1
+2
+3
+4
+5
+6
+7
+8
+Number of elements
+89
+3,473
+84,468
+478,236
+5,269
+520
+45
+3
+(b)
+OMat24
+NEP89
+Add
+−15 −10
+−5
+0
+Reference energy
+(eV/atom)
+−15
+−10
+−5
+0
+NEP89-WPT
+meV/atom
+(c)
+R
+2
+ 0.99984
+RMSE 28.9
+MAE 19.8
+10
+0
+10
+4
+Density
+−50
+0
+50
+Reference force
+(eV/Å)
+−50
+0
+50
+meV/Å
+(d)
+R
+2
+ 0.96998
+RMSE 283.0
+MAE 175.2
+10
+0
+10
+7
+Density
+−6
+0
+6
+Reference virial
+(eV/atom)
+−6
+0
+6
+meV/atom
+(e)
+R
+2
+ 0.98916
+RMSE 64.6
+MAE 42.1
+10
+0
+10
+6
+Density
+1
+10
+20
+30
+40
+50
+60
+70
+80
+90 94
+Atomic number
+10
+2
+10
+3
+10
+4
+10
+5
+10
+6
+10
+7
+Number of atoms
+(a)
+NEP89
+Add
+FIG. 5. Coverage and training-set parity for the NEP89 dataset expansion. (a) Atom counts by element in
+the original and expanded training sets, ordered by atomic number. (b) Fraction of OMat24 chemical systems
+covered by the original NEP89 and final expanded training sets, grouped by the number of elements per
+system. Blue indicates original coverage and orange indicates the gain from expansion. Dashed outlines and
+adjacent counts indicate the total number of OMat24 systems in each group. (c–e) NEP89-WPT predictions
+versus reference energies, force components, and virial components for the expanded training set. The
+reported statistics include all eligible entries, including those outside the displayed ranges.
+As shown in Figure 5(a), the added configurations increase the representation of several elements
+that were sparsely sampled in the original training set and extend its elemental coverage from 87
+
+
+28
+to 89. Figure 5(b) shows how the added configurations broaden coverage of the chemical systems
+represented in OMat24. The parity plots in Figure 5(c–e) give energy, force, and virial RMSEs of
+28.9 meV/atom, 283.0 meV/Å, and 64.6 meV/atom, respectively, for NEP89-WPT on the expanded
+training set.
+B.
+Performance on Matbench Discovery
+To assess how well this fit transfers to materials discovery and simulation tasks, we evaluate
+NEP89-WPT on Matbench Discovery [50, 51]. The combined performance score (CPS) summarizes
+crystal-stability classification, geometry relaxation, and lattice thermal conductivity [52]. The
+combined molecular dynamics score (CMDS) assesses trajectory fidelity and runtime, and the
+combined diatomics score (CDS) assesses diatomic energy and force curves and runtime. NEP89-
+WPT predictions include dispersion contributions. To compare with the PBE-based reference
+energies for crystal stability on the Wang-Botti-Marques (WBM) dataset [53], we subtract the
+D3(BJ) dispersion term evaluated with PBE parameters from the predicted energies. We then
+fit element-wise energy offsets by ordinary least squares against the Materials Project reference
+energies (release 2022.10.28) [54]. The dispersion correction uses a pair cutoff of 12 Å and a
+coordination-number cutoff of 6 Å. For the MD benchmark, we use Wisevolve Potential Engine
+(WPE) [55] on a single RTX 5090 with the same D3(BJ) subtraction. The benchmark uses eight
+systems from the Dyna-Mat reference trajectories [56], with a rollout duration of 20 ps per system.
+NEP89-WPT has approximately 1.9 million parameters and achieves a CPS of 0.579 (Figure 6(a)).
+Among the models in Figure 6(b), NEP89-WPT has the highest CMDS (0.825) and the shortest
+reported rollout wall time (6.8 min). It achieves a CDS of 0.609 and completes the diatomics
+benchmark on a central processing unit (CPU) in 19.5 s, as shown in Figure 6(c).
+
+
+29
+10
+5
+10
+6
+10
+7
+10
+8
+Training configurations
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+CPS
+(a)
+2M
+10M
+50M
+200M
+10
+3
+10
+4
+10
+5
+twall (s)
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+CMDS
+(b)
+10
+1
+10
+2
+10
+3
+twall (s)
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+CDS
+(c)
+NEP89-WPT
+DPA-4.1C-Air
+DPA-4.1-Air
+MACE-MP-0
+MACE-MPA-0
+NequIP-MP-L
+NequIP-OAM-L
+NequIP-OAM-XL
+EqV3-MP
+EqV3-OAM
+ORB v3
+ORB v2 MPtrj
+CHGNet
+M3GNet
+eqV2 S DeNS
+MatterSim 5M
+GRACE-2L-OAM-L
+eSEN-30M-OAM
+HyFF Mat-Flash
+HyFF Mat-Pro
+ILMlip-XL
+Allegro-OAM-L
+MACE-SOYO-OAM
+DPA-4.1-Max-PFT
+TECE-RRA-1.0
+FIG. 6. NEP89-WPT on Matbench Discovery. (a) Combined performance score (CPS) versus reported
+training-set size, with marker size indicating parameter count. (b) Combined molecular dynamics score
+(CMDS) versus rollout wall time. (c) Combined diatomics score (CDS) versus wall time for the diatomics
+task. The dashed steps trace successive score records in order of decreasing wall time. Table V lists the
+hardware used for the MD benchmark.
+TABLE V. Hardware and model references for the MD benchmark in Figure 6(b). Hardware for comparison
+models is taken from the Matbench Discovery records.
+Hardware
+Model
+A100-SXM4-40GB
+DPA-4.1-Air, DPA-4.1-Max-PFT [57]; DPA-4.1C-Air [58]; NequIP-MP-L,
+NequIP-OAM-L, NequIP-OAM-XL, Allegro-OAM-L [59]; eSEN-30M-OAM [60];
+eqV2 S DeNS [6]; MatterSim 5M [3]; HyFF Mat-Pro, HyFF Mat-Flash [61];
+ILMlip-XL [62]; MACE-SOYO-OAM [63]; TECE-RRA-1.0 [64]
+A100-SXM4-80GB
+EqV3-MP, EqV3-OAM [65]
+A100-PCIE-40GB
+GRACE-2L-OAM-L [66]; M3GNet [67]
+AMD Instinct MI300A
+MACE-MP-0, MACE-MPA-0 [2]; ORB v3 [68]; ORB v2 MPtrj [69]; CHGNet [5]
+RTX 5090
+NEP89-WPT
+V.
+MOLECULAR DYNAMICS SIMULATIONS OF LIQUID WATER
+To complement the Matbench Discovery evaluation, we use liquid water to assess the stability
+and structural accuracy of MD simulations with WPT-trained potentials. We first examine NEP89-
+
+
+30
+B512, trained on the original NEP89 dataset in Section III D, and then compare the water-specific
+NEP-WPT from Section III A with NEP89-WPT from Section IV.
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+gOO(r)
+(a)
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+4
+gOH(r)
+(b)
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+4
+gHH(r)
+(c)
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+gOO(r)
+(d)
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+4
+gOH(r)
+(e)
+2
+4
+6
+8
+r (Å)
+0
+1
+2
+3
+4
+gHH(r)
+(f)
+NEP
+NEP89
+Experiment
+NEP-WPT, CMD
+NEP89-WPT, CMD
+NEP, CMD (Xu et al.)
+NEP-WPT, PIMD
+NEP89-WPT, PIMD
+NEP, PIMD (Xu et al.)
+NEP89, CMD (Liang et al.)
+ 
+FIG. 7. Liquid-water RDFs for the water-specific NEP-WPT model (top) and NEP89-WPT (bottom), with
+experimental and published simulation data. The columns show O-O, O-H, and H-H correlations. The
+present CMD and 32-bead PIMD runs use 300 K and 24,576 atoms. Experimental data are from Ref. [23].
+The simulation references are from Ref. [25] for NEP-MB-pol and Ref. [4] for the O-O correlation of NEP89.
+The intramolecular O-H peak extends beyond the displayed range.
+We perform CMD and PIMD in GPUMD [16] with WPE [55] as the potential-evaluation backend.
+All simulations start from the same 24,576-atom liquid-water configuration from Ref. [25], with a
+mass density of approximately 1.003 g/cm3. The target temperature is 300 K. For CMD, we use
+the canonical (NVT) ensemble with the Bussi-Donadio-Parrinello thermostat [70]. For PIMD, we
+use the path-integral integrator with 32 beads per atom [38]. Both methods use an integration time
+step of 0.5 fs and a thermostat relaxation time of 100 fs. The equilibration and production stages
+last 200 ps each for CMD and 10 and 20 ps, respectively, for PIMD. During production, we sample
+
+
+31
+the O-O, O-H, and H-H RDFs every 100 steps using 400 radial bins up to 8 Å. We compare the
+resulting RDFs with experimental data at 298 K and 1 bar [23].
+As shown in Figure 1(f), the CMD and PIMD runs for NEP89-B512 take 8.0 and 15.2 min,
+respectively, on the same RTX 5090 used for training. The resulting RDFs reproduce the main
+features of the experimental curves, as shown in Figure 1(g–i). Figure 7 compares the corresponding
+results for NEP-WPT and NEP89-WPT, with the largest differences appearing at short separations.
+In Figure 7(a, d), the first O-O peak is closer to the experimental height for the water-specific MB-pol
+fit than for NEP89-WPT. The peak is lower in the PIMD trajectories than in the corresponding
+CMD trajectories for both potentials, decreasing from 2.7 to 2.6 for the MB-pol fit and from 2.3 to
+2.2 for NEP89-WPT. For both potentials, the peak maximum remains in the same radial bin. All
+three potentials yield stable trajectories throughout the 400 ps CMD and 30 ps PIMD simulations.
+VI.
+SUMMARY AND CONCLUSIONS
+We have presented WPT, CUDA-native software for training NEP and all three qNEP modes
+using analytical mini-batch gradients and on-GPU parameter updates. Using WPT on a single
+RTX 5090, we trained an NEP on the original NEP89 dataset in 37.6 min, achieving lower training-
+set errors in energy, forces, and virials than the corresponding NEP89 reference values. On the
+same GPU, the 44 selected NEP fits across 19 datasets each took less than an hour, and the
+three qNEP fits to SCAN water with BEC labels each took less than 30 min. We expanded the
+elemental and chemical coverage of the NEP89 dataset to train NEP89-WPT. With WPE as the
+potential-evaluation backend, NEP89-WPT achieved the highest CMDS (0.825) and the shortest
+reported rollout wall time (6.8 min) in the Matbench Discovery trajectory comparison. In CMD
+and PIMD simulations of liquid water, WPT-trained potentials also reproduced the main features
+of the experimental RDFs.
+DECLARATION OF COMPETING INTEREST
+Zheyong Fan is the founder of Wisevolve, and Hekai Bu is affiliated with Wisevolve. Wisevolve
+develops WPT and WPE, both of which are used in this study. These relationships are disclosed as
+potential competing interests.
+
+
+32
+SOFTWARE AND DATA AVAILABILITY
+The original training datasets are available from the sources cited in this work. The additional con-
+figurations used to train NEP89-WPT were drawn from the publicly available OMat24 dataset. The
+WPT binary, the NEP89-WPT potential file, and the corresponding Matbench Discovery prediction
+files are freely available at https://github.com/Wisevolve/Wisevolve-Potential-Trainer.
+[1] O. T. Unke, S. Chmiela, H. E. Sauceda, M. Gastegger, I. Poltavsky, K. T. Schütt, A. Tkatchenko, and
+K.-R. Müller, Machine learning force fields, Chemical Reviews 121, 10142 (2021).
+[2] I. Batatia, P. Benner, Y. Chiang, A. M. Elena, D. P. Kovács, J. Riebesell, X. R. Advincula, M. Asta,
+M. Avaylon, W. J. Baldwin, F. Berger, N. Bernstein, A. Bhowmik, F. Bigi, S. M. Blau, V. Cărare,
+M. Ceriotti, S. Chong, J. P. Darby, S. De, F. Della Pia, V. L. Deringer, R. Elijošius, Z. El-Machachi,
+E. Fako, F. Falcioni, A. C. Ferrari, J. L. A. Gardner, M. J. Gawkowski, A. Genreith-Schriever, J. George,
+R. E. A. Goodall, J. Grandel, C. P. Grey, P. Grigorev, S. Han, W. Handley, H. H. Heenen, K. Hermansson,
+C. H. Ho, S. Hofmann, C. Holm, J. Jaafar, K. S. Jakob, H. Jung, V. Kapil, A. D. Kaplan, N. Karimitari,
+J. R. Kermode, P. Kourtis, N. Kroupa, J. Kullgren, M. C. Kuner, D. Kuryla, G. Liepuoniute, C. Lin,
+J. T. Margraf, I. B. Magdău, A. Michaelides, J. H. Moore, A. A. Naik, S. P. Niblett, S. W. Norwood,
+N. O’Neill, C. Ortner, K. A. Persson, K. Reuter, A. S. Rosen, L. A. M. Rosset, L. L. Schaaf, C. Schran,
+B. X. Shi, E. Sivonxay, T. K. Stenczel, C. Sutton, V. Svahn, T. D. Swinburne, J. Tilly, C. van der Oord,
+S. Vargas, E. Varga-Umbrich, T. Vegge, M. Vondrák, Y. Wang, W. C. Witt, T. Wolf, F. Zills, and
+G. Csányi, A foundation model for atomistic materials chemistry, The Journal of Chemical Physics 163,
+184110 (2025).
+[3] H. Yang, C. Hu, Y. Zhou, X. Liu, Y. Shi, J. Li, G. Li, Z. Chen, S. Chen, C. Zeni, M. Horton, R. Pinsler,
+A. Fowler, D. Zügner, T. Xie, J. Smith, L. Sun, Q. Wang, L. Kong, C. Liu, H. Hao, and Z. Lu, MatterSim:
+A deep learning atomistic model across elements, temperatures and pressures (2024), arXiv:2405.04967.
+[4] T. Liang, K. Xu, E. Lindgren, Z. Chen, R. Zhao, J. Liu, E. Berger, B. Tang, B. Zhang, Y. Wang, K. Song,
+P. Ying, N. Xu, H. Dong, S. Chen, P. Erhart, Z. Fan, T. Ala-Nissila, and J. Xu, NEP89: universal
+neuroevolution potential for inorganic and organic materials across 89 elements, Nature Computational
+Science 6, 789 (2026).
+[5] B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J. Bartel, and G. Ceder, CHGNet as a pretrained
+universal neural network potential for charge-informed atomistic modelling, Nature Machine Intelligence
+5, 1031 (2023).
+[6] L. Barros-Luque, M. Shuaibi, X. Fu, B. M. Wood, M. Dzamba, M. Gao, A. Rizvi, M. Uyttendaele, C. L.
+Zitnick, and Z. W. Ulissi, The Open Materials 2024 (OMat24) inorganic materials dataset and models,
+Nature Computational Science 6, 642 (2026).
+
+
+33
+[7] Z. Fan, Z. Zeng, C. Zhang, Y. Wang, K. Song, H. Dong, Y. Chen, and T. Ala-Nissila, Neuroevolution
+machine learning potentials: Combining high accuracy and low cost in atomistic simulations and
+application to heat transport, Physical Review B 104, 104309 (2021).
+[8] T. Liang, P. Ying, K. Xu, Z. Ye, C. Ling, Z. Fan, and J. Xu, Mechanisms of temperature-dependent
+thermal transport in amorphous silica from machine-learning molecular dynamics, Physical Review B
+108, 184203 (2023).
+[9] P. Ying, H. Dong, T. Liang, Z. Fan, Z. Zhong, and J. Zhang, Atomistic insights into the mechanical
+anisotropy and fragility of monolayer fullerene networks using quantum mechanical calculations and
+machine-learning molecular dynamics simulations, Extreme Mechanics Letters 58, 101929 (2023).
+[10] J. Liu, J. Byggmästar, Z. Fan, P. Qian, and Y. Su, Large-scale machine-learning molecular dynamics
+simulation of primary radiation damage in tungsten, Physical Review B 108, 054312 (2023).
+[11] E. Fransson, J. Wiktor, and P. Erhart, Phase transitions in inorganic halide perovskites from machine-
+learned potentials, The Journal of Physical Chemistry C 127, 13773 (2023).
+[12] Z. Yan and Y. Zhu, Impact of lithium nonstoichiometry on ionic diffusion in tetragonal garnet-type
+Li7La3Zr2O12, Chemistry of Materials 36, 11551 (2024).
+[13] Z. Fan, B. Tang, E. Berger, E. Berger, E. Fransson, K. Xu, Z. Yan, Z. Liu, Z. Song, H. Dong, S. Chen,
+L. Li, Z. Wang, Y. Zhu, J. Wiktor, and P. Erhart, qNEP: A highly efficient neuroevolution potential with
+dynamic charges for large-scale atomistic simulations, Journal of Chemical Theory and Computation
+22, 4787 (2026).
+[14] D. Wierstra, T. Schaul, T. Glasmachers, Y. Sun, J. Peters, and J. Schmidhuber, Natural evolution
+strategies, Journal of Machine Learning Research 15, 949 (2014).
+[15] Z. Fan, Y. Wang, P. Ying, K. Song, J. Wang, Y. Wang, Z. Zeng, K. Xu, E. Lindgren, J. M. Rahm, A. J.
+Gabourie, J. Liu, H. Dong, J. Wu, Y. Chen, Z. Zhong, J. Sun, P. Erhart, Y. Su, and T. Ala-Nissila,
+GPUMD: A package for constructing accurate machine-learned potentials and performing highly efficient
+atomistic simulations, The Journal of Chemical Physics 157, 114801 (2022).
+[16] K. Xu, H. Bu, S. Pan, E. Lindgren, Y. Wu, Y. Wang, J. Liu, K. Song, B. Xu, Y. Li, T. Hainer,
+L. Svensson, J. Wiktor, R. Zhao, H. Huang, C. Qian, S. Zhang, Z. Zeng, B. Zhang, B. Tang, Y. Xiao,
+Z. Yan, J. Shi, Z. Liang, J. Wang, T. Liang, S. Cao, Y. Wang, P. Ying, N. Xu, C. Chen, Y. Zhang,
+Z. Chen, X. Wu, W. Jiang, E. Berger, Y. Li, S. Chen, A. J. Gabourie, H. Dong, S. Xiong, N. Wei,
+Y. Chen, J. Xu, F. Ding, Z. Sun, T. Ala-Nissila, A. Harju, J. Zheng, P. Guan, P. Erhart, J. Sun,
+W. Ouyang, Y. Su, and Z. Fan, GPUMD 4.0: A high-performance molecular dynamics package for
+versatile materials simulations with machine-learned potentials, Materials Genome Engineering Advances
+3, e70028 (2025).
+[17] H. Huang, J. Peng, K. Li, J. Zhou, and Z. Sun, Efficient GPU-accelerated training of a neuroevolution
+potential with analytical gradients, Computer Physics Communications 320, 109994 (2026).
+[18] Y.-C. Wu, X. Chang, T. Mäkinen, A. Esfandiarpour, J.-L. Shao, T. Ala-Nissila, Z. Fan, and M. Alava,
+TorchNEP: Ultra-efficient and accurate training of neuroevolution potentials (2026), arXiv:2606.19557.
+
+
+34
+[19] K. Song, R. Zhao, J. Liu, Y. Wang, E. Lindgren, Y. Wang, S. Chen, K. Xu, T. Liang, P. Ying, N. Xu,
+Z. Zhao, J. Shi, J. Wang, S. Lyu, Z. Zeng, S. Liang, H. Dong, L. Sun, Y. Chen, Z. Zhang, W. Guo,
+P. Qian, J. Sun, P. Erhart, T. Ala-Nissila, Y. Su, and Z. Fan, General-purpose machine-learned potential
+for 16 elemental metals and their alloys, Nature Communications 15, 10208 (2024).
+[20] P. Ying, C. Qian, R. Zhao, Y. Wang, K. Xu, F. Ding, S. Chen, and Z. Fan, Advances in modeling
+complex materials: The rise of neuroevolution potentials, Chemical Physics Reviews 6, 011310 (2025).
+[21] P. P. Ewald, Die berechnung optischer und elektrostatischer gitterpotentiale, Annalen der Physik 369,
+253 (1921).
+[22] I. Loshchilov and F. Hutter, Decoupled weight decay regularization, in International Conference on
+Learning Representations (2019).
+[23] A. K. Soper, The radial distribution functions of water and ice from 220 to 673 K and at pressures up
+to 400 MPa, Chemical Physics 258, 121 (2000).
+[24] G. R. Medders, V. Babin, and F. Paesani, Development of a “first-principles” water potential with
+flexible monomers. III. liquid phase properties, Journal of Chemical Theory and Computation 10, 2906
+(2014).
+[25] K. Xu, T. Liang, N. Xu, P. Ying, S. Chen, N. Wei, J. Xu, and Z. Fan, NEP-MB-pol: a unified machine-
+learned framework for fast and accurate prediction of water’s thermodynamic and transport properties,
+npj Computational Materials 11, 279 (2025).
+[26] Y. Zhai, A. Caruso, S. L. Bore, Z. Luo, and F. Paesani, A “short blanket” dilemma for a state-of-the-art
+neural network potential for water: Reproducing experimental properties or the physics of the underlying
+many-body interactions?, The Journal of Chemical Physics 158, 084111 (2023).
+[27] J. Sun, A. Ruzsinszky, and J. P. Perdew, Strongly constrained and appropriately normed semilocal
+density functional, Physical Review Letters 115, 036402 (2015).
+[28] H. Dong, C. Cao, P. Ying, Z. Fan, P. Qian, and Y. Su, Anisotropic and high thermal conductivity in
+monolayer quasi-hexagonal fullerene: A comparative study against bulk phase fullerene, International
+Journal of Heat and Mass Transfer 206, 123943 (2023).
+[29] L. C. Erhard, J. Rohrer, K. Albe, and V. L. Deringer, A machine-learned interatomic potential for silica
+and its relation to empirical models, npj Computational Materials 8, 90 (2022).
+[30] Y. Shi, Y. Chen, H. Dong, H. Wang, and P. Qian, Investigation of phase transition, mechanical behavior
+and lattice thermal conductivity of halogen perovskites using machine learning interatomic potentials,
+Physical Chemistry Chemical Physics 25, 30644 (2023).
+[31] K. Xu, Y. Hao, T. Liang, P. Ying, J. Xu, J. Wu, and Z. Fan, Accurate prediction of heat conductivity
+of water by a neuroevolution potential, The Journal of Chemical Physics 158, 204114 (2023).
+[32] L. Zhang, H. Wang, R. Car, and W. E, Phase diagram of a deep potential water model, Physical Review
+Letters 126, 236001 (2021).
+[33] P. Ying, T. Liang, K. Xu, J. Zhang, J. Xu, Z. Zhong, and Z. Fan, Sub-micrometer phonon mean free
+paths in metal-organic frameworks revealed by machine learning molecular dynamics simulations, ACS
+
+
+35
+Applied Materials & Interfaces 15, 36412 (2023).
+[34] R. Zhao, S. Wang, Z. Kong, Y. Xu, K. Fu, P. Peng, and C. Wu, Development of a neuroevolution
+machine learning potential of Pd-Cu-Ni-P alloys, Materials & Design 231, 112012 (2023).
+[35] X. Wang, J. Yang, P. Ying, Z. Fan, J. Zhang, and H. Sun, Dissimilar thermal transport properties in
+κ-Ga2O3 and β-Ga2O3 revealed by homogeneous nonequilibrium molecular dynamics simulations using
+machine-learned potentials, Journal of Applied Physics 135, 065104 (2024).
+[36] X. Wu, W. Zhou, H. Dong, P. Ying, Y. Wang, B. Song, Z. Fan, and S. Xiong, Correcting force error-
+induced underestimation of lattice thermal conductivity in machine learning molecular dynamics, The
+Journal of Chemical Physics 161, 014103 (2024).
+[37] X. Wu, Z. Wu, T. Liang, Z. Fan, J. Xu, M. Nomura, and P. Ying, Phonon coherence and minimum
+thermal conductivity in disordered superlattices, Physical Review B 111, 085413 (2025).
+[38] P. Ying, W. Zhou, L. Svensson, E. Berger, E. Fransson, F. Eriksson, K. Xu, T. Liang, J. Xu, B. Song,
+S. Chen, P. Erhart, and Z. Fan, Highly efficient path-integral molecular dynamics simulations with
+GPUMD using neuroevolution potentials: Case studies on thermal properties of materials, The Journal
+of Chemical Physics 162, 064109 (2025).
+[39] F. Kang, S. Deng, P. Li, R. Zhao, X. Liu, H. Li, H. Zhou, J. Chen, W. Ouyang, and L. Ji, An intelligent
+feedback loop for sustaining self-lubrication and wear resistance, Nature Communications 17, 7071
+(2026).
+[40] Z. Fan, B. Tang, E. Berger, E. Berger, E. Fransson, K. Xu, Z. Yang, Z. Liu, Z. Song, H. Dong, S. Chen,
+L. Li, Z. Wang, Y. Zhu, J. Wiktor, and P. Erhart, Data and models supporting "qNEP: A highly efficient
+neuroevolution potential with dynamic charges for large-scale atomistic simulations", Zenodo (2026),
+version v1.
+[41] T. Liang, K. Xu, E. Lindgren, Z. Chen, R. Zhao, J. Liu, E. Berger, B. Tang, B. Zhang, Y. Wang,
+K. Song, P. Ying, N. Xu, H. Dong, S. Chen, P. Erhart, Z. Fan, T. Ala-Nissila, and J. Xu, Dataset and
+models supporting "NEP89: Universal neuroevolution potential for inorganic and organic materials
+across 89 elements", Zenodo (2026), version v2.
+[42] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized gradient approximation made simple, Physical
+Review Letters 77, 3865 (1996).
+[43] S. Grimme, J. Antony, S. Ehrlich, and H. Krieg, A consistent and accurate ab initio parametrization of
+density functional dispersion correction (DFT-D) for the 94 elements H–Pu, The Journal of Chemical
+Physics 132, 154104 (2010).
+[44] S. Grimme, S. Ehrlich, and L. Goerigk, Effect of the damping function in dispersion corrected density
+functional theory, Journal of Computational Chemistry 32, 1456 (2011).
+[45] A. Najibi and L. Goerigk, The nonlocal kernel in van der Waals density functionals as an additive
+correction: An extensive analysis with special emphasis on the B97M-V and ωB97M-V approaches,
+Journal of Chemical Theory and Computation 14, 5725 (2018).
+
+
+36
+[46] P. Eastman, P. K. Behara, D. L. Dotson, R. Galvelis, J. E. Herr, J. T. Horton, Y. Mao, J. D. Chodera,
+B. P. Pritchard, Y. Wang, G. De Fabritiis, and T. E. Markland, SPICE, a dataset of drug-like molecules
+and peptides for training machine learning potentials, Scientific Data 10, 11 (2023).
+[47] A. D. Becke, Density-functional exchange-energy approximation with correct asymptotic behavior,
+Physical Review A 38, 3098 (1988).
+[48] C. Lee, W. Yang, and R. G. Parr, Development of the Colle-Salvetti correlation-energy formula into a
+functional of the electron density, Physical Review B 37, 785 (1988).
+[49] S. Zhang, M. Z. Makoś, R. B. Jadrich, E. Kraka, K. Barros, B. T. Nebgen, S. Tretiak, O. Isayev,
+N. Lubbers, R. A. Messerly, and J. S. Smith, Exploring the frontiers of condensed-phase chemistry with
+a general reactive machine learning potential, Nature Chemistry 16, 727 (2024).
+[50] J. Riebesell, R. E. A. Goodall, P. Benner, Y. Chiang, B. Deng, G. Ceder, M. Asta, A. A. Lee, A. Jain,
+and K. A. Persson, A framework to evaluate machine learning crystal stability predictions, Nature
+Machine Intelligence 7, 836 (2025).
+[51] Matbench Discovery contributors, Matbench Discovery model metadata and task documentation (2026),
+archived benchmark comparison at commit 8be280c.
+[52] B. Póta, P. Ahlawat, G. Csányi, and M. Simoncelli, Thermal conductivity predictions with foundation
+atomistic models, Nature Communications 17, 10566 (2026).
+[53] H.-C. Wang, S. Botti, and M. A. L. Marques, Predicting stable crystalline compounds using chemical
+similarity, npj Computational Materials 7, 12 (2021).
+[54] A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D. Richards, S. Dacek, S. Cholia, D. Gunter, D. Skinner,
+G. Ceder, and K. A. Persson, Commentary: The Materials Project: A materials genome approach to
+accelerating materials innovation, APL Materials 1, 011002 (2013).
+[55] H. Bu and Z. Fan, Wisevolve Potential Engine: Machine-learning molecular dynamics at 100 million
+atom-steps per second on a single GPU (2026), arXiv:2610.17366.
+[56] M. J. Gawkowski, N. Artrith, S. Bonfanti, A. S. Gangan, H. H. Heenen, J. Kioseoglou, I. Lončarić,
+H. Myneni, J. Riebesell, M. Rossi, M. Rupp, J. Schmidt, S. Sharma, B. X. Shi, A. Wadowski, L. Hörmann,
+and V. Kapil, Dyna-Mat: End-to-end benchmarking of foundation machine learning interatomic
+potentials in finite-temperature ensembles (2026), arXiv:2607.03433.
+[57] T. Li, W. Li, A. Peng, J. Xue, L. Zhang, D. Zhang, and H. Wang, DPA4: Pushing the accuracy-cost
+frontier of interatomic potentials with EMFA SO(2) convolution (2026), arXiv:2606.02419.
+[58] T. Li, J. Xue, L. Zhang, D. Zhang, and H. Wang, Universal machine-learning molecular dynamics at
+the speed of empirical potentials (2026), arXiv:2608.19041.
+[59] C. W. Tan, M. L. Descoteaux, M. Kotak, G. de Miranda Nascimento, S. R. Kavanagh, L. Zichi,
+M. Wang, A. Saluja, Y. R. Hu, T. Smidt, A. Johansson, W. C. Witt, B. Kozinsky, and A. Musaelian,
+High-performance training and inference for deep equivariant interatomic potentials, Digital Discovery
+5, 1558 (2026).
+
+
+37
+[60] X. Fu, B. M. Wood, L. Barroso-Luque, D. S. Levine, M. Gao, M. Dzamba, and C. L. Zitnick, Learning
+smooth and expressive interatomic potentials for physical property prediction, in Proceedings of the
+42nd International Conference on Machine Learning, Proceedings of Machine Learning Research, Vol.
+267 (PMLR, 2025) pp. 17875–17893.
+[61] Z. Wang, HyFF: Atomic foundation models on the speed–accuracy frontier (2026), arXiv:2612.07616.
+[62] J. Hänseroth and C. Dreßler, ILMlip: Fast and universal machine-learning interatomic potentials (2026),
+arXiv:2611.33538.
+[63] Q.-M. Liang, J.-J. Du, and Z.-P. Liu, MACE-SOYO: Machine-learning interatomic potential (2026),
+version 0.1.
+[64] Z. Xu, W. Xie, and P. Hu, Edge cluster expansion with radial rotary attention for interatomic potentials
+(2026), arXiv:2607.10664.
+[65] Y.-L. Liao, A. J. Hoffman, S. C. Shen, A. Duval, S. W. Norwood, and T. Smidt, EquiformerV3: Scaling ef-
+ficient, expressive, and general SE(3)-equivariant graph attention transformers (2026), arXiv:2604.09130.
+[66] Y. Lysogorskiy, A. Bochkarev, and R. Drautz, Graph atomic cluster expansion for foundational machine
+learning interatomic potentials, npj Computational Materials 12, 114 (2026).
+[67] C. Chen and S. P. Ong, A universal graph deep learning interatomic potential for the periodic table,
+Nature Computational Science 2, 718 (2022).
+[68] B. Rhodes, S. Vandenhaute, V. Šimkus, J. Gin, J. Godwin, T. Duignan, and M. Neumann, Orb-v3:
+atomistic simulation at scale (2025), arXiv:2504.06231.
+[69] M. Neumann, J. Gin, B. Rhodes, S. Bennett, Z. Li, H. Choubisa, A. Hussey, and J. Godwin, Orb: A
+fast, scalable neural network potential (2024), arXiv:2410.22570.
+[70] G. Bussi, D. Donadio, and M. Parrinello, Canonical sampling through velocity rescaling, The Journal of
+Chemical Physics 126, 014101 (2007).

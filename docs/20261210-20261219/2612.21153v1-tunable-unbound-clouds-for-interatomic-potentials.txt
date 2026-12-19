@@ -1,0 +1,2878 @@
+P R E P R I N T
+Tunable Unbound Clouds
+for Interatomic Potentials
+Can Polat
+1
+Mustafa Kurban
+2,3,
+Erchin Serpedin
+1
+Hasan Kurban
+4,
+1 Department of Electrical and Computer Engineering, Texas A&M University, College Station, Texas, USA
+2 Department of Electrical and Computer Engineering, Texas A&M University at Qatar, Doha, Qatar
+3 Department of Prosthetics and Orthotics, Ankara University, Ankara, Turkey
+4 College of Science and Engineering, Hamad Bin Khalifa University, Doha, Qatar
+Correspondence: kurbanm@ankara.edu.tr, hkurban@hbku.edu.qa
+A B S T R A C T
+Molecular interactions arise from extended electron distributions, yet point-atom potentials typically
+model local bonding and long-range interactions separately. We introduce TUCIP (Tunable Unbound
+Clouds for Interatomic Potentials), a conservative 𝑂(3)-equivariant potential that learns both from
+energies and forces alone. Each atom anchors one anisotropic Gaussian cloud and carries 𝑘mobile
+valence clouds whose shared geometry determines local overlap, electrostatic screening, and disper-
+sion. With one mobile cloud per atom, TUCIP achieves state-of-the-art energy and force accuracy
+across molecular and protein benchmarks. A linear probe of the frozen model shows that retaining
+the learned cloud positions reduces dipole error on unseen molecules by 15.5% relative to placing the
+same charges on the nuclei. With only the anchored clouds, TUCIP evaluates energies and forces for
+a 2,002-atom solvated protein using less than 5 GiB of memory on a single consumer GPU.
+K E YWO R D S
+Machine learning interatomic potentials, equivariant neural networks, Gaussian clouds,
+molecular dynamics, quantum chemistry
+1 Introduction
+Molecular dynamics requires repeated conservative force evaluations 𝐅= −∇𝐑𝐸that resolve both
+directional bonding and long-range interactions [1]. Local equivariant potentials encode nuclear
+neighborhoods via point-atom descriptors [2–4], achieving strong short-range accuracy when
+interactions remain inside a fixed radial cutoff.
+Capturing nonlocal coupling beyond that cutoff remains difficult within a single representation.
+Existing nonlocal potentials attach separate point-charge, reciprocal-space, or attention modules
+[5, 6] that often depend on fixed screening widths, dipole labels, or chemical fragmentation, whereas
+explicit density models capture 3D spatial extent using grids or density supervision rather than
+fast conservative forces [7, 8].
+Preprint • Kurban Intelligence Lab • https://github.com/KurbanIntelligenceLab/TUCIP
+1
+arXiv:2612.21153v1  [cond-mat.mtrl-sci]  13 Dec 2026
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+Gaussian basis functions admit closed-form molecular integrals [9], and floating Gaussian or-
+bitals let centers shift off the nuclei [10]. Together they identify a unified grid-free primitive: rotat-
+ing an elongated cloud changes neighbor overlap at fixed separation, while displacing a charged
+cloud shifts the dipole. How much does each degree of freedom contribute when learned solely
+from energies and forces?
+Our approach. We introduce TUCIP (Tunable Unbound Clouds for Interatomic Potentials), an
+exact 𝑂(3)-equivariant conservative potential trained on energies and forces alone (Fig. 1). In
+TUCIP𝑘, each atom carries one Gaussian cloud anchored at its nucleus and 𝑘mobile valence clouds,
+with 𝑘= 1 by default.
+1. Shared cloud geometry. Local message passing updates the cloud centers and widths that govern
+electrostatic screening and dispersion between distant atoms.
+2. Data-efficient generalization. Using just 2.8% of the QM7-X training frames, TUCIP1 surpasses
+all six force baselines on both known and unseen molecules.
+3. Intermolecular transfer. A single frozen potential captures how interaction energies change
+with molecular separation and orientation, including the non-additive contribution of a third
+molecule.
+4. Efficient long-range interactions. We evaluate all interatomic cloud pairs in blocks, keeping
+memory use for the long-range sum linear in the number of clouds. On ubiquitin, including
+over three million cloud pairs adds just 0.7% to TUCIP1’s evaluation time.
+2 Related Work
+Local Equivariant Point-Atom Potentials. Local potentials expand interatomic neighborhoods
+using radial distance filters [11] or directional vector-scalar interactions [12, 13]. Angular features
+can arise from local tensor environments [14], equivariant graph attention [15, 16], or couplings
+of up to five atoms [17]. CliffordIP encodes bond directions and reaction planes using multivec-
+tor products [18]. Independently of body order, direct force prediction as in EScAIP [19] avoids
+differentiating a scalar energy, trading exact curl-free force conservation for single-pass speed.
+Long-Range Interactions and Spatial Charge Representations. Nonlocal potentials differ in what
+interacts and how spatial extent is represented. Fourth-generation potentials equilibrate atomic
+charges self-consistently [20], SpookyNet supervises point charges on reference dipoles [5], and
+SO3krates passes nonlocal Euclidean attention [6]. Reciprocal-space extensions couple point de-
+scriptors to Ewald or mesh solvers, including Ewald message passing [21], differentiable PME [22],
+SOG-Net [23], and latent Ewald summation (LES; [24–26]) with neutrality-projected pLES [27],
+whereas Equiformer-LSRM groups BRICS fragments [28, 29]. Off-center primitives target other
+supervision regimes: DCM-net fits electrostatic potentials [30], while Gaussian expansions [7] and
+floating-orbital ELECTRA [8] fit 3D electron densities without conservative force differentiation.
+TUCIP builds on closed-form Gaussian overlap and erf-Coulomb integrals [9, 10], learning exact
+𝑂(3)-equivariant ellipsoidal covariances and mobile valence centers end to end from (𝐸, 𝐅) alone so
+local bonding and global electrostatics and dispersion share one geometry, removing separate grids,
+dipole heads, or fragmentation rules for one portable molecular-to-biomolecular architecture.
+2
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+3 The TUCIP Architecture
+Problem formulation. Given nuclear coordinates 𝐑∈ℝ𝑁×3 and atomic numbers 𝐙∈ℤ𝑁
++ , we seek
+an energy 𝐸(𝐑, 𝐙) that captures directional bonding and long-range interactions through a shared
+geometry. In TUCIP, overlap between neighboring Gaussian clouds guides local message passing.
+Messages reshape the clouds and shift mobile centers, changing the overlap in the next block. The
+final centers and widths govern electrostatics and dispersion across the molecule. Differentiating
+𝐸gives conservative forces 𝐅= −∇𝐑𝐸.
+Input
+TUCIP
+Output
+Atoms as points
+11 atoms
+positions R, elements Z
+QM7-X molecule
+C
+N
+S
+H
+Initial clouds
+22 clouds = 11 + 11 (k = 1)
+round: mean axis ratio 1.0
+Learned clouds
+after 6 blocks
+stretched: mean axis ratio 2.7
+Energy and forces
+Fi = −rRiE
+forces rotate with the molecule,
+energy stays the same
+E(QR + t) = E(R)
+Fi(QR + t) = QFi(R)
+∑
+i
+Fi = 0
+exact under rotation, reflection, shift
+Cloud initialization
+M = N(1 + k)
+μi, 0 = Ri,  μ
+(0)
+i, c = Ri + Δμ
+(0)
+i, c
+Σm = LmL >
+m
+features (h, V, Q)m
+196 scalar, 72 vector,
+32 quadrupole
+Interaction block  × 6 (untied weights)
+Energy readout
+E = Eshort + Elr + Ecore
+Elr =
+1
+(1 + k)2 ∑
+m, n
+h
+Qmn
+erf(rmn/(2σ2
+mn)1/2)
+rmn
+−
+C6, mn
+r6
+mn + (3 + σmn)6
+i
+short: per-cloud readout    lr: Coulomb + dispersion, all cloud pairs
+Learned clouds on each benchmark (trained model)
+Nuclear cloud
+Valence cloud
+MD22 buckyball-catcher
+Chignolin
+QM7-X unseen
+SPICE solvated
+rotate by Q
+nuclear cloud,
+fixed on atom
+valence cloud × k,
+free to move
+1   Measure overlap
+Σmn = Σm + Σn
+Imn / |Σmn|−1/2 exp(−1
+2 d >
+mnΣ−1
+mndmn)
+m
+n
+shared region = overlap
+How much do two
+clouds share space?
+2   Exchange messages
+(h, V, Q)m ←∑
+n
+αmn msgn →m
+αmn: attention from overlap
+m
+thicker arrow = stronger message
+Each cloud listens most
+to clouds it overlaps.
+3   Move and reshape
+μm = μ
+(0)
+m + ϕrad(δm)
+Σm = LmL >
+m
+before
+after
+Valence clouds shift,
+all clouds change shape.
+0
+3
+6
+distance rmn (Å)
+point charges: 1/r
+clouds: finite at r = 0
+Figure 1 Shared cloud geometry connects local overlap and screened global interactions. Top:
+architecture flow from nuclear points to learned anisotropic nuclear and mobile valence clouds across six
+interaction blocks (𝐼𝑚𝑛is the first component of ovlp; 𝜹𝑚precedes radial squashing; readout inset uses unit
+charges, 𝜎𝑚𝑛= 1 Å). Bottom: learned clouds on one conformation per benchmark, rendered as summed
+projected Gaussian contours at 0.55 and 0.36 of fitted widths (capped at 2.2 Å). Single-atom, interaction-step,
+and rotation drawings are schematic.
+3.1 Representing Atoms as Gaussian Clouds
+A cloud anchored at 𝝁𝑖,0 = 𝐑𝑖preserves nuclear positions for stiff covalent interactions. Mobile
+valence clouds can shift toward bond centers or lone pairs and capture local polarization. For each
+atom 𝑖, we initialize 𝑘≥0 mobile clouds at 𝝁(0)
+𝑖,𝑐= 𝐑𝑖+ Δ𝝁(0)
+𝑖,𝑐for 𝑐= 1, … , 𝑘, giving 𝑀= 𝑁(1 + 𝑘)
+anisotropic Gaussians (𝝁𝑚, 𝚺𝑚) in total. In Fig. 1, TUCIP1 pairs each nuclear cloud with one
+mobile cloud.
+3
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+Position. Nuclear neighbors within 𝑟max = 5.5 Å initialize scalar (𝐡𝑚, 0+), polar vector (𝐕𝑚, 1−),
+and symmetric traceless quadrupole (𝐐𝑚, 2+) features and the valence shifts. To keep each center
+near its nucleus without favoring a direction, we bound predicted shifts 𝐯with a radial gate,
+𝜙rad(𝐯; 𝑟cap) = 𝑟cap
+tanh(
+√
+‖𝐯‖2
+2 + 𝜀2
+rad)
+√
+‖𝐯‖2
+2 + 𝜀2
+rad
+𝐯,
+(1)
+where 𝑟cap bounds the shift. The gate in Eq. (1) commutes with rotations and reflections and has
+an isotropic Jacobian at the origin.
+Shape. Vector and quadrupole features deform a spherical profile along learned directions. We
+construct 𝚺𝑚= 𝐋𝑚𝐋⊤
+𝑚∈ℝ3×3 from a symmetric 𝑂(3)-equivariant factor
+𝐋𝑚= 𝑠iso,𝑚𝐈3 +
+24
+∑
+𝑐=1
+𝛾v,𝑚,𝑐̃ 𝐯𝑚,𝑐̃𝐯⊤
+𝑚,𝑐+
+32
+∑
+𝑐=1
+𝛾q,𝑚,𝑐̃ 𝐐𝑚,𝑐,
+(2)
+where 𝑠iso,𝑚sets the isotropic width. This gives a positive-semidefinite covariance. Setting both
+gates 𝛾v and 𝛾q to zero in Eq. (2) recovers 𝚺𝑚= 𝑠2
+iso,𝑚𝐈3.
+3.2 Learning Cloud Geometry through Local Interactions
+Rotating an elongated cloud can change its overlap with a neighbor at fixed separation. Each of
+𝐿= 6 independently parameterized blocks uses this orientation signal.
+Measure overlap. For neighboring clouds 𝑚, 𝑛, we encode overlap with and without normalization,
+log volume, each cloud’s extent along the pair direction, and their mutual alignment. We use
+the displacement 𝐝𝑚𝑛= 𝝁𝑚−𝝁𝑛, the softened directioñ 𝐮𝑚𝑛= 𝐝𝑚𝑛/
+√
+‖𝐝𝑚𝑛‖2
+2 + 𝑟2
+0,𝑚𝑛, and the
+covariance sum 𝚺𝑚𝑛= 𝚺𝑚+ 𝚺𝑛. To keep the calculation finite even for singular covariances, we
+use 𝐷(𝐒) = max(det 𝐒, 10−8) and 𝐀(𝐒) = adj(𝐒)/𝐷(𝐒). The six invariants are
+ovlp(𝑚, 𝑛) = ((2𝜋)−3
+2 𝐷
+−1
+2
+𝑚𝑛𝑒−1
+2𝑀2
+𝑚𝑛, 𝑒−1
+2𝑀2
+𝑚𝑛,
+1
+10 log 𝐷𝑚𝑛,̃ 𝐮⊤
+𝑚𝑛𝚺𝑚̃𝐮𝑚𝑛,̃
+𝐮⊤
+𝑚𝑛𝚺𝑛̃𝐮𝑚𝑛,
+1
+10 tr(𝚺𝑚𝚺𝑛)),
+(3)
+where 𝐷𝑚𝑛= 𝐷(𝚺𝑚𝑛) and 𝑀2
+𝑚𝑛= 𝐝⊤
+𝑚𝑛𝐀(𝚺𝑚𝑛)𝐝𝑚𝑛. The first term in Eq. (3) equals the exact Gaussian
+overlap when det 𝚺𝑚𝑛≥10−8.
+Exchange messages. Each directed edge (𝑚→𝑛) retains scalars 𝐰(𝓁)
+𝑚𝑛∈ℝ64 and polar vectors
+𝐁(𝓁)
+𝑚𝑛∈ℝ3×16. Four-head channel-coupled Cartesian cross-attention combines this state with overlap,
+three- and four-body features, and an eight-shell radial-angular basis to weight scalar, vector, and
+quadrupole messages. A 𝐶3 envelope enforces the cutoff 𝑟max.
+Move and reshape. We use the updated features to reshape each cloud and 𝜙rad to displace mobile
+centers from their initial positions. Nuclear centers stay fixed. The next block recomputes overlap.
+Scalar nonlinearities gate vectors and tensors. Bias-free non-scalar projections and equivariant
+RMS normalization per irreducible representation preserve 𝑂(3) symmetry.
+4
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+3.3 From Cloud Geometry to Energy and Forces
+Local energy. Each block reads out changes in scalar features 𝐡(𝓁)
+𝑚−𝐡(𝓁−1)
+𝑚
+, smoothed multipole
+norms, and cloud geometry (tr 𝚺𝑚, log 𝐷(𝚺𝑚), ‖𝝁𝑚−𝝁(0)
+𝑚‖2
+2). We sum these contributions and a final
+per-cloud readout, dividing by 1 + 𝑘so 𝐸short scales with atom count.
+Long-range interactions. Local overlap uses the full covariance. Electrostatics and dispersion
+[31] use the final separation 𝑟𝑚𝑛= ‖𝝁(𝐿)
+𝑚−𝝁(𝐿)
+𝑛‖2 and a scalar variance 𝜎2
+𝑚= 1
+3 tr 𝚺(𝐿)
+𝑚per cloud. The
+combined variance 𝜎2
+𝑚𝑛= 𝜎2
+𝑚+ 𝜎2
+𝑛controls screening and damping.
+From the final scalar states we predict 𝐶lr = 16 channels of latent charges and positive dispersion
+roots without dipole supervision or fragmentation. For a graph 𝑏with 𝑁𝑏atoms, we center charges
+over its full set 𝑏of 𝑀𝑏= 𝑁𝑏(1 + 𝑘) clouds,̃
+𝑞𝑚,𝑐= (𝑞𝑚,𝑐−1
+𝑀𝑏
+∑
+𝑛∈𝑏
+𝑞𝑛,𝑐
+) /
+√
+𝐶lr,
+𝑐1/2
+6,𝑚,𝑐= softplus(̃𝑐𝑚,𝑐)/
+√
+𝐶lr.
+Each charge channel is neutral, ∑𝑚∈𝑏̃ 𝑞𝑚,𝑐= 0.
+Positive weights combine the channels into two multi-rank couplings,
+𝑄𝑚𝑛= ∑16
+𝑐=1 𝑤elec,𝑐̃𝑞𝑚,𝑐̃𝑞𝑛,𝑐,
+𝐶6,𝑚𝑛= ∑16
+𝑐=1 𝑤disp,𝑐𝑐1/2
+6,𝑚,𝑐𝑐1/2
+6,𝑛,𝑐.
+Let inter contain all cloud pairs {𝑚, 𝑛} with 𝑚< 𝑛and distinct parent atoms 𝐴(𝑚) ≠𝐴(𝑛). We
+sum their contributions without a distance cutoff,
+𝐸lr =
+1
+(1+𝑘)2
+∑
+{𝑚,𝑛}∈inter
+[𝑄𝑚𝑛
+erf(𝑟𝑚𝑛/
+√
+2𝜎2𝑚𝑛)
+𝑟𝑚𝑛
+−
+𝐶6,𝑚𝑛
+𝑟6𝑚𝑛+ (3 + 𝜎𝑚𝑛)6 ],
+(4)
+where the first term is the exact Coulomb energy of two spherical Gaussians. It approaches 𝑄𝑚𝑛/𝑟𝑚𝑛
+at long range and 𝑄𝑚𝑛
+√
+2/(𝜋𝜎2𝑚𝑛) at coincidence. Fused inference sums all 1
+2(1 + 𝑘)2𝑁𝑏(𝑁𝑏−1)
+pairs in Eq. (4) with 𝑂(𝑀2
+𝑏) work and 𝑂(𝑀𝑏) memory.
+Total energy. A 𝐶3-enveloped Ziegler–Biersack–Littmark repulsion 𝐸core acts between nuclei
+at short range and vanishes at thermal bond lengths [32, 33]. Adding atomic references fitted by
+double-precision least squares on the training set gives
+𝐸(𝐑, 𝐙) =
+𝑁
+∑
+𝑖=1
+𝐸ref(𝑍𝑖)
++ 𝜎𝐹(𝐸short + 𝐸lr + 𝐸core + 𝛽𝑁𝑏𝐸),
+(5)
+where 𝜎𝐹is the training force scale and 𝛽𝑁𝑏𝐸is the calibrated offset (𝛽𝑁= 1 for a molecular bias,
+𝑁for a per-atom bias). Fused sparse second-order autograd kernels differentiate Eq. (5) to obtain
+𝐅𝑖= −∇𝐑𝑖𝐸.
+5
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+Proposition 3.1 Exact 𝑂(3) ⋉ℝ3 Conservation. Let (𝐐, 𝐭) ∈𝑂(3) ⋉ℝ3 (𝐐⊤𝐐= 𝐈3, det 𝐐= ±1)
+act via 𝐑′
+𝑖= 𝐐𝐑𝑖+ 𝐭. For every 𝑘≥0 and layer 𝓁∈{0, … , 𝐿} of TUCIP, 𝝁(𝓁)′
+𝑚
+= 𝐐𝝁(𝓁)
+𝑚+ 𝐭, 𝚺(𝓁)′
+𝑚
+=
+𝐐𝚺(𝓁)
+𝑚𝐐⊤, 0+ scalars remain invariant, 1−vectors transform by 𝐐, and 2+ quadrupoles transform by
+𝐐(⋅)𝐐⊤. Consequently, 𝐸(𝐑′, 𝐙) = 𝐸(𝐑, 𝐙). Wherever 𝐸is differentiable, 𝐅𝑖(𝐑′, 𝐙) = 𝐐𝐅𝑖(𝐑, 𝐙) and
+∑𝑁
+𝑖=1 𝐅𝑖(𝐑, 𝐙) = 𝟎.
+Proof sketch. Relative displacements cancel 𝐭, bias-free channel projections and 𝜙rad commute
+with 𝐐, and symmetric root updates preserve 𝐐𝚺𝑚𝐐⊤. Determinant, Mahalanobis, trace, and
+coupled scalar-triple-product pairs ((det 𝐐)2 = +1) are 𝑂(3) invariants under both proper rotations
+and improper reflections, making 𝐸invariant and its negative nuclear gradient 𝐅𝑖equivariant and
+translation-neutral. Full initialization details, block equations, core repulsion, and the inductive
+proof appear in Sec. A.
+4 Experiments
+We evaluate default TUCIP1 (∼5.0 M active parameters, conservative forces) across five regimes,
+averaging three seeds on MD22, Chignolin, and full-data QM7-X and using seed 0 on the 100k
+QM7-X subset and SPICE-MACE-OFF (Sections B, C, and D give protocols, charge analysis, and
+per-seed results).
+4.1 Which Ingredients Matter?
+At matched parameter count (Fig. 2a–d), we first isolate how ellipsoidal shape, overlap, and mobile
+valence clouds affect accuracy and cost. Even at 𝑟max = 5.5 Å, an atom graph omits 44%, 60%, and
+76% of atom pairs on Ac-Ala3-NHMe, SPICE Solv. AA, and Chignolin (Fig. 2a, top). Replacing
+points with anisotropic clouds and 𝐸lr addresses both limits (Fig. 2d): on Ac-Ala3-NHMe, collapsing
+TUCIP1 ellipsoids to spheres raises force MAE by 11%, removing overlap raises it by 9%, and ablating
+𝐸lr raises force MAE by 12% and energy MAE by 4%. By comparison, removing the four-body triple
+product or the eight-shell edge basis raises force MAE by 1.9% and 8.4%, respectively.
+Sweeping valence cloud count 𝑘∈{0, 1, 2} across regimes shows when off-nuclear mobility
+matters most (Fig. 2b). On Ac-Ala3-NHMe, TUCIP1 attains the lowest energy MAE, matches
+TUCIP0 on forces, and beats pinning the valence cloud on the nucleus. As polarity and elemental
+diversity grow, off-nuclear capacity pays off sharply: Chignolin energy MAE drops by 20% from
+TUCIP0 to TUCIP1 and another 5% for TUCIP2, with SPICE-MACE-OFF Macro-7 following the
+same trend. Moving from TUCIP1 to TUCIP2, however, leaves Chignolin and SPICE force MAE
+flat while roughly doubling latency and memory on large structures (Fig. 2c). At 32 SPICE epochs
+and ∼5M parameters, TUCIP1 also reduces zero-shot 3B-69 MAE by 32.7% relative to TUCIP0. In
+practice, TUCIP1 serves as the default operating point for accuracy and transfer, while TUCIP0
+targets high-throughput thousand-atom evaluation.
+6
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+Blind to 44% of pairs
+42 point nodes
+42 clouds
+0.35 Å shift
+84 clouds
+0.30 Å shift
+126 clouds
+Blind to 60% of pairs
+88 point nodes
+88 clouds
+0.41 Å shift
+176 clouds
+0.35 Å shift
+264 clouds
+Blind to 76% of pairs
+166 point nodes
+166 clouds
+0.28 Å shift
+332 clouds
+0.29 Å shift
+498 clouds
+Atom GNN
+local cutoff
+(1N points)
+TUCIP0
+0 valence
+(1N clouds)
+TUCIP1
++1 valence
+(2N clouds)
+TUCIP2
++2 valence
+(3N clouds)
++clouds, Elr
++1 valence
++2nd valence
+Model
+Ac-Ala3
+E
+F
+SPICE
+E
+F
+Chig.
+E
+F
+Cost by atom count
+42
+166
+370
+1,231
+TUCIP1 removal
+Ac-Ala3 vs. TUCIP1
+ΔE
+ΔF
+TUCIP0
+2.06
+2.12
+0.142
+3.94
+12.93
+5.30
+23.5 ms
+0.10 GiB
+23.8 ms
+0.26 GiB
+24.7 ms
+0.89 GiB
+54.5 ms
+2.68 GiB
+TUCIP1
+2.02
+2.15
+0.127
+3.67
+10.34
+5.13
+25.3 ms
+0.25 GiB
+30.4 ms
+0.92 GiB
+63.7 ms
+3.24 GiB
+210.8 ms
+10.84 GiB
+TUCIP2
+2.04
+2.28
+0.120
+3.66
+9.80
+5.12
+25.3 ms
+0.49 GiB
+38.5 ms
+1.81 GiB
+135.4 ms
+7.02 GiB
+462.6 ms
+21.55 GiB
+No overlap
++2.0%
++9.3%
+Spherical
++3.0%
++11.2%
+No Elr
++4.0%
++12.1%
+Pinned val.
++2.5%
++2.8%
+≤−5% vs. TUCIP1
+Default TUCIP1 (±5%)
++5–15% worse
+> 15% worse
+b: E / F MAE (meV, meV/at. SPICE; meV/Å); d: % vs. TUCIP1; bold = best, underl. = 2nd.
+a
+b
+c
+d
+Ac-Ala3-NHMe
+42 atoms
+SPICE Solv. AA
+88 atoms
+Chignolin
+166 atoms
+Figure 2 Learned Gaussian clouds and parameter-matched ablations. (a) PCA-aligned conformations
+from a local point-atom graph (𝑟max = 5.5 Å; dashed circle, blue local edges, crimson beyond-cutoff links) to
+TUCIP0, default TUCIP1 (teal frame), and TUCIP2 (blue nuclear, amber/violet valence clouds; covariances
+rescaled per panel). (b) Energy and force MAE on Ac-Ala3-NHMe, Chignolin, and SPICE-MACE-OFF (16-
+epoch Macro-7). (c) Conservative 𝐸+ 𝐅latency and peak VRAM on one RTX 5090. (d) Single-ingredient
+removal on Ac-Ala3-NHMe vs. TUCIP1.
+4.2 MD22: Molecules Larger Than the Cutoff
+The seven MD22 systems [35] span supramolecular host–guest complexes and biopolymers well
+beyond the 5.5 Å cutoff, testing whether one potential resolves stiff covalent bonding alongside
+long-range dispersion and stacking (Table 1). With fewer than half the parameters of GotenNet-B,
+TUCIP1 ranks first in 10 of 14 energy and force comparisons. It cuts force MAE by 33% on AT-AT-
+CG-CG and 25% on buckyball-catcher. It ranks second on both metrics for DHA and stachyose
+after 100 epochs versus GotenNet-B’s 3,000.
+7
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+Table 1 MD22 held-out energy (meV) / force (meV/Å) MAE (atom counts in parentheses). TUCIP1 trains
+for ∼190 k updates (285 k on Ac-Ala3-NHMe; 100–1,338 epochs) vs. 3,000 epochs for GotenNet-B [34].
+Other baselines follow Chmiela et al. [35] and Kovács et al. [36]; Params lists counts from Li et al. [29]
+(dashes unreported). Bold and underlining mark the best and second-best values.
+Model
+Params
+Ac-Ala3-
+NHMe
+(42)
+DHA
+(56)
+AT-AT
+(60)
+Stachyose
+(87)
+AT-AT-
+CG-CG
+(118)
+Buckyball-
+catcher
+(148)
+Nanotube
+(370)
+sGDML
+Kernel 16.92/34.55 56.88/32.41 31.37/29.97 175.61/29.24 60.21/30.48 50.74/29.49 173.99/22.68
+TorchMD-Net
+3.5M
+4.86/8.15
+5.23/5.24
+4.86/8.83
+6.04/8.33
+8.99/14.13 22.50/14.39 63.88/43.50
+Allegro
+15.1M
+4.42/4.63
+5.00/3.17
+6.19/4.13
+10.78/4.21
+17.06/5.55
+22.80/3.85
+95.82/14.87
+MACE
+4.2M
+2.69/3.80
+5.68/2.80
+4.73/4.30
+5.38/3.80
+6.85/5.00
+20.86/3.70
+71.77/12.00
+Equiformer
+3.0M
+3.59/3.49
+7.75/2.19
+5.68/4.16
+6.09/2.75
+6.55/5.43
+17.25/4.83
+51.80/11.91
+ViSNet
+2.2M
+3.45/4.21
+6.62/2.90
+7.32/4.64
+5.56/3.77
+8.65/6.78
+19.17/5.79
+44.83/17.17
+QuinNet
+–
+3.64/2.95
+5.20/2.23
+6.07/2.98
+9.97/2.35
+16.48/5.52
+24.39/4.73
+78.62/10.72
+SO3krates
+– 14.61/10.58 16.43/10.49
+7.72/9.37
+19.17/18.86 14.96/14.40 16.52/10.28 43.06/31.53
+Equiformer-LSRM
+–
+3.38/3.85
+3.81/2.32
+4.37/3.82
+5.43/2.74
+5.79/4.62
+–
+–
+ViSNet-LSRM
+1.7M
+2.84/3.91
+3.79/2.59
+3.35/3.39
+4.57/3.33
+4.92/4.61
+18.30/4.45
+79.05/14.70
+GotenNet-B
+≥11.5M
+2.19/2.46
+2.49/1.83
+2.36/2.07
+2.92/1.85
+4.00/3.23
+13.15/3.42
+28.80/8.19
+TUCIP1
+5.0M
+2.02/2.15
+2.71/1.85
+1.95/1.96
+2.95/2.15
+2.87/2.16
+10.61/2.55
+23.88/8.04
+4.3 Chignolin Without Fragmentation
+0
+50
+100
+150
+Energy MAE (meV)
+Allegro
+152.34
+TorchMD-Net
+109.70
+PaiNN
+106.20
+ViSNet
+105.61
+ViSNet-LSRM
+53.20
+Equiformer
+47.56
+Equiformer-LSRM
+29.00
+TUCIP1
+10.34
+2.8× lower
+0
+10
+20
+30
+Force MAE (meV/Å)
+PaiNN
+29.60
+TorchMD-Net
+28.27
+Allegro
+16.57
+ViSNet
+16.12
+ViSNet-LSRM
+12.05
+Equiformer
+9.20
+Equiformer-LSRM
+8.10
+TUCIP1
+5.13
+1.6× lower
+Figure 3 Lower energy and force errors on unfragmented Chignolin. Held-out test MAE under the
+7∶1∶2 split and baselines from Li et al. [29] (converted from kcal/mol and kcal/mol/Å). The ratios compare
+TUCIP1 against Equiformer-LSRM.
+The Chignolin benchmark covers folded and unfolded conformations of a 166-atom protein
+with long-range backbone hydrogen bonds that prior nonlocal models addressed by fragmenting
+the chain. Across 1,909 held-out conformations, TUCIP1 reduces energy MAE by 64% and force
+MAE by 37% relative to Equiformer-LSRM without fragmenting the protein (Fig. 3). Across the
+folded-to-unfolded map defined by two backbone hydrogen-bond distances, the mean force error
+in 61 of 62 populated bins falls below Equiformer-LSRM’s overall test mean.
+8
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+4.4 QM7-X: Molecules Never Seen in Training
+Table 2 QM7-X held-out energy (meV) and force (meV/Å) MAE on known molecules and 25 unseen graphs
+(10,100 frames per panel). TUCIP1 uses 100k frames (20 epochs, seed 0) or 3.6M frames (8 epochs, three-seed
+mean). Protocol and baselines follow Unke et al. [5] and Frank et al. [37]. Bold and underlining mark the
+best and second-best values.
+Known molecules
+Unseen molecules
+Model
+Labels
+E
+F
+E
+F
+SchNet
+𝐸+ 𝐹
+50.85
+53.70
+51.28
+62.77
+PaiNN
+𝐸+ 𝐹
+15.69
+20.30
+17.59
+24.16
+SO3krates (𝐹= 132)
+𝐸+ 𝐹
+16.82
+20.42
+21.73
+25.21
+SO3krates (𝐹= 264)
+𝐸+ 𝐹
+15.23
+18.45
+21.75
+23.17
+SO3krates + non-local
+𝐸+ 𝐹
+16.18
+19.88
+20.07
+24.24
+SpookyNet
+𝐸+ 𝐹+ 𝐷
+10.62
+14.85
+13.15
+17.33
+TUCIP1 (100k)
+𝐸+ 𝐹
+10.86
+10.81
+16.13
+13.50
+TUCIP1 (3.6M)
+𝐸+ 𝐹
+3.40
+3.40
+3.91
+4.38
+QM7-X [38] tests generalization across chemical composition and off-equilibrium geometries
+to molecular graphs withheld from training. Using 100,000 frames (2.8% of the full set), TUCIP1
+achieves lower force MAE than all six baselines on both test panels (Table 2). Using only energy
+and force labels, it cuts force MAE relative to dipole-supervised SpookyNet [5] by 27% on known
+molecules and 22% on unseen molecules. With 3.6 million frames, TUCIP1 leads all four com-
+parisons, reducing energy and force MAE on the 25 unseen graphs by 70% and 75%, respectively,
+relative to SpookyNet.
+What do mobile centers encode? To test whether off-nuclear positions learned solely from
+energies and forces encode transferable molecular dipoles, we froze each full-data QM7-X potential
+and fitted 16 scalar weights to reference dipoles on 100,000 training frames. On unseen molecules,
+retaining the learned cloud positions improved dipole prediction in all three seeds. Mean dipole
+error fell by 15.5% relative to placing the same charges on the nuclei and by 31.8% relative to a
+readout of the top 16 backbone vector modes.
+9
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+4.5 SPICE-MACE-OFF: Ten Elements and Intermolecular Interactions
+Table 3 SPICE-MACE-OFF held-out energy (E, meV/atom) and force (F, meV/Å) MAE across the seven test
+subsets (50,195 frames; baselines from [26, 39, 40]). Macro-7 averages subsets equally. Weighted uses frame
+counts for energy and force-component counts for forces. For DPA4-Air we recompute both aggregates
+from the seven subset MAEs (rounded to two decimals) in place of the geometric mean reported by Li et al.
+[41]. EScAIP-45M† uses direct forces; all other models are conservative. Bold and underlining mark the best
+and second-best values.
+Model
+Params Budget
+PubChem DES Mon. DES Dim. Dipept. Solv. AA Water QMugs Macro-7 Weighted
+MACE-OFF23(S)
+0.7M
+190 ep E
+1.41
+1.04
+0.98
+0.84
+1.60
+1.67
+1.03
+1.224
+1.272
+F
+35.68
+17.63
+16.31
+25.07
+38.56
+28.53
+41.45
+29.03
+32.43
+MACE-OFF23(M)
+1.4M
+190 ep E
+0.91
+0.63
+0.58
+0.52
+1.21
+0.76
+0.69
+0.757
+0.805
+F
+20.57
+9.36
+9.02
+14.27
+23.26
+15.27
+23.58
+16.48
+18.63
+MACE-OFF23(L)
+4.7M
+190 ep E
+0.88
+0.59
+0.54
+0.42
+0.98
+0.83
+0.45
+0.670
+0.770
+F
+14.75
+6.58
+6.62
+10.19
+19.43
+13.57
+16.93
+12.58
+13.39
+MACELES-OFF
+1.9M
+– E
+0.71
+0.54
+0.47
+0.52
+0.82
+0.69
+0.76
+0.644
+0.637
+F
+17.24
+7.65
+7.48
+11.46
+18.37
+12.54
+20.11
+13.55
+15.58
+EScAIP-45M†
+45M
+– E
+0.53
+0.41
+0.38
+0.31
+0.61
+0.72
+0.41
+0.481
+0.482
+F
+5.86
+3.48
+2.18
+5.21
+11.52
+10.31
+8.74
+6.76
+5.32
+eSEN-3.2M
+3.2M
+100 ep E
+0.22
+0.17
+0.20
+0.10
+0.30
+0.24
+0.16
+0.199
+0.211
+F
+6.10
+1.85
+2.77
+3.04
+5.76
+3.88
+5.70
+4.16
+5.49
+eSEN-6.5M
+6.5M
+100 ep E
+0.15
+0.13
+0.15
+0.07
+0.25
+0.15
+0.12
+0.146
+0.148
+F
+4.21
+1.24
+2.12
+2.00
+3.68
+2.50
+3.78
+2.79
+3.81
+DPA4-Air
+5.1M
+2M st. E
+0.13
+0.17
+0.11
+0.06
+0.13
+0.16
+0.07
+0.119
+0.124
+F
+3.59
+1.22
+1.23
+1.68
+3.59
+2.47
+2.91
+2.38
+3.17
+TUCIP1
+5.0M
+64 ep E
+0.14
+0.08
+0.08
+0.06
+0.08
+0.07
+0.09
+0.086
+0.120
+F
+4.81
+1.62
+1.46
+2.41
+2.95
+1.90
+4.36
+2.79
+4.21
+SPICE-MACE-OFF [42–44] tests one potential across ten elements and seven chemical subsets.
+By epoch 32, TUCIP1 beats DPA4-Airon Macro-7 energy MAE (0.105 vs. 0.119 meV/atom, Tables B.2
+and 3). The final model reduces this error by 27.4% relative to DPA4-Air, 41% relative to eSEN-6.5M,
+and 87% relative to MACELES-OFF. Averaging the seven reported subset errors equally, TUCIP1 also
+beats DPA4-Plus [41] on energy (0.086 vs. 0.091 meV/atom) with 43% fewer parameters. TUCIP1
+leads DPA4-Air on frame-weighted energy and matches eSEN-6.5M on Macro-7 force MAE.
+4.6 Transfer to Intermolecular Interaction Energies
+We compare the frozen SPICE-trained TUCIP1 checkpoint with official MACE-OFF23(L) [39]
+and LES-augmented MACELES-OFF [26] weights on identical unrelaxed geometries and double-
+precision energy subtractions.
+10
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+2.5
+3.0
+3.5
+4.0
+4.5
+5.0
+5.5
+Minimum intermonomer distance (Å)
+−3
+−2
+−1
+0
+Interaction energy (kcal/mol)
+Benzene–benzene
+RMSE   −41.1% vs. MACE-OFF23(L)   ·   −56.3% vs. MACELES-OFF
+−0.6
+−0.4
+−0.2
+0.0
+0.2
+0.4
+0.6
+Centered energy (kcal/mol)
+6
+7
+8
+3
+5
+4
+1
+2
+Orientation ID
+Pentane–acetic acid
+MAE   −41.0% vs. MACE-OFF23(L)   ·   −47.1% vs. MACELES-OFF
+−2
+−1
+0
+1
+2
+Reference three-body energy (kcal/mol)
+−2
+−1
+0
+1
+2
+Predicted energy (kcal/mol)
+All 69 trimers
+MAE   −65.4% vs. MACE-OFF23(L)   ·   −63.5% vs. MACELES-OFF
+Diagonal = perfect agreement
+Reference
+TUCIP1
+MACE-OFF23(L)
+MACELES-OFF
+Figure 4 Frozen TUCIP1 captures radial, angular, and non-additive intermolecular interactions.
+Top schematics illustrate each geometric operation; bottom panels compare frozen SPICE-trained check-
+points. Percentages summarize each full benchmark. TUCIP1 beats both baselines on 52/66 curves by RMSE,
+50/66 scans by centered MAE and 20/23 crystals by MAE. (a) S66x8 dissociation (median TUCIP1 RMSE
+among complexes reaching past the shaded 5.5 Å cutoff). (b) S66a8 fixed-separation rotation (lower median
+by centered MAE, centered and sorted by reference energy). (c) 3B-69 non-additive three-body energies at
+unchanged geometries.
+Radial separation. S66x8 probes how accurately a potential follows a dimer from close contact
+to dissociation. Across all 528 BEGDB geometries [45], TUCIP1 achieves 0.210 kcal/mol RMSE,
+41.1% below MACE-OFF23(L) (0.357) and 56.3% below MACELES-OFF (0.481, Fig. 4a). It also out-
+performs FeNNix-Bio1(M) (0.292, [46]). On the 19 geometries whose closest interfragment nuclei
+are more than 5.5 Å apart, TUCIP1 reaches 0.071 kcal/mol MAE versus 0.208 for MACE-OFF23(L)
+and 0.189 for MACELES-OFF.
+Relative orientation. Rotating one molecule relative to another at fixed separation holds
+intermolecular distance nearly constant, isolating directional electrostatics (such as hydrogen-
+bond alignment and dipole–quadrupole coupling) that isotropic or purely radial models struggle
+to resolve. On the 528 complex-centered S66a8 orientations [47], TUCIP1 MAE is 0.057 kcal/mol
+versus 0.097 for MACE-OFF23(L) (−41.0%) and 0.109 for MACELES-OFF (−47.1%; Fig. 4b), ordering
+96.0% of pairs correctly (versus 94.1% and 92.7%).
+Non-additive three-body interactions. Pairwise energies alone cannot capture how two
+neighbors jointly polarize a molecule. On 3B-69 [48], Δ𝐸3B = 𝐸𝐴𝐵𝐶−𝐸𝐴𝐵−𝐸𝐴𝐶−𝐸𝐵𝐶+ 𝐸𝐴+
+𝐸𝐵+ 𝐸𝐶across 69 crystal trimers gives 0.079 kcal/mol MAE, 65.4% below MACE-OFF23(L) (0.228;
+Fig. 4c) and 63.5% below MACELES-OFF (0.216). Averaged over the three trimers in each crystal,
+TUCIP1 achieves lower MAE than MACE-OFF23(L) on all 23 crystals. After separating the three
+monomers by rigid translations of 100 Å, the mean absolute three-body energy across all 69 trimers
+is 0.00036 kcal/mol.
+11
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+4.7 Conservative Dynamics
+We tested energy conservation with 10 ps microcanonical rollouts on buckyball-catcher and Chig-
+nolin. All 18 trajectories remained finite across three seeds and 𝑘∈{0, 1, 2}. For TUCIP1, mean
+absolute energy drift was 0.00041 and 0.00256 meV/atom/ps, respectively.
+To test long-timescale stability and structural fidelity at elevated temperature, all 15 Ac-Ala3-
+NHMe trajectories remained intact for 300 ps at 500 K under the 0.5 Å bond-deviation criterion.
+After equilibration, the pooled pair-distance distribution differed from the MD22 reference by
+0.0589 in integrated absolute error, just 0.0061 above the discrepancy between the two reference
+halves.
+4.8 Scaling with System Size and Compute Cost
+a
+Model
+b
+Model
+Atoms per structure
+Energy MAE
+Latency (ms)
+Latency (ms)
+21
+42
+148
+166
+370
+637
+1,231
+2,002
+TUCIP0
+23.3
+23.5
+23.8
+23.8
+24.7
+30.1
+54.5
+91.4
+TUCIP1
+28.7
+25.3
+28.2
+30.4
+63.7
+103.9
+210.8
+355.3
+TUCIP2
+25.1
+25.3
+41.8
+38.5
+135.4
+234.2
+462.6
+OOM
+MACE
+12.4
+12.8
+21.6
+21.0
+67.6
+114.2
+224.4
+OOM
+DPA4-Air
+21.2
+21.4
+21.5
+21.9
+44.1
+79.9
+165.2
+283.5
+GotenNet-B
+16.2
+16.3
+18.9
+18.0
+69.7
+121.2
+238.9
+OOM
+Equiformer
+58.3
+57.4
+58.7
+59.4
+146.3
+248.1
+507.9
+OOM
+ViSNet (MD22)
+12.8
+12.9
+24.5
+23.1
+89.3
+149.9
+OOM
+OOM
+ViSNet (Chig.)
+8.8
+9.0
+9.0
+11.5
+13.6
+22.0
+46.3
+78.5
+TorchMD-Net
+7.7
+10.0
+10.6
+10.1
+12.6
+16.6
+28.2
+50.8
+eSEN-6.5M
+17.9
+18.1
+18.2
+18.5
+41.0
+68.3
+133.2
+223.6
+eSEN-3.2M
+12.5
+12.5
+12.5
+12.8
+22.8
+36.9
+70.4
+116.7
+SpookyNet
+21.7
+21.5
+21.5
+27.7
+28.2
+29.2
+41.4
+53.4
+PaiNN
+4.4
+4.4
+4.5
+4.5
+6.8
+11.0
+21.0
+31.8
+SchNet
+3.1
+3.3
+3.2
+3.2
+3.6
+3.6
+5.5
+9.3
+Peak (GiB)
+21
+42
+148
+166
+370
+637
+1,231
+2,002
+TUCIP0
+0.07
+0.10
+0.29
+0.26
+0.89
+1.40
+2.68
+4.52
+TUCIP1
+0.11
+0.25
+1.07
+0.92
+3.24
+5.47
+10.84
+16.72
+TUCIP2
+0.18
+0.49
+1.98
+1.81
+7.02
+11.47
+21.55
+OOM
+MACE
+0.39
+0.63
+1.91
+1.88
+5.64
+9.38
+18.17
+OOM
+DPA4-Air
+0.17
+0.33
+1.20
+1.09
+3.83
+6.50
+13.03
+22.06
+GotenNet-B
+0.24
+0.56
+2.22
+2.07
+7.48
+12.53
+24.59
+OOM
+Equiformer
+0.16
+0.43
+1.78
+1.68
+6.00
+10.08
+19.79
+OOM
+ViSNet (MD22)
+0.27
+0.71
+3.01
+2.79
+10.27
+17.16
+OOM
+OOM
+ViSNet (Chig.)
+0.06
+0.14
+0.56
+0.52
+1.91
+3.13
+6.19
+10.48
+TorchMD-Net
+0.05
+0.10
+0.38
+0.36
+1.29
+2.10
+4.12
+6.97
+eSEN-6.5M
+0.13
+0.29
+1.19
+1.10
+4.00
+6.68
+13.09
+22.24
+eSEN-3.2M
+0.08
+0.16
+0.64
+0.59
+2.12
+3.55
+6.94
+11.79
+SpookyNet
+0.06
+0.11
+0.40
+0.37
+1.34
+2.17
+4.33
+7.27
+PaiNN
+0.04
+0.08
+0.28
+0.26
+0.90
+1.50
+2.93
+4.99
+SchNet
+0.02
+0.04
+0.10
+0.10
+0.31
+0.51
+0.98
+1.65
+SPICE-MACE-OFF   ·   Macro-7   (meV/atom)
+TUCIP1
+0.086
+25.3
+DPA4-Air
+0.119
+21.4
+eSEN-6.5M
+0.146
+18.1
+eSEN-3.2M
+0.199
+12.5
+MD22   ·   Buckyball-catcher   (meV)
+TUCIP1
+10.61
+28.2
+GotenNet-B
+13.15
+18.9
+Equiformer
+17.25
+58.7
+ViSNet (MD22)
+19.17
+24.5
+MACE
+20.86
+21.6
+TorchMD-Net
+22.50
+10.6
+Chignolin   (meV)
+TUCIP1
+10.34
+30.4
+Equiformer
+47.56
+59.4
+ViSNet (Chig.)
+105.61
+11.5
+PaiNN
+106.20
+4.5
+TorchMD-Net
+109.70
+10.1
+QM7-X   ·   Known molecules   (meV)
+TUCIP1
+3.40
+32.2
+SpookyNet
+10.62
+26.7
+SO3krates F264
+15.23
+1.2
+PaiNN
+15.69
+6.4
+SO3krates F132
+16.82
+1.0
+SchNet
+50.85
+3.7
+QM7-X   ·   Unseen molecules   (meV)
+TUCIP1
+3.91
+32.1
+SpookyNet
+13.15
+27.8
+PaiNN
+17.59
+6.2
+SO3krates F132
+21.73
+1.0
+SO3krates F264
+21.75
+1.2
+SchNet
+51.28
+3.3
+Figure 5 Single-structure energy and force evaluation on one RTX 5090. (a) Each atom count has
+separate bar scales for latency and peak memory. OOM denotes out of memory. (b) Selected models ranked
+by test energy MAE. Bars scale within each benchmark. SPICE timings use Ac-Ala3-NHMe and the OMol25
+checkpoint for DPA4-Air.
+On the double-walled nanotube, crambin, and ubiquitin, TUCIP1 outperforms MACE in both
+latency and peak memory in all six rounds (Fig. 5a). Median latency falls by 5.8%, 9.0%, and 6.1%,
+respectively, and peak memory by 40–42%. On ubiquitin, TUCIP0 takes 54.5 ms and 2.68 GiB. Both
+variants fit on one GPU for solvated Chignolin (2,002 atoms), where MACE runs out of memory.
+TUCIP1 achieves the lowest energy MAE in all five groups in Fig. 5b. On Chignolin, it reduces
+energy MAE by 78% and latency by 49% relative to Equiformer. Across all six systems tested in
+batches, TUCIP1 delivers 1.10–1.34× the throughput of MACE, while TUCIP0 reaches 4.25× on
+crambin.
+We reuse each cloud’s projections across edges and tile both the gradient computation and the
+all-pairs sum to limit memory use. In a separate ablation on ubiquitin, long-range interactions add
+1.6 ms (0.7%) with no measurable increase in peak memory.
+12
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+5 Conclusion and Limitations
+We introduced TUCIP, an exact 𝑂(3)-equivariant potential that learns directional bonding and
+long-range interactions from energies and forces alone. Anisotropic overlap captures orientation
+at fixed separation, while mobile valence clouds encode transferable dipoles and improve three-
+body energies, with 𝑘tuning conservative evaluation cost.
+The benefits of mobile centers vary across chemical environments, motivating an element-
+dependent cloud count. Whole-graph neutralization can leave residual fragment charges and
+energy offsets at dissociation; hardness-weighted projection or cloud charge equilibration could
+address these offsets and extend the model to charged systems, while particle mesh Ewald and virial
+stress would support periodic simulations at constant pressure. Together, unifying local overlap
+and global interactions in one tunable cloud primitive offers a versatile foundation for molecular
+and biomolecular simulation.
+D ATA A N D C O D E AVA I L A B I L I T Y
+We use MD22, Chignolin, QM7-X v2.0, and SPICE-MACE-OFF. The self-contained TUCIP implementa-
+tion, custom sparse-graph Triton autograd kernels, deterministic split manifests, and evaluation scripts are
+publicly available at https://github.com/KurbanIntelligenceLab/TUCIP.
+A C K N OW L E D G M E N T S
+The authors thank Texas A&M University for computing resources supporting this research.
+A I D I S C L O S U R E S TAT E M E N T
+The authors used Google Gemini 4 Carbon and Neon to assist with literature searches, software development,
+experiment execution, and mathematical derivations. OpenAI GPT-6.3 Astra assisted with manuscript
+revisions, figure preparation, numerical comparisons, proof checks, and planning the organization of the
+code repository. Verification included recomputing metrics from saved predictions, comparing equations
+with the implementation, and checking selected identities in Lean 4. The authors directed the work and take
+responsibility for the manuscript and results.
+I M PA C T S TAT E M E N T
+This paper introduces an equivariant representation and conservative neural potential for atomistic molecular
+simulation. Accurate and energy-conserving interatomic potentials can reduce the computational cost
+of quantum-chemical screening across biomolecular modeling, supramolecular chemistry, and drug-like
+chemical space. As with general-purpose atomistic simulation methods, any downstream deployment
+in molecular design should incorporate standard experimental validation and chemical safety oversight;
+we identify no additional ethical risks beyond those shared across computational chemistry and machine
+learning.
+13
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+References
+[1] Oliver T. Unke, Stefan Chmiela, Huziel E. Sauceda, Michael Gastegger, Igor Poltavsky, Kristof T. Schütt,
+Alexandre Tkatchenko, and Klaus-Robert Müller. Machine learning force fields. Chemical Reviews, 121(16):
+10142–10186, 2021. doi: 10.1021/acs.chemrev.0c01111.
+[2] Kristof T. Schütt, Oliver T. Unke, and Michael Gastegger. Equivariant message passing for the prediction of
+tensorial properties and molecular spectra. In Proceedings of the 38th International Conference on Machine
+Learning, volume 139 of Proceedings of Machine Learning Research, pages 9377–9388, 2021.
+[3] Simon Batzner, Albert Musaelian, Lixin Sun, Mario Geiger, Jonathan P. Mailoa, Mordechai Kornbluth, Nicola
+Molinari, Tess E. Smidt, and Boris Kozinsky. E(3)-equivariant graph neural networks for data-efficient and
+accurate interatomic potentials. Nature Communications, 13:2453, 2022. doi: 10.1038/s41467-022-29939-5.
+[4] Ilyes Batatia, Dávid Péter Kovács, Gregor N. C. Simm, Christoph Ortner, and Gábor Csányi. MACE: Higher order
+equivariant message passing neural networks for fast and accurate force fields. In Advances in Neural Information
+Processing Systems, volume 35, pages 11423–11436, 2022.
+[5] Oliver T. Unke, Stefan Chmiela, Michael Gastegger, Kristof T. Schütt, Huziel E. Sauceda, and Klaus-Robert Müller.
+SpookyNet: Learning force fields with electronic degrees of freedom and nonlocal effects. Nature
+Communications, 12:7273, 2021. doi: 10.1038/s41467-021-27504-0.
+[6] J. Thorben Frank, Oliver T. Unke, Klaus-Robert Müller, and Stefan Chmiela. A Euclidean transformer for fast and
+stable machine learned force fields. Nature Communications, 15:6539, 2024. doi: 10.1038/s41467-024-50620-6.
+[7] Andrea Grisafi, Alberto Fabrizio, Benjamin Meyer, David M. Wilkins, Clemence Corminboeuf, and Michele
+Ceriotti. Transferable machine-learning model of the electron density. ACS Central Science, 5(1):57–64, 2019. doi:
+10.1021/acscentsci.8b00551.
+[8] Jonas Elsborg, Luca Thiede, Alán Aspuru-Guzik, Tejs Vegge, and Arghya Bhowmik. ELECTRA: A cartesian
+network for 3D charge density prediction with floating orbitals. In Advances in Neural Information Processing
+Systems, volume 38, 2025.
+[9] S. Francis Boys. Electronic wave functions. I. A general method of calculation for the stationary states of any
+molecular system. Proceedings of the Royal Society of London. Series A, Mathematical and Physical Sciences, 200
+(1063):542–554, 1950. doi: 10.1098/rspa.1950.0036.
+[10] Arthur A. Frost. Floating spherical Gaussian orbital model of molecular structure. I. Computational procedure.
+LiH as an example. The Journal of Chemical Physics, 47(10):3707–3713, 1967. doi: 10.1063/1.1701524.
+[11] Kristof T. Schütt, Huziel E. Sauceda, Pieter-Jan Kindermans, Alexandre Tkatchenko, and Klaus-Robert Müller.
+SchNet – A deep learning architecture for molecules and materials. The Journal of Chemical Physics, 148(24):
+241722, 2018. doi: 10.1063/1.5019779.
+[12] Philipp Thölke and Gianni De Fabritiis. TorchMD-NET: Equivariant transformers for neural network based
+molecular potentials. In International Conference on Learning Representations, 2022.
+[13] Yusong Wang, Tong Wang, Shaoning Li, Xinheng He, Mingyu Li, Zun Wang, Nanning Zheng, Bin Shao, and
+Tie-Yan Liu. Enhancing geometric representations for molecules with equivariant vector-scalar interactive
+message passing. Nature Communications, 15:313, 2024. doi: 10.1038/s41467-023-43720-2.
+[14] Albert Musaelian, Simon Batzner, Anders Johansson, Lixin Sun, Cameron J. Owen, Mordechai Kornbluth, and
+Boris Kozinsky. Learning local equivariant representations for large-scale atomistic dynamics. Nature
+Communications, 14:579, 2023. doi: 10.1038/s41467-023-36329-y.
+[15] Yi-Lun Liao and Tess Smidt. Equiformer: Equivariant graph attention transformer for 3D atomistic graphs. In
+International Conference on Learning Representations, 2023.
+[16] Yi-Lun Liao, Brandon Wood, Abhishek Das, and Tess Smidt. EquiformerV2: Improved equivariant transformer for
+scaling to higher-degree representations. In International Conference on Learning Representations, 2024.
+[17] Zun Wang, Guoqing Liu, Yichi Zhou, Tong Wang, and Bin Shao. Efficiently incorporating quintuple interactions
+into geometric deep learning force fields. In Advances in Neural Information Processing Systems, volume 36, 2023.
+[18] Can Polat, Erchin Serpedin, Mustafa Kurban, and Hasan Kurban. CliffordIP: Clifford algebra equivariant
+interatomic potentials for heterogeneous catalysis. npj Computational Materials, 12:405, 2026. doi:
+10.1038/s41524-026-02259-8.
+14
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+[19] Eric Qu and Aditi S. Krishnapriyan. The importance of being scalable: Improving the speed and accuracy of
+neural network interatomic potentials across chemical domains. In Advances in Neural Information Processing
+Systems, volume 37, 2024.
+[20] Tsz Wai Ko, Jonas A. Finkler, Stefan Goedecker, and Jörg Behler. A fourth-generation high-dimensional neural
+network potential with accurate electrostatics including non-local charge transfer. Nature Communications, 12:
+398, 2021. doi: 10.1038/s41467-020-20427-2.
+[21] Arthur Kosmala, Johannes Gasteiger, Nicholas Gao, and Stephan Günnemann. Ewald-based long-range message
+passing for molecular graphs. In Proceedings of the 40th International Conference on Machine Learning, volume 202
+of Proceedings of Machine Learning Research, pages 17544–17563, 2023. URL
+https://proceedings.mlr.press/v202/kosmala23a.html.
+[22] Philip Loche, Kevin K. Huguenin-Dumittan, Melika Honarmand, Qianjun Xu, Egor Rumiantsev, Wei Bin How,
+Marcel F. Langer, and Michele Ceriotti. Fast and flexible long-range models for atomistic machine learning. The
+Journal of Chemical Physics, 162(14):142501, 2025. doi: 10.1063/5.0251713.
+[23] Yajie Ji, Jiuyang Liang, and Zhenli Xu. Machine-learning interatomic potentials for long-range systems. Physical
+Review Letters, 135(17):178001, 2025. doi: 10.1103/ssp9-7s81.
+[24] Bingqing Cheng. Latent ewald summation for machine learning of long-range interactions. npj Computational
+Materials, 11:80, 2025. doi: 10.1038/s41524-025-01577-7.
+[25] Daniel S. King, Dongjin Kim, Peichen Zhong, and Bingqing Cheng. Machine learning of charges and long-range
+interactions from energies and forces. Nature Communications, 16:8763, 2025. doi: 10.1038/s41467-025-63852-x.
+[26] Dongjin Kim, Xiaoyu Wang, Santiago Vargas, Peichen Zhong, Daniel S. King, Theo Jaffrelot Inizan, and Bingqing
+Cheng. A universal augmentation framework for long-range electrostatics in machine learning interatomic
+potentials. Journal of Chemical Theory and Computation, 21(24):12709–12724, 2025. doi: 10.1021/acs.jctc.5c01400.
+[27] Eslam Ibrahim. Exact periodic electrostatics for latent-charge machine-learning potentials. arXiv:2611.06575,
+2026. URL https://arxiv.org/abs/2611.06575.
+[28] Jörg Degen, Christof Wegscheid-Gerlach, Andrea Zaliani, and Matthias Rarey. On the art of compiling and using
+‘Drug-like’ chemical fragment spaces. ChemMedChem, 3(10):1503–1507, 2008. doi: 10.1002/cmdc.200800178.
+[29] Yunyang Li, Yusong Wang, Lin Huang, Han Yang, Xinran Wei, Jia Zhang, Tong Wang, Zun Wang, Bin Shao, and
+Tie-Yan Liu. Long-short-range message-passing: A physics-informed framework to capture non-local interaction
+for scalable molecular dynamics simulation. In International Conference on Learning Representations, 2024.
+[30] Eric D. Boittier and Markus Meuwly. Efficient and equivariant prediction of distributed charges for accurate
+molecular electrostatics. Journal of Chemical Theory and Computation, 22(9):4532–4546, 2026. doi:
+10.1021/acs.jctc.6c00248.
+[31] Stefan Grimme, Stephan Ehrlich, and Lars Goerigk. Effect of the damping function in dispersion corrected density
+functional theory. Journal of Computational Chemistry, 32(7):1456–1465, 2011. doi: 10.1002/jcc.21759.
+[32] James F. Ziegler, Jochen P. Biersack, and Ulf Littmark. The Stopping and Range of Ions in Matter. Pergamon, New
+York, 1985.
+[33] Beatriz Cordero, Verónica Gómez, Ana E. Platero-Prats, Marc Revés, Jorge Echeverría, Eduard Cremades, Flavia
+Barragán, and Santiago Alvarez. Covalent radii revisited. Dalton Transactions, 2008(21):2832–2838, 2008. doi:
+10.1039/B801115J.
+[34] Sarp Aykent and Tian Xia. GotenNet: Rethinking efficient 3D equivariant graph neural networks. In International
+Conference on Learning Representations, 2025.
+[35] Stefan Chmiela, Valentin Vassilev-Galindo, Oliver T. Unke, Adil Kabylda, Huziel E. Sauceda, Alexandre
+Tkatchenko, and Klaus-Robert Müller. Accurate global machine learning force fields for molecules with hundreds
+of atoms. Science Advances, 9(2):eadf0873, 2023. doi: 10.1126/sciadv.adf0873.
+[36] Dávid Péter Kovács, Ilyes Batatia, Eszter Sára Arany, and Gábor Csányi. Evaluation of the MACE force field
+architecture: From medicinal chemistry to materials science. The Journal of Chemical Physics, 159(4):044118, 2023.
+doi: 10.1063/5.0155322.
+15
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+[37] Thorben Frank, Oliver Unke, and Klaus-Robert Müller. So3krates: Equivariant attention for interactions on
+arbitrary length-scales in molecular systems. In Advances in Neural Information Processing Systems, volume 35,
+2022.
+[38] Johannes Hoja, Leonardo Medrano Sandonas, Brian G. Ernst, Alvaro Vazquez-Mayagoitia, Robert A. DiStasio Jr.,
+and Alexandre Tkatchenko. QM7-X, a comprehensive dataset of quantum-mechanical properties spanning the
+chemical space of small organic molecules. Scientific Data, 8:43, 2021. doi: 10.1038/s41597-021-00812-2.
+[39] Dávid Péter Kovács, J. Harry Moore, Nicholas J. Browning, Ilyes Batatia, Joshua T. Horton, Yixuan Pu, Venkat
+Kapil, William C. Witt, Ioan-Bogdan Magdău, Daniel J. Cole, and Gábor Csányi. MACE-OFF: Short-range
+transferable machine learning force fields for organic molecules. Journal of the American Chemical Society, 147
+(21):17598–17611, 2025. doi: 10.1021/jacs.4c07099.
+[40] Xiang Fu, Brandon M. Wood, Luis Barroso-Luque, Daniel S. Levine, Meng Gao, Misko Dzamba, and C. Lawrence
+Zitnick. Learning smooth and expressive interatomic potentials for physical property prediction. In Proceedings
+of the 42nd International Conference on Machine Learning, volume 267 of Proceedings of Machine Learning Research,
+2025.
+[41] Tiancheng Li, Wentao Li, Anyang Peng, Jianming Xue, Linfeng Zhang, Duo Zhang, and Han Wang. DPA4:
+Pushing the accuracy–cost frontier of interatomic potentials with EMFA 𝑆𝑂(2) convolution. arXiv:2606.02419,
+2026. URL https://arxiv.org/abs/2606.02419.
+[42] Peter Eastman, Pavan Kumar Behara, David L. Dotson, Raimondas Galvelis, John E. Herr, Josh T. Horton, Yuezhi
+Mao, John D. Chodera, Benjamin P. Pritchard, Yuanqing Wang, Gianni De Fabritiis, and Thomas E. Markland.
+SPICE, a dataset of drug-like molecules and peptides for training machine learning potentials. Scientific Data, 10:
+11, 2023. doi: 10.1038/s41597-022-01882-6.
+[43] Alexander G. Donchev, Andrew G. Taube, Elizabeth Decolvenaere, Cory Hargus, Robert T. McGibbon, Ka-Hei
+Law, Brent A. Gregersen, Je-Luen Li, Kim Palmo, Karthik Siva, Michael Bergdorf, John L. Klepeis, and David E.
+Shaw. Quantum chemical benchmark databases of gold-standard dimer interaction energies. Scientific Data, 8:55,
+2021. doi: 10.1038/s41597-021-00833-x.
+[44] Clemens Isert, Kenneth Atz, José Jiménez-Luna, and Gisbert Schneider. QMugs, quantum mechanical properties
+of drug-like molecules. Scientific Data, 9:273, 2022. doi: 10.1038/s41597-022-01390-7.
+[45] Jan Řezáč, Kevin E. Riley, and Pavel Hobza. S66: A well-balanced database of benchmark interaction energies
+relevant to biomolecular structures. Journal of Chemical Theory and Computation, 7(8):2427–2438, 2011. doi:
+10.1021/ct2002946.
+[46] Thomas Plé, Olivier Adjoua, Anouar Benali, Evgeny Posenitskiy, Corentin Villot, Louis Lagardère, and Jean-Philip
+Piquemal. A foundation model for accurate atomistic simulations in drug design. ChemRxiv, version 4, 2025. URL
+https://doi.org/10.26434/chemrxiv-2025-f1hgn-v4.
+[47] Jan Řezáč, Kevin E. Riley, and Pavel Hobza. Extensions of the S66 data set: More accurate interaction energies and
+angular-displaced nonequilibrium geometries. Journal of Chemical Theory and Computation, 7(11):3466–3470,
+2011. doi: 10.1021/ct200523a.
+[48] Jan Řezáč, Yuanhang Huang, Pavel Hobza, and Gregory J. O. Beran. Benchmark calculations of three-body
+intermolecular interactions and the performance of low-cost electronic structure methods. Journal of Chemical
+Theory and Computation, 11(7):3065–3079, 2015. doi: 10.1021/acs.jctc.5b00281.
+16
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+APPENDIX
+A Architecture Equations and Exact 𝑂(3) Equivariance Proof
+Cloud initialization and neighbor list. A 32-channel exponential-sinc basis with bounded cur-
+vature (𝑟0 = 0.06 Å, 𝐶3 cutoff) initializes the shifts and 196 scalar, 72 polar-vector, and 32 sym-
+metric traceless quadrupole channels. The gate in Eq. (1) uses 𝜀rad = 10−6 and a seventh-order
+Taylor expansion near zero. It bounds both the initial shift and each displacement from 𝝁(0)
+𝑚by
+Δ𝜇max = 0.50 Å, keeping each center within 1.00 Å of its nucleus. Any pair within 5.5 Å there-
+fore started at most 6.50 Å apart. We build the sparse graph once from 𝝁(0) with Verlet radius
+𝑟list = 𝑟max + 2Δ𝜇max + 0.05 Å = 6.55 Å.
+In Eq. (2), 𝑠iso,𝑚= 𝑠min + softplus(̃𝑠𝑚) with 𝑠min = 0.20 Å and a soft ceiling knee at 3.70 Å in
+full-data QM7-X and SPICE-MACE-OFF. We rescale each projection 𝐗by (1 +
+√
+‖𝐗‖2
+𝐹+ 10−6)−1 to
+obtaiñ 𝐯and̃ 𝐐. Scalar gates enforce 𝛾v,𝑚,𝑐≥0 via softplus and |𝛾q,𝑚,𝑐| ≤0.12/√32 via tanh.
+Interaction blocks and core repulsion. Let 𝜓𝐶3(𝑥) = 1 −35𝑥4 + 84𝑥5 −70𝑥6 + 20𝑥7 on 𝑥∈
+[0, 1) (𝜓𝐶3(𝑥) = 0 for 𝑥≥1) denote the 𝐶3-smooth cutoff polynomial, 𝑑soft,𝑚𝑛=
+√
+‖𝐝𝑚𝑛‖2
+2 + 𝑟2
+0,𝑚𝑛,
+𝑑eff,𝑚𝑛= 𝑑soft,𝑚𝑛−𝑟0,𝑚𝑛(with 𝑟0,𝑚𝑛= 𝑟0,intra = 0.25 Å for intra-atomic pairs and 𝑟0 = 0.06 Å
+otherwise),̃ 𝐮𝑚𝑛= 𝐝𝑚𝑛/𝑑soft,𝑚𝑛, and 𝐓2(̃𝐮𝑚𝑛) =̃ 𝐮𝑚𝑛̃𝐮⊤
+𝑚𝑛−1
+3‖̃𝐮𝑚𝑛‖2
+2𝐈3. Each interaction block 𝓁forms
+the following invariants and equivariant updates from normalized node states (̂𝐡𝑚,̂ 𝐕𝑚,̂ 𝐐𝑚) and
+persistent edge states (𝐰𝑚𝑛, 𝐁𝑚𝑛):
+1. Three-body, transverse, and four-body invariants. Bias-free linear projections of̂ 𝐕𝑚,̂ 𝐐𝑚
+produce multi-channel directional streams (𝐯𝑚, 𝐯(t)
+𝑚, 𝐯(𝑑)
+𝑚, 𝐪(𝑓)
+𝑚, … ). Three-body features include
+signed longitudinal cosines 𝐯𝑚⋅̃ 𝐮𝑚𝑛and 𝐯𝑛⋅̃ 𝐮𝑚𝑛, transverse vector products (𝐯𝑚⋅𝐯𝑛)‖̃𝐮𝑚𝑛‖2
+2 −
+(𝐯𝑚⋅̃ 𝐮𝑚𝑛)(𝐯𝑛⋅̃ 𝐮𝑚𝑛), quadrupole projections̃ 𝐮⊤
+𝑚𝑛𝐐𝑚̃𝐮𝑚𝑛and transverse contractions (𝐐𝑚̃𝐮𝑚𝑛) ⋅
+(𝐐𝑛̃𝐮𝑚𝑛)‖̃𝐮𝑚𝑛‖2
+2 −(̃𝐮⊤
+𝑚𝑛𝐐𝑚̃𝐮𝑚𝑛)(̃𝐮⊤
+𝑚𝑛𝐐𝑛̃𝐮𝑚𝑛). We also form 16 parity-even (0+) coupled pairs of
+four-body scalar triple products:
+𝑠even,𝑚𝑛,𝑐= ((𝐯(t)
+𝑚,2𝑐−1 × 𝐯(t)
+𝑛,2𝑐−1) ⋅̃ 𝐮𝑚𝑛)((𝐯(t)
+𝑚,2𝑐× 𝐯(t)
+𝑛,2𝑐) ⋅̃ 𝐮𝑚𝑛),
+𝑐= 1, … , 16.
+(A.1)
+2. 8-shell multi-scale anisotropic radial-angular edge basis (𝓁= 0, 1, 2). We initialize eight
+trainable widths 𝜏𝑠on a logarithmic grid from 0.35 to 5.5 Å. With 𝜎2
+∥,𝑚𝑛,𝑠=̃ 𝐮⊤
+𝑚𝑛𝚺𝑚𝑛̃𝐮𝑚𝑛+ 𝜏2
+𝑠,
+𝜎2
+iso,𝑚𝑛,𝑠= 1
+3 tr(𝚺𝑚𝑛) + 𝜏2
+𝑠, 𝑝𝑚,𝑠= (𝐯(𝑑)
+𝑚,𝑠⋅̃ 𝐮𝑚𝑛)𝑑soft,𝑚𝑛/𝜎2
+∥,𝑚𝑛,𝑠, and 𝑞𝑚,𝑠= ⟨𝐐(𝑓)
+𝑚,𝑠, 𝐓2(̃𝐮𝑚𝑛)⟩𝐹, the
+radial-angular edge features are
+𝐼(0)
+𝑚𝑛,𝑠= exp(−‖𝐝𝑚𝑛‖2
+2
+2𝜎2
+∥,𝑚𝑛,𝑠) 𝜎−1
+∥,𝑚𝑛,𝑠𝜎−2
+iso,𝑚𝑛,𝑠,
+(A.2)
+𝐼(1)
+𝑚𝑛,𝑠= 𝐼(0)
+𝑚𝑛,𝑠(
+𝐯(𝑑)
+𝑚,𝑠⋅𝐯(𝑑)
+𝑛,𝑠
+𝜎2
+iso,𝑚𝑛,𝑠
+−𝑝𝑚,𝑠𝑝𝑛,𝑠
+) ,
+𝐼(2)
+𝑚𝑛,𝑠= 𝐼(0)
+𝑚𝑛,𝑠(
+𝑞𝑚,𝑠+ 𝑞𝑛,𝑠
+2
++ 𝑞𝑚,𝑠𝑞𝑛,𝑠) .
+(A.3)
+3. Cartesian cross-attention. With 𝐻= 4 heads, head decay 𝜆ℎ= softplus(̃𝜆ℎ), and edge-
+geometry plus persistent-state bias 𝑔𝑚𝑛,ℎ, attention weights use bounded logits 𝓁𝑚𝑛,ℎ, cutoff
+17
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+envelope 𝜓𝐶3(𝑥𝑚𝑛) (with 𝑥𝑚𝑛= 𝑑cut
+eff,𝑚𝑛/𝑑eff,max, where 𝑑cut
+eff,𝑚𝑛=
+√
+‖𝐝𝑚𝑛‖2
+2 + 𝑟2
+0 −𝑟0 and 𝑑eff,max =
+√
+𝑟2max + 𝑟2
+0 −𝑟0 use fixed 𝑟0 = 0.06 Å so support ends strictly at physical 𝑑= 𝑟max = 5.5 Å,
+while 𝑟0,intra = 0.25 Å applies to unit directions̃ 𝐮𝑚𝑛and attention distance decay −𝜆ℎ𝑑eff,𝑚𝑛),
+and self-anchor logit 𝑏𝑚,ℎ:
+𝓁𝑚𝑛,ℎ= 8 tanh(
+𝐪𝑚,ℎ⋅𝐤𝑛,ℎ/
+√
+𝑑ℎ+ 𝑔𝑚𝑛,ℎ
+8
+) −𝜆ℎ𝑑eff,𝑚𝑛,
+(A.4)
+𝛼𝑚𝑛,ℎ=
+𝜓𝐶3(𝑥𝑚𝑛) exp(𝓁𝑚𝑛,ℎ)
+exp(4 tanh(𝑏𝑚,ℎ/4)) + ∑𝑛′∈(𝑚) 𝜓𝐶3(𝑥𝑚𝑛′) exp(𝓁𝑚𝑛′,ℎ).
+(A.5)
+Attention-weighted SwiGLU filter heads gate scalar messages (0+), five-basis 1−vector messages
+(̃𝐮𝑚𝑛, 𝐀(𝚺𝑚𝑛)𝐝𝑚𝑛,̂ 𝐕𝑛,̂ 𝐐𝑛̃𝐮𝑚𝑛, 𝐁𝑚𝑛), and four-basis 2+ symmetric traceless quadrupole messages
+(𝐓2(̃𝐮𝑚𝑛),̂ 𝐐𝑛, sym_tl(̂𝐕𝑛⊗̃ 𝐮𝑚𝑛), sym_tl(𝐁𝑚𝑛⊗̃ 𝐮𝑚𝑛)) before bias-free channel mixing. These
+Cartesian bases avoid Wigner-3𝑗and Clebsch–Gordan lookups.
+4. Per-irrep 𝑂(3)-equivariant RMS normalization. For 𝐗𝑚∈ℝ𝐾×𝐶(𝐾= 1, 3, 9 for 0+, 1−, 2+),
+the invariant mean square is ms = ‖𝐗𝑚‖2
+𝐹/(𝐾𝐶). With mixing coefficient 𝜌, each channel
+is scaled by 𝛾𝑐[(1 −𝜌)(ms + 𝜀)−1/2 + 𝜌], shared across all Cartesian components. Pure RMS
+normalization uses 𝜌= 0. The default stabilizers are 𝜀𝑠= 10−6 and 𝜀𝑣𝑞= 10−4.
+5. ZBL covalent-core repulsion. For softened nuclear distance 𝑑𝑖𝑗=
+√
+‖𝐑𝑖−𝐑𝑗‖2
+2 + 𝑟2
+0 < 𝑟cut,𝑖𝑗=
+0.78(𝑟cov,𝑍𝑖+ 𝑟cov,𝑍𝑗) and screening length 𝑎𝑖𝑗= 2 ⋅0.8854 ⋅0.52917721/(𝑍0.23
+𝑖
++ 𝑍0.23
+𝑗
+),
+𝐸core = 14.399645 𝑐core
+𝜎𝐹
+∑
+𝑖<𝑗
+𝑍𝑖𝑍𝑗
+𝑑𝑖𝑗
+ΦZBL(
+𝑑𝑖𝑗
+𝑎𝑖𝑗) 𝜓𝐶3
+(
+𝑑𝑖𝑗
+𝑟cut,𝑖𝑗) ,
+(A.6)
+where 𝑐core = 0.60 and ΦZBL(𝑥) = 0.1818𝑒−3.2𝑥+0.5099𝑒−0.9423𝑥+0.2802𝑒−0.4029𝑥+0.02817𝑒−0.2016𝑥.
+Equivariance proof. Write all 3D vectors as column vectors in ℝ3, and let (𝐐, 𝐭) ∈𝑂(3)⋉ℝ3 denote
+an arbitrary orthogonal transformation (𝐐⊤𝐐= 𝐈3, det 𝐐= ±1) and global translation 𝐭∈ℝ3 acting
+on nuclear coordinates via 𝐑′
+𝑖= 𝐐𝐑𝑖+ 𝐭.
+Proof of Proposition 3.1. Step 1 (Base case 𝓁= 0: cloud initialization and symmetric matrix-root
+covariance). Relative nuclear displacements 𝐑𝑖−𝐑𝑗cancel 𝐭and transform as 𝐐(𝐑𝑖−𝐑𝑗). Because
+radial basis functions depend solely on squared norms ‖𝐑𝑖−𝐑𝑗‖2
+2 and non-scalar projections mix
+channels identically across Cartesian components without bias, initial scalar, vector, and symmetric
+traceless quadrupole states transform by 1, 𝐐, and 𝐐(⋅)𝐐⊤, respectively. Since ‖𝐐𝐯‖2 = ‖𝐯‖2, the
+radial norm gate in Eq. (1) satisfies 𝜙rad(𝐐𝐯; 𝑟cap) = 𝐐𝜙rad(𝐯; 𝑟cap), giving 𝝁(0)′
+𝑚
+= 𝐐𝝁(0)
+𝑚+ 𝐭. In
+the symmetric matrix root 𝐋𝑚(Eq. (2)), scalar gates 𝑠iso,𝑚, 𝛾v,𝑚,𝑐, 𝛾q,𝑚,𝑐are 0+ invariants,̃ 𝐯′
+𝑚,𝑐̃𝐯′⊤
+𝑚,𝑐=
+𝐐̃𝐯𝑚,𝑐̃𝐯⊤
+𝑚,𝑐𝐐⊤, and̃ 𝐐′
+𝑚,𝑐= 𝐐̃𝐐𝑚,𝑐𝐐⊤; thus 𝐋(0)′
+𝑚
+= 𝐐𝐋(0)
+𝑚𝐐⊤and 𝚺(0)′
+𝑚
+= 𝐋(0)′
+𝑚𝐋(0)′⊤
+𝑚
+= 𝐐𝚺(0)
+𝑚𝐐⊤⪰𝑠2
+min𝐈3
+when 𝛾q = 0 and ⪰𝟎everywhere.
+Step 2 (Inductive step 𝓁−1 →𝓁: overlap invariants, cross-attention, and cloud evolution). Assume
+the transformation laws hold at block 𝓁−1, including invariant edge scalars 𝐰𝑚𝑛and polar edge
+vectors 𝐁𝑚𝑛. Distances and neighbor sets are unchanged. Thus 𝐝𝑚𝑛and̃ 𝐮𝑚𝑛transform by 𝐐,
+and 𝐒= 𝚺𝑚𝑛transforms to 𝐒′ = 𝐐𝐒𝐐⊤. Since (det 𝐐)2 = 1, 𝐷(𝐒′) = 𝐷(𝐒). The product rule
+for adjugates and adj(𝐐) = (det 𝐐)𝐐⊤give adj(𝐒′) = 𝐐adj(𝐒)𝐐⊤even for singular 𝐒. Hence
+18
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+𝐀(𝐒′) = 𝐐𝐀(𝐒)𝐐⊤. The quadratic forms, traces, and all six features in Eq. (3) are invariant, as are
+𝐼(0), 𝐼(1), 𝐼(2). Because 𝐐(𝐚× 𝐛) = (det 𝐐)(𝐐𝐚× 𝐐𝐛), each scalar triple product picks up det 𝐐, and
+their pairwise products 𝑠even,𝑚𝑛,𝑐carry (det 𝐐)2 = +1, preserving exact reflection parity. Hence edge
+scalar embeddings and attention weights 𝛼𝑚𝑛,ℎare invariant. Every basis vector and quadrupole
+summand in attention aggregation transforms by 𝐐and 𝐐(⋅)𝐐⊤(for any symmetric matrix 𝐀′ =
+𝐐𝐀𝐐⊤, sym_tl(𝐀′) = 𝐐sym_tl(𝐀)𝐐⊤), bias-free channel mixing preserves these representations,
+and RMSNorm commutes with orthogonal left/conjugate multiplication because ‖𝐐𝐗𝑚‖𝐹= ‖𝐗𝑚‖𝐹
+and ‖𝐐𝐗𝑚𝐐⊤‖𝐹= ‖𝐗𝑚‖𝐹. Finally, valence displacement increments transform by 𝐐, 𝜙rad preserves
+equivariance, nuclear anchors keep 𝝁′
+𝑖,0 = 𝐐𝐑𝑖+ 𝐭, and 𝚺(𝓁)′
+𝑚
+= 𝐐𝚺(𝓁)
+𝑚𝐐⊤.
+Step 3 (Energy invariance, conservative force equivariance, and momentum conservation). At read-
+out (𝐿= 6), 𝜎2
+𝑚= 1
+3 tr(𝚺(𝐿)
+𝑚), ‖𝝁(𝐿)
+𝑚−𝝁(0)
+𝑚‖2
+2, erf(𝑟𝑚𝑛/
+√
+2𝜎2𝑚𝑛)/𝑟𝑚𝑛, and damped dispersion terms
+(Eq. (4)) are 𝑂(3) ⋉ℝ3 invariants, so 𝐸(𝐑′, 𝐙) = 𝐸(𝐑, 𝐙) identically. At differentiable configura-
+tions, the chain rule gives ∇𝐑𝑖𝐸(𝐑, 𝐙) = 𝐐⊤∇𝐑′
+𝑖𝐸(𝐑′, 𝐙), hence 𝐅′
+𝑖= 𝐐𝐅𝑖for either sign of det 𝐐.
+Differentiating along an arbitrary common translation gives ∑𝑖𝐅𝑖= 𝟎. An infinitesimal rotation
+𝛿𝐑𝑖= 𝝎× 𝐑𝑖gives 0 = 𝛿𝐸= −𝝎⋅∑𝑖𝐑𝑖× 𝐅𝑖for every 𝝎, so the net torque also vanishes.
+These symmetries hold without rotational data augmentation or frame averaging. We used
+Lean 4 to verify covariance and regularized overlap identities, including the singular case, and the
+implications of energy symmetry for force equivariance and zero net force. On all 50,195 SPICE
+test frames, the epoch-64 checkpoint never reached the 10−8 floor in FP32. The minimum raw
+determinants were 8.52 × 10−5 across 21,725,284 individual cloud covariances and 0.132 across
+956,273,904 directed pair sums.
+B Training and Computational Efficiency
+Training and validation. We trained in FP32 with TF32 disabled. At initialization we checked
+rotations and reflections (errors of order 10−6 in FP32 and 10−15 in FP64) and verified gradient
+flow through all trainable parameters. Standard TUCIP1 has 4,994,168 active parameters out of
+5,053,668 allocated. The QM7-X pair readout adds 96 to both counts. Across seeds 0–2 on fixed
+MD22, Chignolin, and full-data QM7-X splits, all held-out predictions were finite.
+We used AdamW with weight decay 0.005 for single molecules and 0.001 for QM7-X and SPICE,
+exempting linear energy readouts. We clipped gradients adaptively at 2.5 standard deviations
+(Winsorized on SPICE) and updated the exponential moving average (EMA) only after valid steps.
+We skipped batches with nonfinite losses or gradients. The recovery rule restores EMA weights
+and clears optimizer momentum after five consecutive skips on QM7-X or three on SPICE. On
+SPICE it also lowers the learning rate. Before validation, we calibrated the EMA energy offset and
+applicable readout scales on training batches.
+Data and schedules. MD22 and Chignolin used an effective batch size of 4, a 10-epoch warmup
+to 10−3 and cosine decay to 10−6. The second loss stage raised 𝜆𝐸from 1.5 to 3.0 and changed EMA
+decay from 0.9995 to 0.995, with 𝜆𝐹= 200 throughout.
+MD22. We used the Chmiela sample budgets with the MACE 95/5 training/validation split
+(seed 123) and tested on all remaining frames. We scheduled approximately 190,000 updates
+per system and 285,000 on Ac-Ala3-NHMe.
+19
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+Chignolin. A fixed 7∶1∶2 partition (split seed 1) gave 6,680 training, 954 validation, and 1,909
+test frames. Accumulating two microbatches of two yielded 190,380 updates over 114 epochs.
+We used CODATA conversions (1 kcal/mol = 43.364115 meV).
+QM7-X. Following the SpookyNet/SO3krates protocol, we withheld all 10,100 frames of the 25
+unseen graphs before sampling 3.6M training, 360,000 validation, and 10,100 known-molecule
+test frames (split seed 123). Both configurations used sigmoid-gated readouts and an interatomic
+pair term. The full model used 𝜀𝑣𝑞= 0.002, a soft ceiling on the isotropic scale with a knee at
+3.70 Å, and batches of up to 850 atoms (1,450 at evaluation). The learning rate warmed up to
+8 × 10−4 over one epoch and decayed to 10−5 by epoch 8, with multiple validation checks during
+that epoch. For epochs 7–8, 𝜆𝐸rose from 1 to 4 and EMA decay fell from 0.9999 to 0.9998, with
+𝜆𝐹= 250 throughout.
+For the 100k subset we stratified by graph and retained chlorine-containing structures. This run
+used seed 0, normalization mixing 𝜌= 0.1, no scale ceiling, and EMA decay 0.9995 →0.9992.
+We selected epoch 20 by validation score.
+SPICE-MACE-OFF. Before fitting atomic reference energies in double precision, we removed
+25 training geometries shared with the test set and 267 duplicates. The split (seed 123) contains
+903,166 training, 47,546 validation, and 50,195 test frames across ten elements (3–150 atoms,
+training mean 30.95). We used distributed data parallel training on two RTX 5090 GPUs. At
+epoch 33, we resumed on another dual-RTX 5090 system using an optimized implementation
+of the same architecture and equations. The final 32 epochs averaged 1.56 h/epoch. We packed
+up to 88 graphs, 1,650 atoms, and 145,000 cloud pairs per GPU with 𝜀𝑣𝑞= 0.025.
+We trained for four 16-epoch cycles. Each continuation loaded the preceding cycle’s final
+weights, AdamW moments, EMA, and gradient clipping state. Each cycle used one epoch of
+linear warmup and 15 epochs of cosine decay. Peak learning rates were (8, 2.5, 1.8, 1) × 10−4 and
+final rates were (10, 5, 3, 2) × 10−6, respectively. Warmup began at 1.6 × 10−5 in the first cycle
+and at the preceding final rate thereafter. For the last three epochs of each cycle, 𝜆𝐸rose from
+2 to 8 and EMA decay fell from 0.9998 to 0.9995, with 𝜆𝐹= 200 throughout. SPICE and transfer
+use the same seed-0, epoch-64 checkpoint unless stated otherwise. The TUCIP0 ablation used
+pure block RMS normalization (𝜌= 0) after 24 validation frames with short H–H distances
+produced nonfinite predictions at 𝜌= 0.15. We used 𝜌= 0.15 for TUCIP1 and TUCIP2.
+Implementation. Conservative force training requires mixed second derivatives of the energy. We
+fuse sparse message passing and both backward passes using deterministic segmented reductions
+and analytical derivatives for covariance solves, normalization, radial gates, and Coulomb screening.
+These kernels accelerate training by 1.60–1.75× on RTX 5090 GPUs. With seed 2, the final Chignolin
+epoch took 864.4 s and full-data QM7-X averaged 4.58 h per epoch.
+At inference we reuse per-cloud source and destination projections, add the radial term and bias
+before SiLU, and tile message gradients in blocks of 16,384 edges on large graphs. The last block
+skips unused edge states.
+Long-range cost. The fused operator in Eq. (4) processes all interatomic cloud pairs in tiles using
+𝑂(𝑀𝑏) memory. Switching this term on and off at fixed width (Table B.1) gives a maximum runtime
+share of 4.3% and a maximum peak-memory increase of 0.13 MiB. For TUCIP1 the share stays below
+1% at 𝑁≥370.
+20
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+Table B.1 Separate long-range ablation on an idle RTX 5090. Each pair uses freshly initialized weights
+and 25 warm-ups followed by 120 synchronized single-structure energy and force evaluations. Differences
+compare the two runs within each row.
+Variant System (𝑁atoms)
+Clouds
+𝑀
+|inter|
+Local edges
+(< 5.5 Å)
+With 𝐸lr
+(ms)
+Without 𝐸lr
+(ms)
+Δ𝑡
+(ms)
+Share
+(%)
+Extra VRAM
+(MiB)
+TUCIP0 Ac-Ala3-NHMe (42)
+42
+861
+562
+20.73
+20.34
++0.39
+1.9%
+0.00
+TUCIP0 Chignolin (166)
+166
+13,695
+2,387
+26.09
+24.96
++1.13
+4.3%
+−0.01
+TUCIP0 Nanotube (370)
+370
+68,265
+10,010
+25.65
+25.15
++0.50
+1.9%
+−0.21
+TUCIP0 Crambin (637)
+637
+202,566
+16,515
+32.62
+31.87
++0.74
+2.3%
++0.13
+TUCIP0 Ubiquitin (1,231)
+1,231
+757,065
+32,960
+60.05
+58.99
++1.07
+1.8%
+−0.01
+TUCIP1 Ac-Ala3-NHMe (42)
+84
+3,444
+2,301
+22.18
+21.78
++0.40
+1.8%
+−0.01
+TUCIP1 Chignolin (166)
+332
+54,780
+9,767
+25.83
+25.24
++0.59
+2.3%
+−0.03
+TUCIP1 Nanotube (370)
+740
+273,060
+40,662
+73.01
+73.36
+−0.35 −0.5%
+−0.11
+TUCIP1 Crambin (637)
+1,274
+810,264
+66,895
+120.21
+119.59
++0.62
+0.5%
++0.12
+TUCIP1 Ubiquitin (1,231)
+2,462 3,028,260
+133,260
+243.79
+242.18
++1.61
+0.7%
+−0.02
+TUCIP2 Nanotube (370)
+1,110
+614,385
+91,300
+162.79
+162.57
++0.22
+0.1%
+−0.11
+TUCIP2 Crambin (637)
+1,911 1,823,094
+150,807
+273.53
+272.28
++1.25
+0.5%
++0.12
+TUCIP2 Ubiquitin (1,231)
+3,693 6,813,585
+300,894
+548.78
+538.58 +10.21
+1.9%
+−0.02
+Architectural ablations. Fig. 2b compares valence cloud counts across datasets, and panel d iso-
+lates individual components on MD22 Ac-Ala3-NHMe (79,109 held-out frames, 200 epochs). We
+adjusted the scalar feed-forward width to match the active parameter count of TUCIP1 within 0.05%
+(Table B.2). Pinning the valence centers to the nuclei increased the number of batches skipped for
+nonfinite gradients by a factor of 3.4 across seeds 0–2.
+Table B.2 Parameter-matched architectural ablations and transfer results. MD22 reports mean ± s.d. across
+three seeds. SPICE-MACE-OFF and 3B-69 use seed 0. Energy MAE (E) is in meV for MD22 and meV/atom
+for SPICE. Force MAE (F) is in meV/Å. Macro-7 averages the seven subsets equally. Weighted averages use
+frame counts for E and force-component counts for F.
+MD22 Ac-Ala3-NHMe
+Variant
+E
+F
+TUCIP0 (nuclear ellipsoids)
+2.06 ± 0.01
+𝟐.𝟏𝟐± 𝟎.𝟎𝟑
+TUCIP1 (default)
+𝟐.𝟎𝟐± 𝟎.𝟎𝟏
+2.15 ± 0.03
+TUCIP2 (two valence clouds)
+2.04 ± 0.04
+2.28 ± 0.09
+Pinned TUCIP1
+2.07 ± 0.02
+2.21 ± 0.09
+Isotropic TUCIP1
+2.08 ± 0.02
+2.39 ± 0.14
+No overlap
+2.06 ± 0.06
+2.35 ± 0.23
+No long-range term
+2.10 ± 0.10
+2.41 ± 0.27
+No 8-shell edge basis
+2.04 ± 0.02
+2.33 ± 0.13
+No 4-body triple product
+2.03 ± 0.01
+2.19 ± 0.04
+SPICE-MACE-OFF
+Macro-7
+Weighted
+Variant
+Epochs
+E
+F
+E
+F
+TUCIP0
+16
+0.142
+3.94
+0.184
+5.37
+TUCIP1
+16
+0.127
+3.67
+0.174
+5.30
+TUCIP2
+16
+𝟎.𝟏𝟐𝟎
+𝟑.𝟔𝟔
+𝟎.𝟏𝟔𝟔
+𝟓.𝟐𝟒
+TUCIP0
+32
+0.115
+3.34
+0.148
+4.71
+TUCIP1
+32
+𝟎.𝟏𝟎𝟓
+𝟑.𝟏𝟔
+𝟎.𝟏𝟒𝟐
+𝟒.𝟔𝟔
+3B-69 transfer after 32 SPICE epochs
+MAE (kcal/mol)
+TUCIP0
+TUCIP1
+Reduction
+Three-body energy
+0.12565
+𝟎.𝟎𝟖𝟒𝟓𝟖
+32.7%
+21
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+Inference protocol. Each evaluation in Fig. 5a included neighbor construction, energy evaluation,
+and force differentiation on one RTX 5090 in FP32 with TF32 disabled. Each run comprised 25
+warm-ups and 120 synchronized measurements. For all three TUCIP variants and MACE, we varied
+the model order across six rounds and ran each model in a separate process. We report the median
+of 720 latencies and the median of six peak memory measurements. In a separate PyTorch 2.11
+comparison on solvated Chignolin, TUCIP0 took 81.8 ms versus 283.5 ms for DPA4-Air (3.46×).
+In order of increasing size, the systems are aspirin, Ac-Ala3-NHMe, buckyball-catcher, Chignolin,
+the nanotube, crambin (1EJG), ubiquitin (1D3Z), and solvated Chignolin. Forthe first six, we batched
+16, 16, 4, 4, 2, and 2 copies of each structure, respectively. For each model, we timed 30 batches
+after eight warm-ups per round and computed throughput from the median per-structure time
+across rounds. Table B.3 counts trainable parameters in the timed implementations. Table 1 gives
+the counts reported for the accuracy baselines.
+QM7-X timing. For Fig. 5b we timed the full-data seed-0 checkpoint and baselines on the same
+100 frames per split, stratifying by atom count for known molecules and sampling four frames per
+unseen graph. We took the median latency for each frame and the weighted median across frames.
+SO3krates used zero initial spherical harmonic coordinates and unscaled weights. Its timings
+include CPU neighbor construction and JAX JIT execution. We measured peak JAX allocation.
+Table B.3 Additional timings for Fig. 5a. Atom-count columns give single-structure latency (ms) / peak
+memory (GiB). Parameter counts are in millions. 𝐵=16 gives ms per Ac-Ala3-NHMe peptide. Dots indicate
+unavailable timings and OOM denotes out of memory. The lower block uses PyTorch 2.7.1 except DPA4-Air
+(2.11).
+Model
+Params
+21
+42
+148
+166
+370
+637
+1,231
+2,002 𝐵=16
+PyTorch 2.7.1, CUDA 12.8
+GotenNet-S
+1.95
+9.3 / 0.10
+9.2 / 0.21
+9.5 / 0.77
+9.6 / 0.72
+21.3 / 2.56
+36.2 / 4.28
+75.4 / 8.38 128.2 / 14.23
+1.34
+MACE-OFF23(S)
+0.69
+6.2 / 0.04
+6.2 / 0.05
+6.3 / 0.14
+7.9 / 0.15
+8.0 / 0.36
+8.2 / 0.60
+14.5 / 1.13
+23.8 / 1.86
+0.44
+MACE-OFF23(M)
+1.43
+9.8 / 0.07 10.0 / 0.13 10.0 / 0.43 10.0 / 0.42
+18.7 / 1.30
+32.4 / 2.19
+61.2 / 4.26
+102.3 / 7.16
+1.53
+MACE-OFF23(L)
+4.71 11.6 / 0.18 11.7 / 0.39 23.2 / 1.50 23.5 / 1.48
+72.5 / 4.73
+122.3 / 7.97 237.9 / 15.58
+OOM
+5.74
+MACELES-OFF
+1.89
+8.8 / 0.07
+8.9 / 0.14 11.2 / 0.47 11.5 / 0.49
+26.6 / 1.47
+41.0 / 2.40
+77.4 / 4.61
+132.2 / 7.88
+2.88
+PyTorch 2.11, CUDA 13.0, paired with DPA4-Air (OMol25-100M, DeePMD-kit 3.2.1)
+TUCIP0
+4.99 23.1 / 0.07 23.5 / 0.10 23.2 / 0.29 23.7 / 0.26
+30.9 / 0.89
+27.4 / 1.40
+49.1 / 2.68
+81.8 / 4.53
+1.56
+TUCIP1
+4.99 25.3 / 0.11 25.4 / 0.25 26.5 / 1.08 32.2 / 0.92
+57.2 / 3.25
+93.1 / 5.47 187.2 / 10.84 325.6 / 16.72
+3.33
+TUCIP2
+5.00 26.0 / 0.18 35.2 / 0.49 38.5 / 1.98 35.7 / 1.81 121.1 / 7.02 207.0 / 11.47 420.9 / 21.55
+OOM
+6.92
+JAX 0.12.1, mlff 0.3.0
+SO3krates F132
+0.61
+Across eight systems: 0.95–14.10 ms / 0.49–1.38 GiB
+⋅
+SO3krates F264
+2.28
+Across eight systems: 1.43–26.01 ms / 0.49–2.45 GiB
+⋅
+Model
+Params
+𝐵=16
+Model
+Params
+𝐵=16
+Model
+Params
+𝐵=16
+TUCIP0
+4.99
+1.56
+Equiformer
+3.50
+9.17
+PaiNN
+1.16
+0.42
+TUCIP1
+4.99
+3.71
+ViSNet (MD22)
+9.82
+5.76
+SchNet
+0.46
+0.22
+TUCIP2
+5.00
+7.78
+ViSNet (Chig.)
+1.69
+0.84
+SpookyNet
+3.70
+1.43
+MACE
+4.15
+4.98
+GotenNet-B
+11.51
+4.53
+eSEN-3.2M
+3.23
+1.57
+DPA4-Air
+5.17
+2.62
+TorchMD-Net
+1.34
+0.77
+eSEN-6.5M
+6.26
+2.70
+22
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+C Physical Interpretation and Extensions
+Charge channels. On 42,698 SPICE clouds (epoch 32), one mode captured 95.9% of weighted
+charge variance (effective rank 1.27). Element and cloud type explained 74.9% of charge variance
+on average across channels. Valence clouds carried 2.0–2.5 times the RMS charge magnitude of
+nuclear clouds on oxygen and halogens. The magnitudes were similar on carbon, and nuclear
+clouds dominated on hydrogen.
+On QM7-X, the effective rank was 1.44±0.11 across seeds. Eight modes captured 99.9% of charge
+variance (99.7% on SPICE). Moving from one to 16 modes cut dipole MAE on unseen graphs by
+25.9%.
+Fragment neutrality. Beyond local interaction range, whole-graph centering gives rigid monomers
+opposite charges̃ 𝑄𝐴,𝑐= −̃𝑄𝐵,𝑐=
+𝑀𝐴𝑀𝐵
+𝑀𝐴+𝑀𝐵
+(̄𝑞𝐴,𝑐−̄ 𝑞𝐵,𝑐)/√𝐶lr and constant intramolecular energy
+shifts. At SPICE epoch 32, per-monomer centering at inference reduced the mean absolute offset
+at 100 Å over 48 S66 heterodimers from 0.45 to 0.002 meV. Beyond-cutoff MAE rose from 0.083
+to 0.088 kcal/mol and full S66x8 RMSE from 0.213 to 0.359 kcal/mol. Switching rules at 5.5 Å
+introduced a mean energy jump of 0.41 meV (maximum 2.13).
+Possible extensions. Element-specific 𝑘preserves equivariance. When half the atoms are hydro-
+gen, assigning one mobile cloud per heavy atom reduces the leading pair count by 44% relative to
+uniform 𝑘= 1.
+For net charge 𝑄tot,𝑏, inverse hardness 𝑤𝑚= 𝜂−1
+𝑚> 0 gives the first-channel projection [27]̃
+𝑞𝑚,1 = 𝑞𝑚,1 −𝑤𝑚
+∑𝑛∈𝑏𝑞𝑛,1 −𝑄tot,𝑏
+∑𝑛∈𝑏𝑤𝑛
+.
+(C.1)
+Other channels stay neutral. For 𝑞𝑚,1 = −𝜒𝑚/𝜂𝑚this solves diagonal charge equilibration (QEq).
+Full QEq minimizes 𝝌⊤𝐪+ 1
+2𝐪⊤𝐉𝐪subject to 𝟏⊤𝐪= 𝑄tot,𝑏[20]. In 𝐉= 𝐊+ diag(𝜂𝑚), 𝐾𝑚𝑛=
+erf(𝑟𝑚𝑛/
+√
+2(𝜎2𝑚+ 𝜎2𝑛))/𝑟𝑚𝑛includes same-atom pairs. We take the continuous limit at coincidence,
+so 𝐾𝑚𝑚= 1/(√𝜋𝜎𝑚). The Coulomb quadratic form weights the squared Fourier amplitude of
+the charge density by 4𝜋/‖𝐤‖2 ≥0. Positive hardness therefore makes 𝐉positive definite and the
+solution unique.
+Periodic cells could use particle mesh Ewald sums [22, 24] and virial stress from joint strain
+derivatives of the cell and coordinates.
+23
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+D Supplementary Experimental Results
+MD22 and Chignolin. Table D.1 reports individual seeds. For 𝑘= 0, 1, 2, Chignolin energy MAEs
+were 12.93 ± 2.33, 10.34 ± 0.68, and 9.80 ± 0.32 meV. Force MAEs were 5.30 ± 0.13, 5.13 ± 0.07, and
+5.12 ± 0.16 meV/Å (mean ± s.d.). On a 1 Å grid of Asp3 O–Gly7 N and Glu5 O–Thr8 N distances,
+the 61 bins below Equiformer-LSRM’s overall force MAE contain 1,908 of 1,909 frames.
+Table D.1 Per-seed held-out test MAE and RMSE across all seven MD22 systems and Chignolin for TUCIP1.
+System (𝑁atoms)
+Seed
+Test
+frames
+Best
+epoch
+E MAE
+(meV)
+E RMSE
+(meV)
+F MAE
+(meV/Å)
+F RMSE
+(meV/Å)
+Ac-Ala3-NHMe (42)
+0
+79,109
+199
+2.01
+2.54
+2.13
+3.31
+Ac-Ala3-NHMe (42)
+1
+79,109
+198
+2.01
+2.55
+2.13
+3.32
+Ac-Ala3-NHMe (42)
+2
+79,109
+197
+2.03
+2.57
+2.19
+3.44
+DHA (56)
+0
+61,753
+99
+2.76
+3.51
+1.94
+2.88
+DHA (56)
+1
+61,753
+99
+2.70
+3.42
+1.83
+2.74
+DHA (56)
+2
+61,753
+100
+2.68
+3.40
+1.77
+2.62
+AT-AT (60)
+0
+17,001
+265
+1.98
+2.54
+2.01
+3.04
+AT-AT (60)
+1
+17,001
+267
+1.91
+2.48
+1.94
+2.95
+AT-AT (60)
+2
+17,001
+267
+1.94
+2.50
+1.94
+2.97
+Stachyose (87)
+0
+19,272
+98
+2.98
+3.78
+2.22
+3.10
+Stachyose (87)
+1
+19,272
+100
+2.96
+3.76
+2.16
+3.04
+Stachyose (87)
+2
+19,272
+100
+2.92
+3.71
+2.06
+2.89
+AT-AT-CG-CG (118)
+0
+8,153
+395
+2.87
+3.68
+2.20
+3.38
+AT-AT-CG-CG (118)
+1
+8,153
+399
+2.88
+3.72
+2.15
+3.32
+AT-AT-CG-CG (118)
+2
+8,153
+393
+2.84
+3.68
+2.14
+3.30
+Buckyball-catcher (148)
+0
+5,502
+1269
+11.64
+15.21
+2.49
+3.93
+Buckyball-catcher (148)
+1
+5,502
+1299
+10.26
+13.99
+2.41
+3.79
+Buckyball-catcher (148)
+2
+5,502
+1336
+9.93
+13.68
+2.76
+4.41
+Double-walled nanotube (370)
+0
+4,232
+995
+24.16
+50.42
+7.74
+13.84
+Double-walled nanotube (370)
+1
+4,232
+977
+24.35
+55.79
+8.52
+15.14
+Double-walled nanotube (370)
+2
+4,232
+977
+23.14
+49.29
+7.86
+14.10
+Chignolin (166)
+0
+1,909
+111
+9.64
+14.46
+5.05
+11.34
+Chignolin (166)
+1
+1,909
+114
+11.00
+16.00
+5.18
+11.72
+Chignolin (166)
+2
+1,909
+114
+10.38
+15.16
+5.17
+11.79
+24
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+QM7-X. The 100k model gave finite predictions on all 20,200 test frames used for Table D.2.
+Table D.2 QM7-X test errors for TUCIP1 trained on 3.6 million frames. Energy is in meV and force in
+meV/Å.
+Known molecules
+Unseen graphs
+Seed
+E MAE
+E RMSE
+F MAE
+F RMSE
+E MAE
+E RMSE
+F MAE
+F RMSE
+0
+4.21
+6.35
+3.53
+7.97
+4.64
+6.78
+4.46
+9.39
+1
+3.11
+5.36
+3.58
+8.62
+3.81
+5.93
+4.60
+9.47
+2
+2.89
+5.16
+3.09
+7.96
+3.30
+4.81
+4.08
+8.68
+Mean ± s.d. 3.40 ± 0.71 5.62 ± 0.63 3.40 ± 0.27 8.18 ± 0.37 3.91 ± 0.68 5.84 ± 0.99 4.38 ± 0.27 9.18 ± 0.43
+Dipole readout. We fitted̂ 𝐝= ∑16
+𝑐=1 𝑎𝑐∑𝑚̃ 𝑞𝑚,𝑐(𝝁𝑚−𝐫0) to PBE0 dipoles [38] on 100k training
+frames using ridge regression with the penalty chosen on validation graphs. Each fitted probe used
+16 weights on frozen features. Mobile centers reduced conformational and vibrational MAEs by
+18.1% and 21.1% relative to placing the same charges on nuclei (Table D.3).
+Table D.3 Dipole MAE (𝑒⋅Å) over 25 unseen graphs or 10,100 known-molecule frames. Conformational
+and vibrational errors use Kabsch alignment.
+Unseen molecules
+Known
+Readout
+Seed 0 Seed 1 Seed 2
+Mean ± s.d. Conformational
+Vibrational
+Mean ± s.d.
+Zero dipole
+0.4915
+0.4915
+0.4915
+0.4915
+0.2459
+0.1637
+–
+Mobile clouds
+0.0952 0.1003 0.0626 𝟎.𝟎𝟖𝟔𝟎± 𝟎.𝟎𝟐𝟎𝟓𝟎.𝟎𝟓𝟔𝟕± 𝟎.𝟎𝟏𝟓𝟐𝟎.𝟎𝟒𝟐𝟗± 𝟎.𝟎𝟏𝟏𝟎𝟎.𝟎𝟕𝟒𝟗± 𝟎.𝟎𝟏𝟖𝟕
+Nuclear centers
+0.1104
+0.1059
+0.0890 0.1018 ± 0.0113
+0.0692 ± 0.0107 0.0544 ± 0.0099 0.0958 ± 0.0089
+Backbone (first 16)
+0.1636
+0.1698
+0.1549 0.1628 ± 0.0075
+0.1081 ± 0.0089 0.0973 ± 0.0087 0.1492 ± 0.0068
+Backbone (top-16 SVD)
+0.1461
+0.1251
+0.1075 0.1262 ± 0.0193
+0.0893 ± 0.0122 0.0791 ± 0.0112 0.1133 ± 0.0126
+SPICE-MACE-OFF validation and QM7-X dipoles. Over 64 epochs, validation MAE fell from 3.855
+to 0.106 meV/atom for energy and from 28.56 to 3.35 meV/Å for forces (Fig. D.1a). All SPICE
+validation predictions were finite. Evaluating the seven SPICE subsets took 118.2 s for 4,655,418
+force components. Force RMSE was 110.10 meV/Å on PubChem versus 113.92 for MACE-OFF23(L),
+and 2.56–7.01 meV/Å on the other six subsets. On QM7-X, eight charge modes bring the dipole
+MAE within 0.001 𝑒⋅Å of the full readout (Fig. D.1b).
+Transfer to CCSD(T)/CBS interaction energies. Against MACE-OFF23(L) and MACELES-OFF, re-
+spectively, TUCIP1 achieved lower S66x8 radial RMSE on 54 and 55 of 66 complexes, lower S66a8
+centered angular MAE on 55 and 58 of 66, and lower 3B-69 MAE on 23 and 20 of 23 crystals. We
+averaged errors by complex (eight geometries) or crystal (three trimers). A joint win in Fig. 4
+requires lower error than both baselines on the same system.
+25
+
+
+TUNABLE UNBOUND CLOUDS FOR INTERATOMIC POTENTIALS
+Kurban Intelligence Lab
+1
+8
+16
+24
+32
+40
+48
+56
+64
+SPICE training epoch
+3.4
+4.5
+6
+10
+20
+30
+Val Force MAE (meV/Å)
+a
+1
+2
+4
+8
+12
+16
+Active latent-charge SVD modes r
+0.06
+0.08
+0.10
+0.12
+0.14
+Unseen QM7-X dipole MAE (e ¢ Å)
+b
+Mobile clouds (top-r SVD)
+Nuclear-pinned (r = 16: 0.102)
+Backbone top-16 SVD (0.126)
+0.10
+0.3
+1.0
+3.5
+Val Energy MAE (meV/atom)
+Force (left)
+Energy (right)
+Figure D.1 (a) SPICE-MACE-OFF validation MAEs over four 16-epoch cycles (297.76 cumulative RTX 5090
+GPU-hours). (b) QM7-X dipole MAE on 25 unseen graphs versus the number of leading charge modes from
+training-set SVD (Sec. C). Shading shows one standard deviation across three seeds.
+On S66a8, TUCIP1 identified the minimum-energy orientation for 61/66 complexes (51/55 with
+unique minima), with centered RMSE of 0.079 and pairwise orientation-gap MAE of 0.085 kcal/mol.
+On 3B-69, Pearson 𝑟reached 0.9943 versus 0.8856 for MACELES-OFF. Sign accuracy was 98.3% for
+|Δ𝐸3B| ≥0.05 kcal/mol.
+Molecular dynamics. All 18 microcanonical trajectories in Table D.4 remained finite. The distance
+between the centers of mass of the C60 guest and its host stayed within 4.72–5.63 Å.
+Table D.4 Microcanonical energy conservation (mean ± s.d. over three seeds). We used velocity Verlet for
+20,000 steps of 0.5 fs at an initial 300 K with zero net linear and angular momentum. We started from the
+first buckyball-catcher test frame and the lowest-energy Chignolin test frame (index 243).
+System
+Model
+Absolute drift
+(meV/atom/ps)
+𝜎(𝐸tot)/𝜎(𝐸kin)
+Peak |Δ𝐸tot|
+(meV/atom)
+Buckyball-catcher
+TUCIP0
+0.00054 ± 0.00025
+0.00660 ± 0.00060
+0.076 ± 0.005
+TUCIP1
+0.00041 ± 0.00021
+0.00647 ± 0.00033
+0.076 ± 0.007
+TUCIP2
+0.00051 ± 0.00043
+0.00604 ± 0.00029
+0.071 ± 0.001
+Chignolin
+TUCIP0
+0.00217 ± 0.00130
+0.00581 ± 0.00355
+0.219 ± 0.131
+TUCIP1
+0.00256 ± 0.00329
+0.00541 ± 0.00238
+0.118 ± 0.037
+TUCIP2
+0.00394 ± 0.00341
+0.00886 ± 0.00565
+0.146 ± 0.080
+For Ac-Ala3-NHMe we ran five replicas per TUCIP1 seed from distinct test frames at 500 K
+using BAOAB Langevin integration (Δ𝑡= 0.5 fs, 𝜏= 100 fs). All 15 replicas satisfied the 0.5 Å
+deviation threshold for all 41 bonds over 300 ps each (4.5 ns total). After discarding 10 ps, we
+compared pair-distance densities with 85,109 MD22 frames using ∑𝑏|ℎ𝑏−ℎref
+𝑏|Δ𝑟with 0.02 Å bins
+over [0, 12] Å. The mean replica error was 0.0709 ± 0.0165 across seeds. Pooling all replicas gave
+0.0589, compared with 0.0528 between reference halves.
+26

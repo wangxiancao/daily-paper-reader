@@ -1,0 +1,2816 @@
+FACTO-ACKS2: A charge-density-informed machine
+learning interatomic potential for reactive
+electrode-electrolyte interfaces
+Taiping Hu1, Runze Liu1,2,†, Li Fu1,3,†, Chang Han1, Siyuan Liu1, Tianze Zheng1,
+Sheng Gong1, Bin Jin1,3,†, Xinyan Wang1, Wen Yan1,∗, Kuang Yu1,∗, Shenzhen Xu1,∗
+1ByteDance Seed, 2University of California San Diego, 3Peking University
+†Work done as interns at ByteDance Seed, ∗Corresponding authors
+Abstract
+Machine learning interatomic potentials (MLIPs) have substantially advanced atomistic simulations
+of bulk materials, yet their application to lithium-ion battery solid-electrolyte interfaces (SEIs)
+remains challenging. Electrochemical reactions involve charge transfer, interfacial polarization,
+and variable ionic charge states, thus demanding an explicitly long-range electrostatic interaction
+formulation, whereas existing electrostatic MLIPs rely either on arbitrary partial-charge partitioning
+or on latent charges without self-consistent charge equilibration. Here we introduce FACTO-ACKS2,
+a charge-density-informed framework that couples a local equivariant FACTO model with our
+proposed core-valence Atom-Condensed Kohn-Sham DFT Approximated to Second Order (ACKS2)
+nonlocal self-consistent electrostatic module. The framework is trained end-to-end against smeared
+reciprocal-space charge densities together with total energies and atomic forces, without requiring
+partition-derived atomic charge labels. We further construct a dataset containing more than 124
+thousand interfacial configurations for metallic Li, lithiated graphite, and lithiated silicon anodes,
+paired with electrolyte formulations covering 3 common lithium salts, 20 primary electrolyte
+solvents, and 20 additives. Extensive evaluations demonstrate that FACTO-ACKS2 not only
+achieves high accuracy within explored formulation spaces, but also generalizes robustly across
+long-timescale reactive trajectories, large-size interfacial systems, and even solvent and additive
+molecules unseen in our training set. Overall, by integrating reciprocal-space charge density, energy,
+and force supervision, FACTO-ACKS2 enables predictive, first-principles-accurate simulations of
+complex electrochemical interfaces while maintaining explicit electronic fidelity.
+Date: December 16, 2026
+Correspondence: Wen Yan at wen.yan@bytedance.com, Kuang Yu at kuangyu.2025@bytedance.com and
+Shenzhen Xu at xushenzhen@bytedance.com
+1
+Introduction
+The electrochemical performance, rate capability, and calendar life of lithium-ion batteries are fundamentally
+governed by the microscopic structure and chemical reactivity of the solid-electrolyte interface (SEI) [1, 2].
+During initial charging and subsequent cycling, electrolyte salts, solvents, and functional additives undergo
+competing interfacial reactions [3–7]. Resolving these elementary reaction pathways and the resulting interfacial
+1
+arXiv:2612.23832v1  [cond-mat.mtrl-sci]  15 Dec 2026
+
+
+morphology requires atomistic simulations that simultaneously achieve quantum-mechanical accuracy for
+bond breaking and charge redistribution while accessing nanosecond timescales and multi-thousand-atom
+spatial dimensions. Conventional ab initio molecular dynamics (AIMD) based on density functional theory
+(DFT) has provided valuable mechanistic insights into early-stage interfacial decomposition [8, 9], yet its cubic
+computational scaling (O(N 3)) restricts simulations to a few hundred atoms over tens of picoseconds.
+Machine learning interatomic potentials (MLIPs) have emerged as a powerful paradigm to overcome this
+accuracy-efficiency tradeoff by learning high-dimensional potential energy surfaces directly from first-principles
+reference data [10–18]. Rapid progress in modern MLIPs has enabled atomistic simulations with near-DFT
+fidelity across diverse materials at orders-of-magnitude lower computational cost than ab initio methods.
+However, mainstream MLIPs predominantly rely on a locality assumption (the nearsightedness principle),
+decomposing the total energy into atomic contributions governed by finite-ranged local environments, typically
+using cutoff radii of 5-6 Å. Although high-capacity local MLIPs can achieve strong energy and force accuracy
+in charge-neutral phases with strong ionic screening, a purely short-range formulation remains physically
+incomplete at heterogeneous SEIs: it omits explicit long-range electrostatics beyond local cutoffs, provides no
+access to spatial charge-density distributions or interfacial charge transfer, and cannot respond to variations
+in the net electron count [19].
+Incorporating explicit long-range electrostatic interactions into local MLIPs has therefore attracted growing
+attention in systems where the long-range electrostatic physics plays a dominant role [19–22]. Existing
+electrostatic MLIPs can be categorized along two design perspectives: how atomic charges are determined
+and how electrostatic degrees of freedom are supervised. First, regarding charge determination, one class of
+models predicts atomic or latent charges directly from finite-cutoff local descriptors via a neural network
+readout before evaluating Coulomb interactions, without the process of global charge equilibration [23–27].
+Conversely, nonlocal self-consistent models, such as fourth-generation neural network potentials [20–22],
+use local features to predict environment-dependent physical parameters (e.g., atomic electronegativities
+and hardnesses) rather than charges directly, and then determine the atomic charges by self-consistently
+minimizing a global electrostatic energy functional under charge conservation, thereby enabling nonlocal
+charge redistribution across the system. However, existing models predominantly adopt the electronegativity
+equalization method (EEM) [28] or charge equilibration (QEq) [29] method, both of which approximate the
+nonlocal Kohn-Sham kinetic energy semi-locally and consequently suffer from unphysical fractional-charge
+dissociation limits [30, 31]. The Atom-Condensed Kohn-Sham DFT Approximated to Second Order (ACKS2)
+model [31] resolves this issue by introducing an explicit electronic kinetic energy response term and has been
+used as the long-range model in a recent electrostatic MLIP developed by Han and Kim [32]. Second, regarding
+supervision strategy, conventional charge-equilibrated MLIPs fit electrostatic parameters explicitly to atomic
+partial charges derived from empirical partitioning schemes [21, 22], introducing inevitable arbitrariness as
+partial charges are not quantum-mechanical observables [33–36]. Note that Han and Kim [32] also used the
+Hirshfeld charge [37] as fitting labels. Alternatively, latent-charge schemes omit charge-related loss terms and
+train solely on total energies and forces [24–27]. While this strategy avoids empirical charge partitioning, the
+learned latent charges serve merely as internal variables for fitting the potential energy surface, which may
+not be able to represent physically meaningful charge distributions.
+Moreover, the development of a transferable interfacial MLIP is also severely constrained by the scarcity of
+first-principles training data across the vast combinatorial chemical space of battery electrolytes [38]. Although
+large-scale datasets and transferable MLIPs have recently been established for organic molecules and liquid
+electrolytes, such as QRNN [39], SPICE [40], MACE-OFF [41], and BAMBOO [42], these efforts remain
+restricted to non-reactive molecular or bulk-liquid environments. While large-scale solid-liquid interface
+datasets, notably OC25 [43] and SoLiD26 [44], have very recently emerged, they are tailored primarily
+toward electrocatalytic surfaces in aqueous or simple single-solvent media rather than multi-component
+battery electrolytes. Consequently, a comprehensive, high-level DFT dataset that systematically captures
+strong interfacial polarization, reductive ring-opening, defluorination, and radical recombination covering
+representative anode materials and multi-component electrolyte formulations remains absent.
+In this work, we address both methodological and data bottlenecks by introducing FACTO-ACKS2, a charge-
+density-informed framework that couples the local equivariant FACTO MLIP [45] with our proposed explicit
+2
+
+
+core-valence ACKS2 long-range electrostatic module [31]. In the dual-charge ACKS2 implementation, each
+atom is represented by a fixed point-charge ionic core and a variable Gaussian valence electron distribution,
+establishing a direct physical correspondence with pseudopotential KS-DFT calculations. Crucially, rather
+than relying on partitioned atomic partial charges or leaving latent charges unsupervised, we develop a joint
+optimization strategy that supervises the coupled model end-to-end using Gaussian-smeared reciprocal-space
+DFT charge densities alongside total energies and atomic forces, avoiding the need for partitioned atomic-
+charge labels. Furthermore, we curate a comprehensive DFT-r2SCAN-level [46] anode-electrolyte interfacial
+reaction dataset spanning three representative anodes (metallic lithium, lithiated graphite, and lithiated
+silicon), three common lithium salts (LiPF6, LiFSI, and LiTFSI), 20 solvents and diluents, and 20 electrolyte
+additives. Extensive benchmarks demonstrate that FACTO-ACKS2 simultaneously achieves first-principles
+fidelity in energies, forces, and charge densities while generalizing robustly across long-timescale reactive
+dynamics, extended system sizes, unseen electrolyte molecules, and variable interfacial charge states.
+2
+MethodologicalPrinciples
+FACTO-ACKS2 decomposes the total potential energy into a short-range FACTO residual branch and a
+long-range ACKS2 electrostatic branch (Fig. 1a). Given the nuclear coordinates {Ri}N
+i=1, atomic species,
+and the prescribed total system charge QTotal, the two parallel branches contribute additively to the total
+potential energy and atomic forces:
+ETotal = EResidual + EACKS2,
+(1)
+FTotal = FResidual + FACKS2 = −∇REResidual −∇REACKS2.
+(2)
+In this decomposition, the ACKS2 branch resolves global charge equilibration and returns equilibrated atomic
+charges, their associated electrostatic and electronic kinetic energy EACKS2, atomic forces FACKS2, and a
+reciprocal-space charge density (detailed formulations of the ACKS2 branch are provided in Section 6.1 and
+the Supplementary Information). The FACTO residual branch mainly accounts for short-range contributions
+to the potential energy that are not represented by the ACKS2 functional. Thus, total energies and forces
+receive contributions from both branches, whereas the predicted charge density is supplied by ACKS2. The
+two parameter sets are optimized jointly under a composite training objective.
+2.1
+Reciprocal-Space Charge Density Supervision and Fourier Transform
+To avoid the arbitrariness of empirical atomic-charge partitioning [33–36], we propose supervising the ACKS2
+branch against the smeared three-dimensional charge density distribution in reciprocal space based on three
+considerations:
+• Arbitrariness of real-space grid comparison: Directly comparing three-dimensional charge densities
+by discretizing real space onto a numerical mesh suffers from practical ambiguities, as choices of grid
+topology, relative alignment, and mesh resolution introduce substantial numerical arbitrariness, especially
+across heterogeneous supercells of varying sizes.
+• Natural discretization and physical cutoff in reciprocal space: Comparing charge densities in reciprocal
+space provides a far more tractable and well-defined alternative. For any periodic supercell, the wavevector
+(k-point) sampling density in reciprocal space is naturally and uniquely determined by the supercell
+dimensions, avoiding manual grid-partitioning choices. Moreover, imposing a spherical wavevector cutoff
+|k| ≤kcut (kcut = 4.0 Bohr−1 in this work) carries a clear physical meaning, corresponding to the
+high-frequency spatial cutoff of real-space charge-density fluctuations.
+• Gaussian smearing of near-nuclear charge density oscillations: Because capturing interfacial charge
+redistribution and long-range electrostatics does not require resolving the rapidly oscillating electron
+density in the immediate vicinity of atomic nuclei, we introduce a unified Gaussian kernel Gσcommon(r)
+of width σcommon to smear out high-frequency near-nuclear density oscillations identically in both the
+reference DFT and model-predicted charge densities:
+3
+
+
+Figure 1
+Overview of the FACTO-ACKS2 joint learning framework. (a) Dual-branch architecture coupling
+the ACKS2 long-range electrostatic branch with the FACTO short-range residual branch.
+A medium-size (M)
+and a lightweight FACTO backbone [45] are employed in the residual and ACKS2 branches, respectively (refer to
+Section 6.2 for more details). (b) A local FACTO embedding and parameter head predict environment-dependent
+electronegativities, hardnesses, and valence Gaussian widths for each atom. Softness cutoff radii and amplitudes are
+trainable element-specific and element-pair-specific parameters, respectively. In addition to the species and coordinates
+shown, the periodic cell and prescribed total system charge enter the electrostatic calculation (ACKS2 solver), returning
+energies, forces, and charge densities contributed by the ACKS2 branch.
+ρsmr(r) =
+∫︂
+ρ(r′)Gσcommon(r −r′) dr′,
+(3)
+Gσcommon(r) =
+1
+(2πσ2common)3/2 exp
+(︃
+−
+|r|2
+2σ2common
+)︃
+,
+(4)
+where ρsmr(r) is the smeared real-space charge density and ρ(r′) denotes the real-space charge density of
+either reference DFT or ACKS2. By the convolution theorem, real-space Gaussian smoothing reduces in
+reciprocal space to a multiplicative Gaussian damping envelope:
+˜ρsmr(k) = ˜ρ(k) ˜Gσcommon(k),
+(5)
+˜Gσcommon(k) = exp
+(︃
+−1
+2|k|2σ2
+common
+)︃
+.
+(6)
+4
+
+
+Here ˜ρsmr(k) and ˜ρ(k) denote the smeared and unsmeared reciprocal-space charge densities, respectively,
+˜ρ(k) = 1
+Ω
+∫︂
+Ω
+ρ(r)e−ik·r dr,
+(7)
+˜ρsmr(k) = 1
+Ω
+∫︂
+Ω
+ρsmr(r)e−ik·r dr,
+(8)
+where Ωis the volume of the periodic supercell. Requiring the Gaussian envelope ˜Gσcommon(k) to attenuate
+to 10−3 at the cutoff wavevector kcut = 4.0 Bohr−1 uniquely determines the common smearing width as
+σcommon = 0.93 Bohr.
+In pseudopotential-based KS-DFT calculations, each atom i is naturally represented as a point-like ionic
+core carrying a fixed effective nuclear charge Zi (determined by the pseudopotential valence configuration) at
+position Ri, together with a continuous signed valence electronic charge density ρvalence(r) ≤0 evaluated on a
+real-space grid. The reciprocal-space ionic core charge density ˜ρcore
+DFT(k) and valence charge density ˜ρvalence
+DFT
+(k)
+are obtained via Fourier transformation as:
+˜ρcore
+DFT(k) = 1
+Ω
+N
+∑︂
+i=1
+Zie−ik·Ri,
+(9)
+˜ρvalence
+DFT
+(k) = 1
+Ω
+∫︂
+Ω
+ρvalence(r)e−ik·r dr.
+(10)
+Because ρvalence(r) integrates to the total signed valence electronic charge, the net smeared DFT reciprocal-
+space charge density serving as our supervision target is given by:
+˜ρsmr
+DFT(k) = ˜Gσcommon(k) ˜ρDFT(k) = ˜Gσcommon(k)
+[︁
+˜ρcore
+DFT(k) + ˜ρvalence
+DFT
+(k)
+]︁
+.
+(11)
+2.2
+Physical Foundation of ACKS2 and the Dual-Charge Core-Valence Formulation
+Conventional EEM [28] and QEq [29] models approximate the Hartree term via a second-order expansion in
+atomic charges. The well-known shortcomings of the EEM and QEq models are that they allow unphysical
+through-space charge transfer over arbitrary distances, leading to fractional molecular charges in the bond-
+dissociation limit and cubic scaling of the static dipole polarizability with system size [30, 31]. ACKS2 [31]
+overcomes both fundamental limitations by introducing the electronic kinetic energy Ts[ρ] in the energy
+functional and expressing it via a Legendre transform [31, 47] of the ground-state energy E◦
+gs[˜u, Ne] of Ne
+non-interacting fermions in a trial KS potential ˜u(r). Specifically, applying the ground-state variational
+principle to the non-interacting reference system yields the dual inequality
+Ts[ρ] ≥E◦
+gs[˜u, Ne] −
+∫︂
+ρ(r)˜u(r) dr;
+(12)
+writing Ts[ρ] as the supremum over ˜u(r) and expanding the trial potential around the reference KS potential
+uref(r) in the basis of dimensionless atoms-in-molecules (AIM) weight functions {wi(r)} with scalar atomic
+potential amplitudes {Ui} lead to the foundational ACKS2 ansatz [31]:
+⎧
+⎪
+⎪
+⎪
+⎪
+⎨
+⎪
+⎪
+⎪
+⎪
+⎩
+Ts[ρ] = sup
+˜u
+{︃
+E◦
+gs[˜u, Ne] −
+∫︂
+ρ(r)˜u(r) dr
+}︃
+,
+˜u(r) = uref(r) +
+N
+∑︂
+i=1
+Uiwi(r).
+(13)
+Expanding this Legendre functional to second order in both the atomic population deviations {qi} and the
+dual atomic potential variables {Ui} under the zero-mean gauge constraint ∑︁N
+i=1 Ui = 0 (since ∑︁
+i wi(r) = 1)
+yields the second-order ACKS2 kinetic energy functional:
+TACKS2(q1, . . . , qN) =
+max
+{Ui}
+∑︁
+i Ui=0
+⎧
+⎨
+⎩
+1
+2
+N
+∑︂
+i,j=1
+UiXijUj +
+N
+∑︂
+i=1
+(µs,i + Ui)qi
+⎫
+⎬
+⎭,
+(14)
+5
+
+
+where µs,i is the KS kinetic contribution to the atomic chemical potential (which can be absorbed into the
+intrinsic atomic electronegativity), and Xij is the atom-condensed KS linear response matrix. For detailed
+theoretical derivations, please refer to Ref. [31].
+The total energy functional of ACKS2 is expressed as the original QEq energy EQEq plus the kinetic energy
+functional TACKS2:
+EACKS2 = EQEq + TACKS2.
+(15)
+For simplicity, we express the ACKS2 energy functional in the form of a quadratic function of the variables
+q = (q1, q2, . . . , qN)T and U = (U1, U2, . . . , UN)T:
+EACKS2(q, U) = χTq + 1
+2qTJq + qTU + 1
+2UTXU,
+(16)
+where χ = (χ1, χ2, . . . , χN)T is a column vector consisting of atomic electronegativities, J is the hardness
+matrix, and X = [Xij] is the softness matrix. Minimizing EACKS2 over atomic charges at fixed total system
+charge 1Tq = QTotal, together with the maximization over the auxiliary potential under the constraint
+1TU = 0, leads to charge redistributions through both electrostatic and kinetic-response contributions. For
+more details, please refer to Section S1.1 and Ref. [31].
+As shown in the Fourier-transform formulation above, pseudopotential DFT inherently partitions each atom
+into a fixed point-like ionic core and a diffuse valence electron distribution. Standard ACKS2 formulations [31],
+however, represent each atom by a single net charge (such as a single Gaussian charge distribution), obscuring
+the physical distinction between rigid ionic cores and polarizable valence electron clouds when matching DFT
+charge densities. To achieve a physically consistent correspondence with pseudopotential DFT, we propose a
+dual-charge ACKS2 framework that explicitly separates ionic core and valence electron degrees of freedom.
+We define the net charge qi of an atom i as:
+qi = q+
+i + q−
+i ,
+(17)
+where q+
+i ≡Zi > 0 denotes the fixed point-charge ionic core determined by the pseudopotential, and q−
+i < 0
+denotes the variable spherical Gaussian valence electron charge characterized by a specific environment-
+dependent width σ−
+i . Under this dual-charge representation, we can also write the total ACKS2 energy
+functional (see Section 6.1 and the Supplementary Information) and employ the Lagrange multiplier method
+to solve this linear system and obtain the equilibrated valence charges q−and auxiliary potentials U.
+Once q−is solved, the real-space Gaussian valence electron density ρvalence
+ACKS2(r) = ∑︁N
+i=1 q−
+i Gσ−
+i
+(r −Ri) is
+analytically Fourier-transformed into reciprocal space:
+˜ρvalence
+ACKS2(k) = 1
+Ω
+N
+∑︂
+i=1
+q−
+i e−ik·Ri exp
+(︃
+−1
+2|k|2(σ−
+i )2
+)︃
+.
+(18)
+Combining ˜ρvalence
+ACKS2(k) with the point-core structure factor ˜ρcore
+ACKS2(k) = 1
+Ω
+∑︁N
+i=1 q+
+i e−ik·Ri = 1
+Ω
+∑︁N
+i=1 Zie−ik·Ri
+and multiplying by the common Gaussian filter ˜Gσcommon(k) yields the smeared reciprocal-space ACKS2
+charge density:
+˜ρsmr
+ACKS2(k) = ˜Gσcommon(k)
+[︁
+˜ρcore
+ACKS2(k) + ˜ρvalence
+ACKS2(k)
+]︁
+.
+(19)
+2.3
+Joint Training Architecture and Loss Function
+As illustrated in Fig. 1a, the FACTO-ACKS2 framework employs two independent equivariant FACTO
+embedding networks [45] to parameterize the short-range residual branch and the long-range ACKS2 branch
+in parallel. Both branches take atomic species and coordinates as input. In the FACTO residual branch,
+a medium-size (M) FACTO backbone [45] encodes local many-body atomic environments and maps them
+through a linear readout head to predict the short-range residual energy EResidual and conservative residual
+forces FResidual = −∇REResidual (network hyperparameters are detailed in Section 6.2). Concurrently, in
+the ACKS2 branch (Fig. 1b), a lightweight FACTO embedding network and parameter head predict three
+local-environment-specific parameters for each atom i, including the electronegativity χ0
+i , the atomic hardness
+6
+
+
+Ji, and the valence Gaussian width σ−
+i , while the softness cutoff radius Ci and the softness scaling factor Xsoft,
+two additional parameters introduced by the ACKS2 method, are treated as trainable element-specific and
+element-pair-specific parameters, respectively. These parameters, together with the nuclear coordinates and
+atomic species, are fed into the dual-charge ACKS2 KKT solver to compute the ACKS2 energy EACKS2, atomic
+forces FACKS2, and reciprocal-space charge density ˜ρACKS2(k) (subsequently transformed to the smeared
+˜ρsmr
+ACKS2(k)). Finally, the energy and force contributions from both branches are summed to yield the total
+potential energy ETotal and total atomic forces FTotal, together with the ACKS2 charge density ˜ρsmr
+ACKS2(k).
+Both branches are jointly optimized end-to-end by minimizing a composite objective function LTotal that
+combines the per-atom energy mean absolute error (MAE, LE), the atom-wise force-vector Euclidean (ℓ2)
+error (LF ), the normalized reciprocal-space charge density error (L˜ρ/s˜ρ), and a physical valence-charge sign
+penalty (Lpenalty):
+LTotal = wELE + wF LF + w˜ρ
+L˜ρ
+s˜ρ
++ Lpenalty,
+(20)
+with loss weights set to (wE, wF , w˜ρ) = (3.0, 3.0, 4.0). For a training batch of Nframes interfacial structures,
+where structure b contains Nb atoms and Nk,b reciprocal-space grid points within 0 < |k| ≤kcut, the four loss
+terms are defined as:
+LE =
+1
+Nframes
+Nframes
+∑︂
+b=1
+1
+Nb⃓⃓⃓⃓⃓
+ETotal,b −
+(︄
+EDFT,b −
+Nb
+∑︂
+i=1
+Eref(Zb,i)
+)︄⃓⃓⃓⃓⃓
+,
+(21)
+LF =
+1
+∑︁Nframes
+b=1
+Nb
+Nframes
+∑︂
+b=1
+Nb
+∑︂
+i=1
+∥FTotal,b,i −FDFT,b,i∥2 ,
+(22)
+L˜ρ =
+1
+Nframes
+Nframes
+∑︂
+b=1
+(︄√︄
+1
+Nk,b
+∑︂
+k
+[Re ∆˜ρsmr
+b
+(k)]2 +
+√︄
+1
+Nk,b
+∑︂
+k
+[Im ∆˜ρsmr
+b
+(k)]2
+)︄
+,
+(23)
+Lpenalty =
+1
+Nframes
+Nframes
+∑︂
+b=1
+1
+Nb
+Nb
+∑︂
+i=1
+λq sigmoid
+(︂
+kq q−
+b,i
+)︂
+,
+(24)
+where Eref(Zb,i) is a fixed pre-calibrated element-specific atomic reference energy, ∆˜ρsmr
+b
+(k) = ˜ρsmr
+ACKS2,b(k) −
+˜ρsmr
+DFT,b(k) denotes the complex residual of the Gaussian-smeared reciprocal-space charge density, and s˜ρ is a
+scalar normalization factor initialized from the mean L˜ρ of the first global training batch and held frozen
+thereafter so that the density term L˜ρ/s˜ρ is commensurate in magnitude with LE and LF . Finally, the frame-
+and atom-averaged sigmoidal penalty Lpenalty (with λq = 100 and kq = 500 e−1, corresponding to a sharp
+transition width of ∼1/500 e near zero) discourages non-negative valence charges in accordance with the
+physical definition of valence electrons.
+3
+Results
+3.1
+In-Distribution Performance on Training and Held-Out Test Sets
+We construct a comprehensive interfacial dataset (see Section 6.3 for dataset generation) comprising 124,046
+DFT-r2SCAN-labeled configurations, covering three representative anode materials (metallic Li, lithiated
+graphite, and amorphous lithiated silicon) combined with electrolyte formulations spanning 3 common lithium
+salts (LiPF6, LiFSI, and LiTFSI), 20 primary solvent/diluent molecules, and 20 additive molecules (see Figs. 2a
+and 2b). The complete list of these molecules is provided in Supplementary Table S1. We then randomly split
+this interfacial dataset into a training set (90%) and a held-out test set (10%). Fig. 2c compares the predictions
+of the jointly trained FACTO-ACKS2 model against reference DFT values across the training and held-out
+test sets for all three supervised quantities. On the training and test sets, FACTO-ACKS2 yields per-atom
+energy root-mean-square errors (RMSEs) of 0.746 and 0.751 meV · atom−1, respectively, and Cartesian force
+component RMSEs of 0.0308 and 0.0492 eV · Å
+−1
+, respectively. For the smeared reciprocal-space charge
+density ˜ρsmr(k), the RMSEs are 2.15 × 10−5 e · Å
+−3
+on the training set and 2.14 × 10−5 e · Å
+−3
+on the test
+set. Correspondingly, the coefficients of determination (R2) are 0.9988 on both the training and test sets.
+7
+
+
+Figure 2 Dataset overview and in-distribution performance of FACTO-ACKS2 on the training and held-out test
+sets. (a) Chemical building blocks of the interfacial reaction dataset, comprising three representative anode materials
+together with representative species from the library of 20 primary solvents/diluents (upper right) and 20 electrolyte
+additives. Complete solvent and additive information is listed in Supplementary Table S1. (b) Side-view atomic
+snapshots of representative interfacial slab configurations from the dataset. (c) Parity plots comparing FACTO-ACKS2
+predictions against reference DFT values for per-atom total energy (left), Cartesian atomic force components (middle),
+and combined real and imaginary parts of the Gaussian-smeared reciprocal-space charge density ˜ρsmr(k) (right) across
+the training set (upper) and the held-out test set (bottom). Color bars indicate point density on a logarithmic scale,
+and dashed diagonal lines denote exact agreement.
+These results indicate that incorporating explicit ACKS2 electrostatics and reciprocal-space charge-density
+supervision preserves sub-meV energy accuracy and low force errors on heterogeneous interfacial configurations
+while simultaneously providing self-consistent spatial charge-density predictions.
+3.2
+Molecular Dynamics Stability and Out-of-Distribution Transferability
+While static evaluations on a random test split measure in-distribution interpolation, practical atomistic
+simulations of electrochemical interfaces require stable trajectory propagation over hundreds of picoseconds
+8
+
+
+and transferability across larger supercells and new electrolyte components. We thus evaluate the frozen
+FACTO-ACKS2 model across three out-of-distribution (OOD) test sets: (i) 500 ps molecular dynamics (MD)
+trajectories within the explored formulation space, (ii) expanded interfacial supercells with total atom counts
+up to 2,500 within the explored chemical space, and (iii) 50 ps MD trajectories of electrolyte formulations
+containing unseen solvent and additive molecules. As a supplementary test (see Supplementary Note S2.1
+and Supplementary Fig. S1), we also evaluate the transferability of the ACKS2 model across variable total
+electron numbers (QTotal̸ = 0).
+3.2.1
+Long-Timescale MD Simulations in Explored Formulation Space
+To examine whether FACTO-ACKS2 remains reliable on interfacial configurations generated after extended
+MD evolution, we randomly select 100 electrolyte formulations from the explored formulation space and pair
+each with the three anodes to construct 300 interfacial systems. We perform 500 ps NV T simulations at
+300 K for each system and analyze the solvent molecule count as a function of simulation time (see Fig. 3a).
+The simulation timescale of 500 ps is sufficient for the current scale of interface configurations, as the number
+of undissociated electrolyte molecules reaches a plateau. We then extract 10 snapshots at 10 ps intervals
+from the final 100 ps of each trajectory, yielding a total of 3,000 configurations used in the subsequent
+DFT re-labeling. Across all 3,000 evolved snapshots, FACTO-ACKS2 achieves a per-atom energy RMSE of
+0.701 meV · atom−1, a Cartesian force component RMSE of 0.0311 eV · Å
+−1
+, and a smeared reciprocal-space
+charge density RMSE of 1.84 × 10−5 e · Å
+−3
+(Fig. 3b), comparable to the errors observed on the static test
+split. To further evaluate the ability of FACTO-ACKS2 to describe electronic degrees of freedom, we perform
+inverse Fourier transformation of ˜ρsmr(k) to reconstruct the smeared three-dimensional real-space valence
+charge density ρsmr(r) and visualize two-dimensional cross-sections passing through randomly selected atoms
+(Fig. 3c). The smeared real-space valence charge density predicted by the ACKS2 branch agrees closely with
+the corresponding DFT reference slices. This indicates that FACTO-ACKS2 maintains electronic fidelity
+while achieving low energy and force errors over sub-nanosecond reactive trajectories.
+3.2.2
+System-Size Scalability in Explored Formulation Space
+To evaluate spatial transferability to larger interfacial supercells after long-timescale evolution, we construct 300
+expanded interfacial systems (containing 1,631-2,500 atoms per supercell; representative atomic configurations
+are shown in Fig. 4a) spanning the three anodes and 100 explored electrolyte formulations. We note that
+capping the benchmark system size at 2,500 atoms does not reflect an intrinsic scaling limit of FACTO-ACKS2,
+but rather approaches the practical computational limit of reference DFT calculations. All 300 systems
+complete 500,000 NV T MD steps (500 ps with a 1 fs timestep) at 300 K without trajectory instability. We
+extract the final frame of each trajectory to yield 300 configurations used in the DFT labeling. On this
+expanded-size benchmark, FACTO-ACKS2 maintains low prediction errors, with a per-atom energy RMSE
+of 2.02 meV · atom−1, a force component RMSE of 0.041 eV · Å
+−1
+, and a smeared reciprocal-space charge
+density RMSE of 8.76 × 10−6 e · Å
+−3
+(Fig. 4b). Smeared real-space charge density cross-sections reconstructed
+from Fourier coefficients around representative atoms remain in close agreement with reference DFT results
+(Fig. 4c). These low errors for energies, forces, and electronic degrees of freedom demonstrate that the
+FACTO-ACKS2 model scales reliably to multi-thousand-atom electrode-electrolyte interfaces.
+3.2.3
+Generalization to Unseen Solvent and Additive Molecules
+To assess the transferability of FACTO-ACKS2 to unseen electrolyte components, we randomly sample 100
+electrolyte formulations from an expanded formulation space in which each formulation contains at least one
+unseen primary solvent or additive (see Fig. 5a), and pair them with the three anodes to build 300 interfacial
+systems. We then perform 50 ps NV T simulations at 300 K for each system, and sample configurations at
+1 ps intervals between 41 and 50 ps, resulting in 3,000 configurations used for labeling. Across these unseen
+molecular formulations, FACTO-ACKS2 achieves a per-atom energy RMSE of 4.23 meV · atom−1, a force
+component RMSE of 0.075 eV · Å
+−1
+, and a smeared reciprocal-space charge density RMSE of 1.83×10−5 e·Å
+−3
+,
+while faithfully reproducing the smeared DFT real-space charge density distributions across all three anode
+9
+
+
+Figure 3 Evaluation of FACTO-ACKS2 over 500 ps reactive MD trajectories within the explored formulation
+space. (a) Time evolution of the numbers of EC (left) and MA (right) molecules at the SEIs. Counts are averaged over
+non-overlapping 10 ps windows within each trajectory, followed by equal-weight averaging across nine EC-containing or
+fourteen MA-containing formulations for each electrode. (b) Parity plots comparing FACTO-ACKS2 predictions with
+DFT reference values for energy per atom, Cartesian force components, and Gaussian-smoothed reciprocal-space valence
+electronic charge-density coefficients from top to bottom. Dashed diagonal lines indicate perfect agreement, and colors
+represent the number of data points in each hexagonal bin on a logarithmic scale. (c) Real-space cross-sections of the
+smoothed valence electronic charge density (upper: DFT; lower: FACTO-ACKS2) reconstructed from reciprocal-space
+coefficients for representative Li metal, LiC4, and Li15Si4 interfaces (left to right). Each column shows the same XY
+plane through a selected atom, whose projected position is marked by a circle.
+interfaces (Figs. 5b and 5c). These results support the cross-formulation transferability of FACTO-ACKS2 to
+novel electrolyte compositions.
+10
+
+
+Figure 4 System-size scalability evaluation on large-scale interfacial models after 500 ps MD evolution. (a)
+Representative atomic configurations of expanded interfacial supercells extracted from the final frame. (b) Parity plots
+of per-atom energy, Cartesian force components, and smeared reciprocal-space charge density ˜ρsmr(k). (c) Comparisons
+of reference DFT (upper row) and ACKS2-predicted (lower row) smeared real-space charge density cross-sections across
+expanded Li metal, LiC4, and Li15Si4 interfacial slabs, where X (Å) and Y (Å) denote the lateral and slab-normal
+coordinates and the target symbol (⊙) marks the selected atom defining the cross-sectional plane.
+4
+Discussion
+The development of FACTO-ACKS2 addresses several longstanding methodological challenges in the atomistic
+modeling of electrochemical interfaces. First, to the best of our knowledge, this work establishes the first
+joint training framework for MLIPs that directly utilizes smeared reciprocal-space charge density as a primary
+supervision target alongside total energies and atomic forces. Existing electrostatic MLIPs either supervise
+against pre-partitioned partial charges [20–23, 32], which are inherently non-unique across heterogeneous
+SEIs [33–36], or omit charge supervision altogether by inferring latent charges solely from energies and
+forces [24–27], which cannot recover the true spatial electron distribution. By supervising the Gaussian-smeared
+reciprocal-space charge density, FACTO-ACKS2 grounds nonlocal charge equilibration in an unambiguous
+quantum-mechanical observable without artificial partitioning assumptions. Even without any atomic partial
+charge labels during training, the equilibrated ACKS2 charges still retain correct chemical intuition. For
+example, the predicted net charge of Li atoms remains close to zero (qLi ≈0 e) within the interior of the
+metallic Li electrode, increases progressively across the interfacial transition region, and reaches ∼+0.64 e for
+solvated Li+ ions in the liquid electrolyte, naturally distinguishing metallic electrode and ionic electrolyte
+11
+
+
+Figure 5 Chemical out-of-distribution (OOD) generalization to electrolyte formulations containing unseen
+solvent and additive molecules.
+(a) Unseen solvents and additives used to construct the out-of-distribution
+formulations. (b) Parity plots comparing FACTO-ACKS2 predictions with DFT reference values for energy per atom,
+Cartesian force components, and Gaussian-smoothed reciprocal-space valence electronic charge density ˜ρsmr(k), from
+top to bottom. Dashed diagonal lines indicate perfect agreement, and colors represent the number of data points in
+each hexagonal bin on a logarithmic scale. (c) Real-space cross-sections of the smoothed valence electronic charge
+density reconstructed from reciprocal-space coefficients for representative Li metal, LiC4, and Li15Si4 interfaces (left to
+right). The upper and lower rows show DFT and FACTO-ACKS2 results, respectively. Each column compares the
+same XY plane through a selected atom, whose projected position is marked by a circle. All maps share a common
+color scale, with negative values reflecting the electronic charge convention.
+environments (Supplementary Fig. S2).
+Second, adopting the ACKS2 formalism [31] in place of conventional EEM or QEq models [28, 29] endows the
+long-range electrostatic module with the correct physical asymptotic behavior during chemical bond cleavage.
+Because the standard QEq model omits the electronic kinetic energy response to charge fluctuations, it behaves
+12
+
+
+as an idealized metallic conductor across arbitrary distances and suffers from the fractional-charge dissociation
+catastrophe [30, 31], predicting spurious nonzero partial charges even when a bond is stretched to infinite
+separation. By contrast, the ACKS2 model itself incorporates the second-order Kohn-Sham non-interacting
+electronic kinetic energy response via the distance-dependent bond-softness matrix and auxiliary atomic
+potentials, which penalizes unphysical long-range charge transfer once interatomic distances exceed the softness
+cutoff. Benchmark tests of Li atomic charges along the bond dissociation pathway for a diatomic Li-F molecule
+(see Supplementary Note S2.2 and Supplementary Fig. S3) confirm that the intrinsic advantage of the ACKS2
+formalism is faithfully preserved under our proposed dual-charge extension.
+Third, the range-separated architecture of FACTO-ACKS2 achieves a clean division of physical labor between
+two branches. In purely local or message-passing equivariant GNNs [13, 14, 18], attempting to capture
+long-range electrostatic screening requires deep message-passing hierarchies that inflate the effective receptive
+field and degrade parallel scalability. In FACTO-ACKS2, long-range Coulomb interactions, slab dipole
+corrections, and macroscopic charge responses to variable electron counts (QTotal̸ = 0) are handled explicitly
+and self-consistently by the dual-charge ACKS2 branch (see Supplementary Note S2.1 and Supplementary
+Fig. S1). Consequently, the high-body-order equivariant FACTO residual branch [45] can dedicate its full
+representational capacity to short-range interactions within a compact cutoff.
+Finally, the coupling of this physically grounded architecture with our high-coverage interfacial reaction dataset
+yields strong out-of-distribution transferability. As demonstrated by our comprehensive OOD benchmarks, a
+single unified FACTO-ACKS2 model maintains sub-millielectronvolt to few-millielectronvolt energy accuracy
+and high charge-density fidelity across 500 ps reactive MD trajectories, expanded multi-thousand-atom
+interfacial supercells, electrolyte formulations containing unseen solvent and additive molecules, and non-
+neutral interfaces with variable electron numbers.
+5
+Conclusion
+In summary, we develop FACTO-ACKS2, a charge-density-informed MLIP that couples a local equivariant
+FACTO residual network with a nonlocal self-consistent dual-charge core-valence ACKS2 electrostatic module
+for atomistic simulations of lithium-ion battery SEIs. By supervising both branches jointly against reference
+DFT total energies, atomic forces, and Gaussian-smeared reciprocal-space charge densities, our approach
+eliminates the arbitrariness of empirical atomic charge partitioning while preserving exact charge conservation,
+correct neutral bond-dissociation asymptotics, and physical responsiveness to variable interfacial electron
+counts. In addition, we curate a comprehensive DFT-r2SCAN-level anode-electrolyte interfacial reaction
+dataset spanning three representative anodes across a broad electrolyte chemical space. Extensive benchmarks
+confirm that FACTO-ACKS2 delivers DFT-level fidelity in energies, forces, and smeared real/reciprocal-space
+charge densities while generalizing robustly across sub-nanosecond reactive trajectories, multi-thousand-
+atom supercells, and unseen electrolyte molecules, paving the way for predictive atomistic design of battery
+interphases.
+6
+Methods
+6.1
+Dual-Charge ACKS2 Energy Formulation and Constrained Solver
+In our proposed dual-charge core-valence ACKS2 framework, each atom i ∈{1, . . . , N} located at position Ri
+in a periodic simulation supercell of volume Ωcarries a net atomic charge qi = q+
+i + q−
+i , decomposed into a
+fixed point-like ionic core charge q+
+i ≡Zi > 0 (determined by the valence configuration of the pseudopotential)
+and a variable Gaussian valence electron distribution q−
+i < 0 with environment-dependent width σ−
+i > 0:
+ρi(r) = q+
+i δ(r −Ri) + q−
+i Gσ−
+i
+(r −Ri),
+(25)
+where δ(r −Ri) is the three-dimensional Dirac delta function centered at Ri, and Gσ−
+i
+(r −Ri) is a normalized
+Gaussian distribution describing the spatially distributed valence electronic charge:
+Gσ−
+i
+(r −Ri) =
+1
+[︁
+2π(σ−
+i )2]︁3/2 exp
+(︃
+−|r −Ri|2
+2(σ−
+i )2
+)︃
+.
+(26)
+13
+
+
+For a periodic interfacial configuration, the total dual-charge ACKS2 energy functional EACKS2 is expressed
+as the sum of six terms [21, 31, 48]:
+EACKS2 = EOn-site + EPC-PME
+Coulomb + EGauss
+corr
++ ECoupling + ESoftness + Edipole
+corr
+.
+(27)
+On-site atomic charge energy (EOn-site). The local intra-atomic energy is expanded to second order in the net
+atomic charge qi = q+
+i + q−
+i :
+EOn-site =
+N
+∑︂
+i=1
+[︃
+χ0
+i (q+
+i + q−
+i ) + 1
+2Ji(q+
+i + q−
+i )2
+]︃
+,
+(28)
+where χ0
+i and Ji are the environment-dependent effective atomic electronegativity and chemical hardness
+(idempotential) of atom i predicted by the ACKS2 parameter head.
+Long-range point-charge Coulomb energy (EPC-PME
+Coulomb ). The periodic long-range electrostatic interaction among
+the net atomic charges {qi = q+
+i + q−
+i }N
+i=1 centered at {Ri} is evaluated using the PME method [49, 50]. To
+prevent unphysical divergence at coincident atomic centers, the ionic core q+
+i and valence shell q−
+i of the same
+atom i are combined into a single net point charge qi inside the PME summation rather than treated as two
+interacting point charges at Ri.
+Short-range Gaussian electrostatic correction (EGauss
+corr
+). Because the valence electrons occupy finite Gaussian
+distributions of width σ−
+i
+whereas PME treats qi as point charges, a short-range Gaussian correction is
+applied to replace the point-charge Coulomb kernel within the neighbor cutoff and to account for intra-atomic
+core-valence and self-energy interactions:
+EGauss
+corr
+= EGauss
+inter + EGauss
+intra + E−
+self −Eq=0.
+(29)
+Specifically, the inter-atomic short-range correction EGauss
+inter
+sums the core-valence (+−, −+) and valence-
+valence (−−) complementary error function (erfc) terms over neighbor pairs j ∈Ni (j̸ = i) (the core-core ++
+correction vanishes identically in the point-core limit σ+
+i →0 since erfc(∞) = 0 for rij > 0):
+EGauss
+inter
+= −1
+2
+N
+∑︂
+i=1
+∑︂
+j∈Ni
+j̸=i
+1
+rij
+[︄
+q+
+i q−
+j erfc
+(︄
+rij
+√
+2γ+−
+ij
+)︄
++ q−
+i q+
+j erfc
+(︄
+rij
+√
+2γ−+
+ij
+)︄
++ q−
+i q−
+j erfc
+(︄
+rij
+√
+2γ−−
+ij
+)︄]︄
+,
+(30)
+where rij = |Ri −Rj| and γab
+ij =
+√︂
+(σa
+i )2 + (σb
+j)2 for a, b ∈{+, −} (with σ+
+i →0 realized numerically using a
+small positive regularization constant 10−6 in our implementation).
+The intra-atomic core-valence Coulomb attraction EGauss
+intra
+and the valence Gaussian self-energy E−
+self (the
+point-core self-energy E+
+self is divergent and is thus omitted) are given by:
+EGauss
+intra
+=
+N
+∑︂
+i=1
+√︃
+2
+π
+q+
+i q−
+i
+√︂
+(σ+
+i )2 + (σ−
+i )2
+,
+(31)
+E−
+self =
+N
+∑︂
+i=1
+(q−
+i )2
+2√πσ−
+i
+.
+(32)
+Note that in the pristine ACKS2 model (see Supplementary Section S1.1), the self-energy contribution
+∑︁N
+i=1 q2
+i /(2√πσi) in the Gaussian charge correction vanishes for a neutral atom (qi = 0). However, a neutral
+atom corresponds to q−
+i = −q+
+i in our dual-charge framework, for which Eqs. (31) and (32) yield a nonzero
+intra-atomic reference baseline Eq=0:
+Eq=0 = −
+N
+∑︂
+i=1
+√︃
+2
+π
+(q+
+i )2
+√︂
+(σ+
+i )2 + (σ−
+i )2
++
+N
+∑︂
+i=1
+(q+
+i )2
+2√πσ−
+i
+.
+(33)
+14
+
+
+This baseline term is therefore subtracted in Eq. (29).
+Charge-potential coupling (ECoupling) and Kohn-Sham softness energy (ESoftness). Following the ACKS2
+formalism [31], the net atomic charges couple bilinearly to auxiliary atomic potentials U = (U1, . . . , UN)T,
+while the spatial extent of nonlocal electronic response is regulated by the symmetric bond-softness matrix
+X ∈RN×N:
+ECoupling =
+N
+∑︂
+i=1
+(q+
+i + q−
+i )Ui,
+(34)
+ESoftness = 1
+2
+N
+∑︂
+i=1
+N
+∑︂
+j=1
+XijUiUj,
+(35)
+with matrix elements
+Xij =
+⎧
+⎪
+⎪
+⎨
+⎪
+⎪
+⎩
+Xsoft
+(︃
+2rij
+Ci + Cj
+)︃3 (︃
+1 −
+2rij
+Ci + Cj
+)︃6
+,
+rij < Ci + Cj
+2
+,
+0,
+rij ≥Ci + Cj
+2
+,
+(i̸ = j),
+(36)
+Xii = −
+N
+∑︂
+j=1
+j̸=i
+Xij,
+(37)
+where Ci is the trainable element-specific softness cutoff radius and Xsoft is the trainable element-pair softness
+amplitude.
+Slab dipole correction (Edipole
+corr
+). To eliminate spurious dipolar interactions between periodic slab images along
+the surface-normal direction α (with box length Lα and coordinate ri,α), the dipole correction [51] is included:
+Edipole
+corr
+= 2π
+Ω
+[︄
+Mα(q)2 −QTotal
+N
+∑︂
+i=1
+qir2
+i,α −L2
+α
+12 Q2
+Total
+]︄
+,
+Mα(q) =
+N
+∑︂
+i=1
+qiri,α.
+(38)
+For fixed ionic core charges q+ = (q+
+1 , q+
+2 , . . . , q+
+N)T, EACKS2(q−, U) is a quadratic functional of the unknown
+valence charges q−= (q−
+1 , q−
+2 , . . . , q−
+N)T and auxiliary potentials U:
+EACKS2(q−, U) = 1
+2(q−)TH−q−+ gT
+−q−+ (q−)TU + (q+)TU + 1
+2UTHUU + C0.
+(39)
+Here, C0 contains all terms independent of (q−, U). Imposing the stationarity conditions under global charge
+conservation 1Tq−= QTotal −∑︁N
+i=1 q+
+i and the zero-mean potential gauge 1TU = 0 via Lagrange multipliers
+˜λ and ˜µ yields the (2N + 2) × (2N + 2) KKT linear system:
+⎡
+⎢⎢⎣
+H−
+1
+I
+0
+1T
+0
+0T
+0
+I
+0
+HU
+1
+0T
+0
+1T
+0
+⎤
+⎥⎥⎦
+⎡
+⎢⎢⎣
+q−
+˜λ
+U
+˜µ
+⎤
+⎥⎥⎦=
+⎡
+⎢⎢⎣
+−g−
+QTotal −∑︁N
+i=1 q+
+i
+−q+
+0
+⎤
+⎥⎥⎦,
+(40)
+where H−= ∂2EACKS2
+∂q−∂q−, HU = ∂2EACKS2
+∂U∂U
+= X, and g−=
+∂EACKS2(q−,U=0)
+∂q−⃓⃓⃓
+q−=0
+. Solving this linear system
+directly yields the equilibrated valence charges q−and auxiliary potentials U.
+This linear system can be solved either directly via matrix inversion (O(N 3) time and O(N 2) memory) or
+iteratively via a matrix-free edge-space Schur-complement preconditioned conjugate gradient (Edge-Schur
+PCG) solver that projects the constrained equations onto active charge-transfer edges. Given the stringent
+GPU memory constraints of joint training, we adopt Edge-Schur PCG for its minimal O(N) memory footprint.
+15
+
+
+6.2
+Neural Network Architecture and Joint Training Details
+We employed two independently parameterized FACTO embedding networks [45] to initialize the residual
+and ACKS2 branches. We summarize their architectures in Table 1. Eligible backbone matrix parameters
+were optimized using Muon [52]. Readout-head parameters, elemental embedding/projection parameters, and
+other non-matrix parameters used auxiliary AdamW [53]. The global ℓ2 parameter-gradient norm was clipped
+at 5. We used a step-wise cosine schedule for the learning rate with a lower bound of 1% of the initial value.
+Learning-rate warmup, Muon momentum warmup, and alignment damping were disabled. We summarize
+these settings in Table 2.
+Table 1 FACTO backbone and readout settings.
+Parameter
+Residual Branch
+ACKS2 Branch
+Interaction layers
+6
+2
+Scalar width
+768
+128
+Grouped-attention groups
+6
+1
+Tensor-channel multiplicities
+128, 64, 32, 16 for l = 1-4
+64, 32, 16 for l = 1-3
+Readout dimensions
+4608 →1
+256 →64 →3
+Hidden activation
+No hidden layer in the specified
+linear readout
+Tanh
+Readout bias and postprocessing
+Bias-free linear map;
+trainable
+element-wise scale and shift
+Parameter corrections with pos-
+itive hardness/width transforma-
+tions
+Outputs
+Residual energy; forces from en-
+ergy differentiation
+Electronegativity,
+hardness,
+va-
+lence Gaussian width
+Table 2 Optimizer-specific settings.
+Setting
+Muon
+Auxiliary AdamW
+Initial learning rate
+10−3
+5 × 10−4
+Momentum / β
+0.95
+(0.9, 0.95)
+Nesterov updates
+Enabled
+Not specified for AdamW
+Newton-Schulz iterations
+5
+Not applicable
+Update-scale coefficient γ
+0.18
+Not applicable
+Numerical ε
+Not specified for Muon
+10−10
+6.3
+Dataset Generation and Active Learning Workflow
+Electrode and electrolyte chemical space. To capture realistic interfacial chemistry across diverse lithium-ion
+battery anodes, we constructed an interfacial reaction dataset spanning three representative electrode materials
+including metallic Li, lithiated graphite (LiC4), and amorphous lithiated silicon (Li15Si4), paired with a broad
+combinatorial space of liquid electrolyte formulations (full chemical names and formulas are provided in
+Supplementary Table S1). The explored chemical space comprises:
+• 3 lithium salts: LiPF6, LiFSI, and LiTFSI;
+• 20 primary solvents/diluents: EC, DEC, DMC, EMC, DME, TTE, THF, BTFE, MA, DMSO, DOL,
+PC, DMET, DEGDM, TGDME, METHF, FEMC, GBL, SFL, and AN;
+• 20 electrolyte additives: FEC, VC, LiNO3, LiPO2F2, ES, PS, PST, VEC, LiBF4, LiDFOB, SO2Cl2,
+LiI, LiBr, DTD, DFEC, TFPC, MMDS, TMPO, TFP, and DFD.
+The above electrolyte formulation set covers the chemical elements C, H, O, Li, Si, S, N, P, B, F, Cl, Br, and
+I. Each electrolyte formulation was constructed by combining one lithium salt at a concentration of 1 M,
+16
+
+
+Figure 6 Automated workflow for generating initial electrode-electrolyte interfacial configurations. An
+electrolyte formulation drawn from the combinatorial recipe catalog (e.g., 1 M LiPF6 in 1 : 1 EC/EMC with 2 wt%
+FEC) is packed and equilibrated via sequential NpT →NV T classical MD simulations using the OPLS-AA force field
+with CHELPG charges while fixing the lateral (x, y) box dimensions to match the cleaved electrode slab, and then
+combined with the electrode slab to build the composite interface.
+two primary solvents at a 1 : 1 molar ratio, and either one or two additives at 2 wt% each. Combinatorial
+enumeration across all salts, solvent pairs, and additive combinations generated a master electrolyte formulation
+catalog containing more than 120,000 distinct formulations.
+Automated electrode-electrolyte interface generator. Given a specific electrolyte formulation and one of the
+three anode materials, initial composite interface models were constructed using an automated workflow shown
+in Fig. 6. First, the lateral (x and y) dimensions of the bulk electrolyte simulation box were fixed to match the
+in-plane supercell dimensions of the cleaved electrode slab, while the initial normal (z) dimension was chosen
+sufficiently large to avoid unphysical short-range intermolecular overlaps when packing the constituent ions and
+molecules via Packmol [54]. Second, the packed bulk electrolyte was equilibrated in GROMACS [55] using the
+OPLS-AA force field [56] with CHELPG atomic partial charges [57] through a sequential three-stage classical
+MD protocol: (i) a 300 ps high-pressure isothermal-isobaric (NpT) compression, (ii) a 100 ps ambient-pressure
+NpT relaxation, and (iii) a 300 ps room-temperature canonical (NV T) equilibration. Throughout NpT runs,
+the lateral (x and y) box lengths were held constant and barostat pressure coupling was applied exclusively
+along the z direction. Following bulk electrolyte relaxation, the equilibrated electrolyte slab was stacked onto
+the electrode surface to form the initial electrode-electrolyte interface configuration.
+Initial dataset generation. To initialize the active learning workflow, we randomly sampled 200 electrolyte
+formulations and paired them with the three anode slabs using the interface generator, yielding a total of 600
+initial interfacial configurations. Each system was evolved for 5,000 steps of AIMD in the NV T ensemble
+at 600 K using the Perdew-Burke-Ernzerhof (PBE) functional [58] to accelerate interfacial bond-breaking
+reactions. Along each AIMD trajectory, snapshots were extracted every 500 steps and relabeled via single-point
+DFT calculations [59, 60] with the r2SCAN meta-GGA functional [46] to generate the initial labeled training
+dataset.
+17
+
+
+Figure 7 Closed-loop active learning workflow for interfacial dataset construction. Each iteration cycles
+through Training (training four FACTO-ACKS2 models M1–M4 initialized with different random seeds), Exploration
+(sampling 2,000 formulations across three electrodes, running NV T MD trajectories with a randomly chosen model,
+and evaluating the mean atomic force deviation ¯σF across all four models), and Labeling (clustering candidate frames
+with ¯σF ∈[0.10, 0.25] eV · Å
+−1
+via DIRECT sampling and computing reference ABACUS r2SCAN DFT labels) until
+> 90% of sampled frames satisfy ¯σF < 0.10 eV · Å
+−1
+.
+Active learning workflow. To systematically explore reactive interfacial configurations across the 120,000-
+formulation space, we employed an iterative active learning workflow [61] consisting of three sequential
+modules—Training, Exploration, and Labeling (Fig. 7):
+• Training: In each iteration, an ensemble of M = 4 FACTO-ACKS2 models (M1, M2, M3, M4) sharing
+identical architectures and training hyperparameters, differing only in their random initialization seeds,
+was trained on all currently labeled interfacial structures for 200 epochs using the Muon optimizer [52]
+under a cosine annealing learning-rate schedule decaying from 10−3 to 10−5. More details about the
+architecture and optimizer settings are provided in Section 6.2 and Tables 1 and 2.
+• Exploration: In each round, 2,000 electrolyte formulations were randomly sampled from the recipe
+catalog and combined with the three electrodes via the interface generator to build 6,000 initial interfacial
+configurations. Each configuration was propagated in the NV T ensemble using one model drawn at
+random from {M1, . . . , M4}, with the MD trajectory length progressively extended across iterations up
+to a maximum of 200 ps. For each sampled frame containing N atoms, all M = 4 models were evaluated
+to compute the frame-averaged atomic force deviation ¯σF :
+¯σF = 1
+N
+N
+∑︂
+i=1
+σF,i = 1
+N
+N
+∑︂
+i=1
+⌜⃓⃓
+⎷1
+M
+M
+∑︂
+m=1⃦⃦⃦
+F(m)
+i
+−¯Fi⃦⃦⃦
+2
+2
+,
+¯Fi = 1
+M
+M
+∑︂
+m=1
+F(m)
+i
+,
+(41)
+where F(m)
+i
+denotes the force vector on atom i predicted by model Mm. Frames exhibiting ¯σF ∈
+[0.10, 0.25] eV · Å
+−1
+were regarded as candidate structures. The active learning loop was considered
+18
+
+
+converged when more than 90% of all sampled frames in the round exhibited ¯σF < 0.10 eV · Å
+−1
+.
+• Labeling: Candidate frames collected from the exploration stage were mapped into a reduced structural
+descriptor space and partitioned into clusters via the DIRECT (DImensionality-Reduced Encoded
+Clusters with sTratified) sampling algorithm [62]. One representative configuration was selected from
+each cluster for single-point ABACUS r2SCAN DFT labeling (energy, atomic forces, and smeared
+reciprocal-space charge density), and the newly labeled structures were merged into the training dataset
+to initiate the next iteration.
+6.4
+DFT Calculation Details
+We performed all DFT calculations using the Atomic-orbital Based Ab-initio Computation at UStc (ABACUS)
+software package (version LTS) [59, 60]. Exchange-correlation interactions were described by the regularized-
+restored strongly constrained and appropriately normed (r2SCAN) meta-generalized gradient approximation
+(meta-GGA) functional [46], supplemented by Grimme’s DFT-D3 dispersion correction with Becke-Johnson
+damping (D3BJ) [63, 64] to capture long-range van der Waals interactions. Kohn-Sham wavefunctions
+were expanded in linear combinations of numerical atomic orbital (NAO) basis sets at the double-zeta plus
+polarization (DZP) level. We list settings for the basis sets and pseudopotentials in Table 3. Because of the
+large supercell dimensions of the interfacial slab models, we used a Γ-centered k-point mesh. We also applied
+the dipole correction [65] to eliminate spurious electrostatic interactions between periodic slab images. For
+non-neutral DFT calculations, we used an adjustable total number of electrons with a compensating charge
+plate implemented in the ABACUS code. We set the self-consistent field (SCF) electronic energy convergence
+threshold to 10−6 Ry.
+Table 3 Basis settings and fixed ionic core charges.
+Element
+Valence Configuration
+NAO Basis
+Radial Cutoff (Bohr)
+Core Charge (e)
+H
+1s1
+2s1p
+6
+1
+Li
+1s22s1
+4s1p
+7
+3
+B
+2s22p1
+2s2p1d
+8
+3
+C
+2s22p2
+2s2p1d
+7
+4
+N
+2s22p3
+2s2p1d
+7
+5
+O
+2s22p4
+2s2p1d
+7
+6
+F
+2s22p5
+2s2p1d
+7
+7
+Si
+3s23p2
+2s2p1d
+7
+4
+P
+3s23p3
+2s2p1d
+7
+5
+S
+3s23p4
+2s2p1d
+7
+6
+Cl
+3s23p5
+2s2p1d
+7
+7
+Br
+4s24p5
+2s2p1d
+7
+7
+I
+4d105s25p5
+2s2p2d1f
+7
+17
+6.5
+Molecular Dynamics Simulation Details
+We performed all machine-learning-driven MD simulations with the Atomic Simulation Environment (ASE)
+package [66] interfaced with the trained FACTO-ACKS2 potential. Three-dimensional (3D) periodic boundary
+conditions (PBC) were applied throughout all simulations. We used a timestep of 1 fs to integrate Newton’s
+equations of motion. We used the Nosé-Hoover [67, 68] thermostat in all NV T simulations.
+19
+
+
+References
+[1] Kang Xu. Nonaqueous liquid electrolytes for lithium-based rechargeable batteries. Chemical Reviews, 104(10):
+4303–4418, 2004. doi: 10.1021/cr030203g.
+[2] Kang Xu. Electrolytes and interphases in Li-ion batteries and beyond. Chemical Reviews, 114(23):11503–11618,
+2014. doi: 10.1021/cr500003w.
+[3] E. Peled. The electrochemical behavior of alkali and alkaline earth metals in nonaqueous battery systems—the
+solid electrolyte interphase model. Journal of The Electrochemical Society, 126(12):2047–2051, 1979. doi:
+10.1149/1.2128859.
+[4] Pallavi Verma, Pascal Maire, and Petr Novák. A review of the features and analyses of the solid electrolyte
+interphase in Li-ion batteries. Electrochimica Acta, 55(22):6332–6341, 2010. doi: 10.1016/j.electacta.2010.05.072.
+[5] Xin-Bing Cheng, Rui Zhang, Chen-Zi Zhao, Fei Wei, Ji-Guang Zhang, and Qiang Zhang. A review of solid
+electrolyte interphases on lithium metal anode. Advanced Science, 3(3):1500213, 2016. doi:
+10.1002/advs.201500213.
+[6] E. Peled and S. Menkin. Review—SEI: Past, present and future. Journal of The Electrochemical Society, 164(7):
+A1703–A1719, 2017. doi: 10.1149/2.1441707jes.
+[7] Norio Takenaka, Amine Bouibes, Yuki Yamada, Masataka Nagaoka, and Atsuo Yamada. Frontiers in theoretical
+analysis of solid electrolyte interphase formation mechanism. Advanced Materials, 33(37):2100574, 2021. doi:
+10.1002/adma.202100574.
+[8] Kevin Leung and Joanne L. Budzien. Ab initio molecular dynamics simulations of the initial stages of
+solid–electrolyte interphase formation on lithium ion battery graphitic anodes. Physical Chemistry Chemical
+Physics, 12(25):6583–6586, 2010. doi: 10.1039/b925853a.
+[9] Ethan P. Kamphaus, Stefany Angarita-Gomez, Xueping Qin, Minhua Shao, Mark Engelhard, Karl T. Mueller,
+Vijayakumar Murugesan, and Perla B. Balbuena. Role of inorganic surface layer on solid electrolyte interphase
+evolution at Li-metal anodes. ACS Applied Materials & Interfaces, 11(34):31467–31476, 2019. doi:
+10.1021/acsami.9b07587.
+[10] Jörg Behler and Michele Parrinello. Generalized neural-network representation of high-dimensional
+potential-energy surfaces. Physical Review Letters, 98(14):146401, 2007. doi: 10.1103/PhysRevLett.98.146401.
+[11] Linfeng Zhang, Jiequn Han, Han Wang, Roberto Car, and Weinan E. Deep potential molecular dynamics: A
+scalable model with the accuracy of quantum mechanics. Physical Review Letters, 120(14):143001, 2018. doi:
+10.1103/PhysRevLett.120.143001.
+[12] Oliver T. Unke, Stefan Chmiela, Huziel E. Sauceda, Michael Gastegger, Igor Poltavsky, Kristof T. Schütt,
+Alexandre Tkatchenko, and Klaus-Robert Müller. Machine learning force fields. Chemical Reviews, 121(16):
+10142–10186, 2021. doi: 10.1021/acs.chemrev.0c01111.
+[13] Simon Batzner, Albert Musaelian, Lixin Sun, Mario Geiger, Jonathan P. Mailoa, Mordechai Kornbluth, Nicola
+Molinari, Tess E. Smidt, and Boris Kozinsky. E(3)-equivariant graph neural networks for data-efficient and
+accurate interatomic potentials. Nature Communications, 13(1):2453, 2022. doi: 10.1038/s41467-022-29939-5.
+[14] Ilyes Batatia, Dávid Péter Kovács, Gregor N. C. Simm, Christoph Ortner, and Gábor Csányi. MACE: Higher
+order equivariant message passing neural networks for fast and accurate force fields. In Advances in Neural
+Information Processing Systems (NeurIPS), volume 35, pages 11423–11436, 2022. doi: 10.52202/068431-0830.
+[15] Albert Musaelian, Simon Batzner, Anders Johansson, Lixin Sun, Cameron J. Owen, Mordechai Kornbluth, and
+Boris Kozinsky. Learning local equivariant representations for large-scale atomistic dynamics. Nature
+Communications, 14(1):579, 2023. doi: 10.1038/s41467-023-36329-y.
+[16] Bowen Deng, Peichen Zhong, KyuJung Jun, Janosh Riebesell, Kevin Han, Christopher J. Bartel, and Gerbrand
+Ceder. CHGNet as a pretrained universal neural network potential for charge-informed atomistic modelling.
+Nature Machine Intelligence, 5(9):1031–1041, 2023. doi: 10.1038/s42256-023-00716-3.
+[17] Yi-Lun Liao, Brandon Wood, Abhishek Das, and Tess Smidt. EquiformerV2: Improved equivariant transformer
+for scaling to higher-degree representations. In International Conference on Learning Representations (ICLR),
+2024. doi: 10.48550/arXiv.2306.12059.
+20
+
+
+[18] Yutack Park, Jaesun Kim, Seungwoo Hwang, and Seungwu Han. Scalable parallel algorithm for graph neural
+network interatomic potentials in molecular dynamics simulations. Journal of Chemical Theory and
+Computation, 20(11):4857–4868, 2024. doi: 10.1021/acs.jctc.4c00190.
+[19] Dylan M. Anstine and Olexandr Isayev. Machine learning interatomic potentials and long-range physics. The
+Journal of Physical Chemistry A, 127(11):2417–2431, 2023. doi: 10.1021/acs.jpca.2c06778.
+[20] S. Alireza Ghasemi, Albert Hofstetter, Santanu Saha, and Stefan Goedecker. Interatomic potentials for ionic
+systems with density functional accuracy based on charge densities obtained by a neural network. Physical
+Review B, 92(4):045131, 2015. doi: 10.1103/PhysRevB.92.045131.
+[21] Tsz Wai Ko, Jonas A. Finkler, Stefan Goedecker, and Jörg Behler. A fourth-generation high-dimensional neural
+network potential with accurate electrostatics including non-local charge transfer. Nature Communications, 12
+(1):398, 2021. doi: 10.1038/s41467-020-20427-2.
+[22] Oliver T. Unke, Stefan Chmiela, Michael Gastegger, Kristof T. Schütt, Huziel E. Sauceda, and Klaus-Robert
+Müller. SpookyNet: Learning force fields with electronic degrees of freedom and nonlocal effects. Nature
+Communications, 12(1):7273, 2021. doi: 10.1038/s41467-021-27504-0.
+[23] Oliver T. Unke and Markus Meuwly. PhysNet: A neural network for predicting energies, forces, dipole moments,
+and partial charges. Journal of Chemical Theory and Computation, 15(6):3678–3693, 2019. doi:
+10.1021/acs.jctc.9b00181.
+[24] Zichen Song, Jian Han, Graeme Henkelman, and Lei Li. Charge-optimized electrostatic interaction atom-centered
+neural network algorithm. Journal of Chemical Theory and Computation, 20(5):2088–2097, 2024. doi:
+10.1021/acs.jctc.3c01254.
+[25] Bingqing Cheng. Latent Ewald summation for machine learning of long-range interactions. npj Computational
+Materials, 11(1):80, 2025. doi: 10.1038/s41524-025-01577-7.
+[26] Daniel S. King, Dongjin Kim, Peichen Zhong, and Bingqing Cheng. Machine learning of charges and long-range
+interactions from energies and forces. Nature Communications, 16(1):8763, 2025. doi:
+10.1038/s41467-025-63852-x.
+[27] Dongjin Kim, Xiaoyu Wang, Santiago Vargas, Peichen Zhong, Daniel S. King, Theo Jaffrelot Inizan, and
+Bingqing Cheng. A universal augmentation framework for long-range electrostatics in machine learning
+interatomic potentials. Journal of Chemical Theory and Computation, 21(24):12709–12724, 2025. doi:
+10.1021/acs.jctc.5c01400.
+[28] Wilfried J. Mortier, Swapan K. Ghosh, and S. Shankar. Electronegativity-equalization method for the calculation
+of atomic charges in molecules. Journal of the American Chemical Society, 108(15):4315–4320, 1986. doi:
+10.1021/ja00275a013.
+[29] Anthony K. Rappe and William A. Goddard, III. Charge equilibration for molecular dynamics simulations. The
+Journal of Physical Chemistry, 95(8):3358–3363, 1991. doi: 10.1021/j100161a070.
+[30] Jiahao Chen and Todd J. Martínez. QTPIE: Charge transfer with polarization current equalization. a fluctuating
+charge model with correct asymptotics. Chemical Physics Letters, 438(4–6):315–320, 2007. doi:
+10.1016/j.cplett.2007.02.065.
+[31] T. Verstraelen, P. W. Ayers, V. Van Speybroeck, and M. Waroquier. ACKS2: Atom-condensed Kohn–Sham DFT
+approximated to second order. The Journal of Chemical Physics, 138(7):074108, 2013. doi: 10.1063/1.4791569.
+[32] Da Bean Han and Hyun Woo Kim. A charge-consistent long-range machine-learned interatomic potential
+compatible with quantum linear system algorithms. Journal of Chemical Theory and Computation, 22(22):
+12272–12283, 2026. doi: 10.1021/acs.jctc.6c01621.
+[33] J. Meister and W. H. E. Schwarz. Principal components of ionicity. The Journal of Physical Chemistry, 98(33):
+8245–8252, 1994. doi: 10.1021/j100084a048.
+[34] Célia Fonseca Guerra, Jan-Willem Handgraaf, Evert Jan Baerends, and F. Matthias Bickelhaupt. Voronoi
+deformation density (VDD) charges: Assessment of the Mulliken, Bader, Hirshfeld, Weinhold, and VDD methods
+for charge analysis. Journal of Computational Chemistry, 25(2):189–210, 2004. doi: 10.1002/jcc.10351.
+[35] Kenneth B. Wiberg and Paul R. Rablen. Atomic charges. The Journal of Organic Chemistry, 83(24):
+15463–15469, 2018. doi: 10.1021/acs.joc.8b02740.
+21
+
+
+[36] Minsik Cho, Nitai Sylvetsky, Sarah Eshafi, Golokesh Santra, Irena Efremenko, and Jan M. L. Martin. The atomic
+partial charges arboretum: Trying to see the forest for the trees. ChemPhysChem, 21(8):688–696, 2020. doi:
+10.1002/cphc.202000040.
+[37] F. L. Hirshfeld. Bonded-atom fragments for describing molecular charge densities. Theoretica Chimica Acta, 44
+(2):129–138, 1977. doi: 10.1007/BF00549096.
+[38] Tsz Wai Ko, Varinia Bernales, and Alan Aspuru-Guzik. Foundational potentials for molecules and materials: A
+game changer in atomistic simulations? AI for Science, 2(4):043001, 2026. doi: 10.1088/3050-287X/aec468.
+[39] Steven Dajnowicz, Garvit Agarwal, James M. Stevenson, Leif D. Jacobson, Farhad Ramezanghorbani, Karl
+Leswing, Richard A. Friesner, Mathew D. Halls, and Robert Abel. High-dimensional neural network potential for
+liquid electrolyte simulations. The Journal of Physical Chemistry B, 126(33):6271–6280, 2022. doi:
+10.1021/acs.jpcb.2c03746.
+[40] Peter Eastman, Pavan Kumar Behara, David L. Dotson, Raimondas Galvelis, John E. Herr, Josh T. Horton,
+Yuezhi Mao, John D. Chodera, Benjamin P. Pritchard, Yuanqing Wang, Gianni De Fabritiis, and Thomas E.
+Markland. SPICE, a dataset of drug-like molecules and peptides for training machine learning potentials.
+Scientific Data, 10(1):11, 2023. doi: 10.1038/s41597-022-01882-6.
+[41] Dávid Péter Kovács, J. Harry Moore, Nicholas J. Browning, Ilyes Batatia, Joshua T. Horton, Yixuan Pu, Venkat
+Kapil, William C. Witt, Ioan-Bogdan Magdău, Daniel J. Cole, and Gábor Csányi. MACE-OFF: Short-range
+transferable machine learning force fields for organic molecules. Journal of the American Chemical Society, 147
+(21):17598–17611, 2025. doi: 10.1021/jacs.4c07099.
+[42] Sheng Gong, Yumin Zhang, Zhenliang Mu, Zhichen Pu, Hongyi Wang, Xu Han, Zhiao Yu, Mengyi Chen, Tianze
+Zheng, Zhi Wang, Lifei Chen, Zhenze Yang, Xiaojie Wu, Shaochen Shi, Weihao Gao, Wen Yan, and Liang Xiang.
+A predictive machine learning force-field framework for liquid electrolyte development. Nature Machine
+Intelligence, 7(4):543–552, 2025. doi: 10.1038/s42256-025-01009-7.
+[43] Sushree Jagriti Sahoo, Mikael Maraschin, Joel B. Varley, Daniel S. Levine, Zachary Ulissi, C. Lawrence Zitnick,
+Wayu Takemura, Joseph A. Gauthier, Nitish Govindarajan, and Muhammed Shuaibi. Insights into CO
+dimerization at electrified Cu interfaces from large-scale machine learning simulations. arXiv preprint
+arXiv:2509.17862, 2025. doi: 10.48550/arXiv.2509.17862.
+[44] Jonas Busk, Emil J. P. Frost, Yogeshwaran Krishnan, Henrik H. Kristoffersen, August E. G. Mikkelsen, Xueping
+Qin, Xin Yang, Heine A. Hansen, Arghya Bhowmik, and Tejs Vegge. SoLiD26: A first principles solid-liquid
+interface dataset for machine-learned interatomic potentials. arXiv preprint arXiv:2609.28013, 2026. doi:
+10.48550/arXiv.2609.28013.
+[45] Siyuan Liu, Chang Han, Sheng Gong, Yanping Yang, Tianze Zheng, Yu Xia, Kuang Yu, Shenzhen Xu, and Wen
+Yan. FACTO: Fast atom-centered tensor operator for accurate and efficient foundational machine-learned
+interatomic potentials. arXiv preprint arXiv:2611.03276, 2026. doi: 10.48550/arXiv.2611.03276.
+[46] James W. Furness, Aaron D. Kaplan, Jinliang Ning, John P. Perdew, and Jianwei Sun. Accurate and numerically
+efficient r2SCAN meta-generalized gradient approximation. The Journal of Physical Chemistry Letters, 11(19):
+8208–8215, 2020. doi: 10.1021/acs.jpclett.0c02405.
+[47] Elliott H. Lieb. Density functionals for Coulomb systems. International Journal of Quantum Chemistry, 24(3):
+243–277, 1983. doi: 10.1002/qua.560240302.
+[48] Taiping Hu, Haichao Huang, Guobing Zhou, Xinyan Wang, Jiaxin Zhu, Zheng Cheng, Fangjia Fu, Xiaoxu Wang,
+Fuzhi Dai, Kuang Yu, and Shenzhen Xu. Observation of dendrite formation at Li metal-electrolyte interface by a
+machine-learning enhanced constant potential framework. Nature Communications, 16(1):7379, 2025. doi:
+10.1038/s41467-025-62824-5.
+[49] Tom Darden, Darrin York, and Lee Pedersen. Particle mesh Ewald: An n · log(n) method for Ewald sums in large
+systems. The Journal of Chemical Physics, 98(12):10089–10092, 1993. doi: 10.1063/1.464397.
+[50] Ulrich Essmann, Lalith Perera, Max L. Berkowitz, Tom Darden, Hsing Lee, and Lee G. Pedersen. A smooth
+particle mesh Ewald method. The Journal of Chemical Physics, 103(19):8577–8593, 1995. doi: 10.1063/1.470117.
+[51] In-Chul Yeh and Max L. Berkowitz. Ewald summation for systems with slab geometry. The Journal of Chemical
+Physics, 111(7):3155–3162, 1999. doi: 10.1063/1.479595.
+22
+
+
+[52] Keller Jordan, Yuchen Jin, Vlado Boza, Jiacheng You, Franz Cesista, Laker Newhouse, and Jeremy Bernstein.
+Muon: An optimizer for hidden layers in neural networks. https://kellerjordan.github.io/posts/muon/, 2024.
+[53] Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. In International Conference on
+Learning Representations (ICLR), 2019. doi: 10.48550/arXiv.1711.05101.
+[54] L. Martínez, R. Andrade, E. G. Birgin, and J. M. Martínez. PACKMOL: A package for building initial
+configurations for molecular dynamics simulations. Journal of Computational Chemistry, 30(13):2157–2164, 2009.
+doi: 10.1002/jcc.21224.
+[55] Mark James Abraham, Teemu Murtola, Roland Schulz, Szilárd Páll, Jeremy C. Smith, Berk Hess, and Erik
+Lindahl. GROMACS: High performance molecular simulations through multi-level parallelism from laptops to
+supercomputers. SoftwareX, 1–2:19–25, 2015. doi: 10.1016/j.softx.2015.06.001.
+[56] William L. Jorgensen, David S. Maxwell, and Julian Tirado-Rives. Development and testing of the OPLS
+all-atom force field on conformational energetics and properties of organic liquids. Journal of the American
+Chemical Society, 118(45):11225–11236, 1996. doi: 10.1021/ja9621760.
+[57] Curt M. Breneman and Kenneth B. Wiberg. Determining atom-centered monopoles from molecular electrostatic
+potentials. The need for high sampling density in formamide conformational analysis. Journal of Computational
+Chemistry, 11(3):361–373, 1990. doi: 10.1002/jcc.540110311.
+[58] John P. Perdew, Kieron Burke, and Matthias Ernzerhof. Generalized gradient approximation made simple.
+Physical Review Letters, 77(18):3865–3868, 1996. doi: 10.1103/PhysRevLett.77.3865.
+[59] Pengfei Li, Xiaohui Liu, Mohan Chen, Peize Lin, Xinguo Ren, Lin Lin, Chao Yang, and Lixin He. Large-scale ab
+initio simulations based on systematically improvable atomic basis. Computational Materials Science, 112:
+503–517, 2016. doi: 10.1016/j.commatsci.2015.07.004.
+[60] Weiqing Zhou, Daye Zheng, Qianrui Liu, Denghui Lu, Yu Liu, Peize Lin, Yike Huang, Xingliang Peng, Jie J. Bao,
+Chun Cai, Zuxin Jin, Jing Wu, Haochong Zhang, Gan Jin, Yuyang Ji, Zhenxiong Shen, Xiaohui Liu, Liang Sun,
+Yu Cao, Menglin Sun, Jianchuan Liu, Tao Chen, Renxi Liu, Yuanbo Li, Haozhi Han, Xinyuan Liang, Taoni Bao,
+Zichao Deng, Tao Liu, Nuo Chen, Hongxu Ren, Xiaoyang Zhang, Zhaoqing Liu, Yiwei Fu, Maochang Liu,
+Zhuoyuan Li, Tongqi Wen, Zechen Tang, Yong Xu, Wenhui Duan, Xiaoyang Wang, Qiangqiang Gu, Fu-Zhi Dai,
+Qijing Zheng, Yang Zhong, Hongjun Xiang, Xingao Gong, Jin Zhao, Yuzhi Zhang, Qi Ou, Hong Jiang, Shi Liu,
+Ben Xu, Shenzhen Xu, Xinguo Ren, Lixin He, Linfeng Zhang, and Mohan Chen. ABACUS: An electronic
+structure analysis package for the AI era. The Journal of Chemical Physics, 163(19):192501, 2025. doi:
+10.1063/5.0297563.
+[61] Yuzhi Zhang, Haidi Wang, Weijie Chen, Jinzhe Zeng, Linfeng Zhang, Han Wang, and Weinan E. DP-GEN: A
+concurrent learning platform for the generation of reliable deep learning based potential energy models.
+Computer Physics Communications, 253:107206, 2020. doi: 10.1016/j.cpc.2020.107206.
+[62] Ji Qi, Tsz Wai Ko, Brandon C. Wood, Tuan Anh Pham, and Shyue Ping Ong. Robust training of machine
+learning interatomic potentials with dimensionality reduction and stratified sampling. npj Computational
+Materials, 10(1):43, 2024. doi: 10.1038/s41524-024-01227-4.
+[63] Stefan Grimme, Jens Antony, Stephan Ehrlich, and Helge Krieg. A consistent and accurate ab initio
+parametrization of density functional dispersion correction (DFT-D) for the 94 elements H–Pu. The Journal of
+Chemical Physics, 132(15):154104, 2010. doi: 10.1063/1.3382344.
+[64] Stefan Grimme, Stephan Ehrlich, and Lars Goerigk. Effect of the damping function in dispersion corrected
+density functional theory. Journal of Computational Chemistry, 32(7):1456–1465, 2011. doi: 10.1002/jcc.21759.
+[65] Lennart Bengtsson. Dipole correction for surface supercell calculations. Physical Review B, 59(19):12301–12304,
+1999. doi: 10.1103/PhysRevB.59.12301.
+[66] Ask Hjorth Larsen, Jens Jørgen Mortensen, Jakob Blomqvist, Ivano E. Castelli, Rune Christensen, Marcin Dułak,
+Jesper Friis, Michael N. Groves, Bjørk Hammer, Cory Hargus, Eric D. Hermes, Paul C. Jennings, Peter
+Bjerre Jensen, James Kermode, John R. Kitchin, Esben Leonhard Kolsbjerg, Joseph Kubal, Kristen Kaasbjerg,
+Steen Lysgaard, Jón Bergmann Maronsson, Tristan Maxson, Thomas Olsen, Lars Pastewka, Andrew Peterson,
+Carsten Rostgaard, Jakob Schiøtz, Ole Schütt, Mikkel Strange, Kristian S. Thygesen, Tejs Vegge, Lasse
+Vilhelmsen, Michael Walter, Zhenhua Zeng, and Karsten W. Jacobsen. The atomic simulation environment—a
+Python library for working with atoms. Journal of Physics: Condensed Matter, 29(27):273002, 2017. doi:
+10.1088/1361-648X/aa680e.
+23
+
+
+[67] Shuichi Nosé. A unified formulation of the constant temperature molecular dynamics methods. The Journal of
+Chemical Physics, 81(1):511–519, 1984. doi: 10.1063/1.447334.
+[68] William G. Hoover. Canonical dynamics: Equilibrium phase-space distributions. Physical Review A, 31(3):
+1695–1697, 1985. doi: 10.1103/PhysRevA.31.1695.
+24
+
+
+Supplementary Information
+FACTO-ACKS2: A charge-density-informed machine learning interatomic potential for reactive
+solid-electrolyte interfaces
+S1
+Supplementary Methods
+S1.1
+The Pristine ACKS2 Model
+In the pristine single-charge formulation of the ACKS2 [1] model, each atom i ∈{1, . . . , N} located at nuclear
+position Ri in a periodic simulation supercell of volume Ωis represented by a single Gaussian charge qi with
+width σi together with an auxiliary atomic potential variable Ui. For a periodic interfacial slab system, the
+total energy functional of the pristine ACKS2 model is expressed as the sum of six contributions:
+Epristine
+ACKS2(q, U) = EOn-site(q) + EPC-PME
+Coulomb (q) + EGauss
+corr
+(q) + ECoupling(q, U) + ESoftness(U) + Edipole
+corr
+(q), (S1)
+where q = (q1, . . . , qN)T and U = (U1, . . . , UN)T. The physical meaning and mathematical expression of each
+term are given as follows:
+On-site atomic charge energy (EOn-site). Expanding the local intra-atomic energy to second order in the net
+atomic charge qi gives:
+EOn-site(q) =
+N
+∑︂
+i=1
+(︃
+χ0
+i qi + 1
+2Jiq2
+i
+)︃
+,
+(S2)
+where χ0
+i and Ji > 0 denote the environment-dependent intrinsic electronegativity and chemical hardness of
+atom i, respectively.
+Long-range point-charge Coulomb energy (EPC-PME
+Coulomb ). The periodic electrostatic interaction among point
+charges {qi}N
+i=1 centered at {Ri}N
+i=1 is evaluated via smooth particle-mesh Ewald (PME) summation [2, 3]:
+EPC-PME
+Coulomb (q) = Ereal + Erecip + Eself.
+(S3)
+Here, Ereal, Erecip and Eself represent the energy contributions from the real space, reciprocal space and self
+energy, respectively,
+Ereal = 1
+2
+N
+∑︂
+i=1
+Nneigh
+∑︂
+j̸=i
+qiqj
+erfc
+(︂
+rij
+√
+2η
+)︂
+rij
+,
+(S4)
+Erecip = 2π
+Ω
+∑︂
+k̸=0
+exp
+(︂
+−η2|k|2
+2
+)︂
+|k|2⃓⃓⃓⃓⃓
+N
+∑︂
+i=1
+qi exp(ik · Ri)⃓⃓⃓⃓⃓
+2
+,
+(S5)
+Eself = −
+N
+∑︂
+i=1
+q2
+i
+√
+2πη ,
+(S6)
+where η denotes the Gaussian screening width, related to the Ewald splitting parameter κ used in PME
+calculations by η =
+1
+√
+2κ. rij = |Ri −Rj| is the minimum-image interatomic distance.
+Short-range Gaussian electrostatic correction (EGauss
+corr
+). Converting the point-charge PME energy into the
+Gaussian-charge electrostatic energy therefore requires adding the short-range pairwise correction and Gaussian
+25
+
+
+self-energy:
+EGauss
+corr
+(q) = −1
+2
+N
+∑︂
+i=1
+∑︂
+j∈Ni
+j̸=i
+qiqj
+erfc
+(︄
+rij
+√
+2γij
+)︄
+rij
++
+N
+∑︂
+i=1
+q2
+i
+2√πσi
+,
+(S7)
+γij =
+√︂
+σ2
+i + σ2
+j .
+(S8)
+Charge-potential coupling (ECoupling) and Kohn-Sham softness energy (ESoftness). Originating from the
+second-order Legendre transform of the non-interacting Kohn-Sham kinetic energy functional [1], the atomic
+charges couple bilinearly to the auxiliary atomic potentials U, while the spatial range of non-local charge
+delocalization is governed by the symmetric bond-softness matrix X ∈RN×N:
+ECoupling(q, U) =
+N
+∑︂
+i=1
+qiUi = qTU,
+(S9)
+ESoftness(U) = 1
+2
+N
+∑︂
+i=1
+N
+∑︂
+j=1
+XijUiUj = 1
+2UTXU,
+(S10)
+Xij =
+⎧
+⎪
+⎪
+⎨
+⎪
+⎪
+⎩
+Xsoft
+(︃
+2Rij
+Ci + Cj
+)︃3 (︃
+1 −
+2Rij
+Ci + Cj
+)︃6
+,
+Rij < Ci + Cj
+2
+,
+0,
+Rij ≥Ci + Cj
+2
+,
+(S11)
+Xii = −
+N
+∑︂
+j=1
+j̸=i
+Xij.
+(S12)
+Slab dipole correction (Edipole
+corr
+). For slab supercells with surface-normal axis α and normal box length Lα,
+spurious dipolar interactions across periodic slab images are removed via [4]:
+Edipole
+corr
+(q) = 2π
+Ω
+[︄
+Mα(q)2 −QTotal
+N
+∑︂
+i=1
+qir2
+i,α −L2
+α
+12 Q2
+Total
+]︄
+,
+Mα(q) =
+N
+∑︂
+i=1
+qiri,α.
+(S13)
+At fixed nuclear positions {Ri}, Epristine
+ACKS2(q, U) is a quadratic functional:
+Epristine
+ACKS2(q, U) = 1
+2qTHqq + gT
+q q + qTU + 1
+2UTHUU + C0,
+(S14)
+where Hq = ∂2Epristine
+ACKS2
+∂q ∂q
+, HU = ∂2Epristine
+ACKS2
+∂U ∂U
+= X, gq =
+∂Epristine
+ACKS2 (q,U=0)
+∂q⃓⃓⃓
+q=0
+, and C0 collects constant terms
+independent of (q, U).
+Equilibrating the electronic degrees of freedom corresponds to solving the constrained saddle-point problem
+minq maxU Epristine
+ACKS2(q, U) subject to global charge conservation 1Tq = QTotal and the zero-mean potential
+gauge 1TU = 0. Introducing Lagrange multipliers ˜λ and ˜µ defines the Lagrangian:
+Lpristine(q, U, ˜λ, ˜µ) = Epristine
+ACKS2(q, U) + ˜λ
+(︁
+1Tq −QTotal
+)︁
++ ˜µ
+(︁
+1TU
+)︁
+.
+(S15)
+Enforcing the first-order stationarity conditions with respect to q, ˜λ, U, and ˜µ yields:
+∂Lpristine
+∂q
+= Hqq + gq + U + ˜λ1 = 0,
+∂Lpristine
+∂U
+= q + HUU + ˜µ1 = 0.
+(S16)
+26
+
+
+Combining these stationarity equations with the two linear constraints produces the (2N + 2) × (2N + 2)
+Karush-Kuhn-Tucker (KKT) linear system of the pristine ACKS2 model:
+⎡
+⎢⎢⎣
+Hq
+1
+I
+0
+1T
+0
+0T
+0
+I
+0
+HU
+1
+0T
+0
+1T
+0
+⎤
+⎥⎥⎦
+⎡
+⎢⎢⎣
+q
+˜λ
+U
+˜µ
+⎤
+⎥⎥⎦=
+⎡
+⎢⎢⎣
+−gq
+QTotal
+0
+0
+⎤
+⎥⎥⎦.
+(S17)
+S1.2
+Complete Derivation of the Core-Valence Dual-Charge ACKS2 Model
+To establish a direct physical correspondence with pseudopotential Kohn-Sham DFT, where each atom consists
+of a frozen point-like ionic core and a diffuse valence electron distribution, we extend the pristine single-charge
+ACKS2 formulation by decomposing the net atomic charge qi into a fixed ionic core charge q+
+i ≡Zi > 0 and
+a variable Gaussian valence electron charge q−
+i < 0:
+qi = q+
+i + q−
+i ,
+ρi(r) = q+
+i Gσ+
+i
+(r −Ri) + q−
+i Gσ−
+i
+(r −Ri),
+(S18)
+where σ−
+i > 0 is the environment-dependent valence Gaussian width predicted by the ACKS2 parameter head,
+and the ionic core is taken in the point-charge limit σ+
+i →0+, reducing ρi(r) to
+ρi(r) = q+
+i δ(r −Ri) + q−
+i Gσ−
+i
+(r −Ri).
+(S19)
+Substituting qi = q+
+i + q−
+i into EOn-site, EPC-PME
+Coulomb , ECoupling, ESoftness, and Edipole
+corr
+leaves their mathematical
+forms unchanged in terms of the net atomic charge qi. Crucially, inside EPC-PME
+Coulomb , the concentric core charge
+q+
+i and valence charge q−
+i on the same atom i are combined into a single net point charge qi at Ri, avoiding
+any divergent rii = 0 point-charge interaction in the PME summation. However, because q+
+i and q−
+i possess
+distinct spatial widths (σ+
+i
+→0+ versus σ−
+i
+> 0), the short-range Gaussian correction EGauss
+corr
+must be
+derived by expanding all inter-atomic and intra-atomic Coulomb interactions between the core and valence
+distributions:
+Inter-atomic Gaussian corrections. Each neighbor pair (i, j) (j ∈Ni, j̸ = i) generates four Gaussian-minus-
+point-charge correction channels with combined widths γab
+ij =
+√︂
+(σa
+i )2 + (σb
+j)2 for a, b ∈{+, −}:
+EGauss
+inter
+= −1
+2
+N
+∑︂
+i=1
+∑︂
+j∈Ni
+j̸=i
+1
+rij
+∑︂
+a∈{+,−}
+∑︂
+b∈{+,−}
+qa
+i qb
+j erfc
+(︄
+rij
+√
+2γab
+ij
+)︄
+.
+(S20)
+In the point-core limit σ+
+i , σ+
+j →0+, γ++
+ij
+→0+ and hence erfc[rij/(
+√
+2γ++
+ij )] →erfc(∞) = 0 for all non-
+coincident atom pairs (rij > 0). Thus, the core-core (++) correction vanishes identically, leaving the three
+inter-atomic channels (+−, −+, −−) presented in the Methods section:
+EGauss
+inter
+= −1
+2
+N
+∑︂
+i=1
+∑︂
+j∈Ni
+j̸=i
+1
+rij
+[︄
+q+
+i q−
+j erfc
+(︄
+rij
+√
+2γ+−
+ij
+)︄
++ q−
+i q+
+j erfc
+(︄
+rij
+√
+2γ−+
+ij
+)︄
++ q−
+i q−
+j erfc
+(︄
+rij
+√
+2γ−−
+ij
+)︄]︄
+.
+(S21)
+27
+
+
+Intra-atomic core-valence interaction and Gaussian self-energies. Within a single atom i (Ri = Rj, rii = 0),
+the Coulomb attraction between the core distribution q+
+i Gσ+
+i
+and the concentric valence Gaussian q−
+i Gσ−
+i
+is
+finite:
+EGauss
+intra
+=
+N
+∑︂
+i=1
+∫︂∫︂q+
+i Gσ+
+i
+(r −Ri) q−
+i Gσ−
+i
+(r′ −Ri)
+|r −r′|
+dr dr′
+=
+N
+∑︂
+i=1
+q+
+i q−
+i lim
+r→0
+erf
+[︃
+r/
+(︃√
+2
+√︂
+(σ+
+i )2 + (σ−
+i )2
+)︃]︃
+r
+=
+N
+∑︂
+i=1
+√︃
+2
+π
+q+
+i q−
+i
+√︂
+(σ+
+i )2 + (σ−
+i )2
+.
+(S22)
+Meanwhile, the electrostatic self-energies of the valence and core Gaussian distributions are
+E−
+self =
+N
+∑︂
+i=1
+(q−
+i )2
+2√πσ−
+i
+,
+(S23)
+E+
+self =
+N
+∑︂
+i=1
+(q+
+i )2
+2√πσ+
+i
+.
+(S24)
+E+
+self is omitted in the point-core limit σ+
+i →0+.
+Neutral-atom intra-atomic reference baseline (Eq=0). For an electrically neutral atom (qi = 0, i.e., q−
+i = −q+
+i ),
+the sum EGauss
+intra + E−
+self retains a non-zero intra-atomic offset:
+Eq=0 ≡
+(︁
+EGauss
+intra + E−
+self
+)︁⃓⃓
+q−
+i =−q+
+i
+= −
+N
+∑︂
+i=1
+√︃
+2
+π
+(q+
+i )2
+√︂
+(σ+
+i )2 + (σ−
+i )2
++
+N
+∑︂
+i=1
+(q+
+i )2
+2√πσ−
+i
+.
+(S25)
+Subtracting Eq=0 yields the complete dual-charge Gaussian correction
+EGauss
+corr
+= EGauss
+inter + EGauss
+intra + E−
+self −Eq=0,
+(S26)
+ensuring that the net intra-atomic Gaussian correction vanishes identically when qi = 0.
+Dual-charge KKT linear solver. Because the ionic core charges q+ = (q+
+1 , . . . , q+
+N)T are fixed constants, only the
+valence charges q−= (q−
+1 , . . . , q−
+N)T and auxiliary atomic potentials U = (U1, . . . , UN)T enter as variational
+unknowns. Collecting terms by order in (q−, U) casts the total dual-charge ACKS2 energy functional into the
+quadratic form:
+EACKS2(q−, U) = 1
+2(q−)TH−q−+ gT
+−q−+ (q−)TU + (q+)TU + 1
+2UTHUU + C0,
+(S27)
+where H−=
+∂2EACKS2
+∂q−∂q−, HU =
+∂2EACKS2
+∂U ∂U
+= X, g−=
+∂EACKS2(q−,U=0)
+∂q−⃓⃓⃓
+q−=0
+, and C0 collects all terms
+independent of (q−, U). Imposing global charge conservation 1T(q+ + q−) = QTotal (equivalently, 1Tq−=
+QTotal −∑︁N
+i=1 q+
+i ) and the zero-mean potential gauge 1TU = 0 via Lagrange multipliers ˜λ and ˜µ defines the
+dual-charge Lagrangian:
+L(q−, U, ˜λ, ˜µ) = EACKS2(q−, U) + ˜λ
+(︄
+1Tq−−QTotal +
+N
+∑︂
+i=1
+q+
+i
+)︄
++ ˜µ
+(︁
+1TU
+)︁
+.
+(S28)
+Enforcing the stationarity conditions with respect to q−, ˜λ, U, and ˜µ gives:
+∂L
+∂q−= H−q−+ g−+ U + ˜λ1 = 0,
+∂L
+∂U = q−+ q+ + HUU + ˜µ1 = 0.
+(S29)
+28
+
+
+Compared with the pristine single-charge KKT system, holding q+ fixed shifts the charge-conservation
+target from QTotal to QTotal −∑︁N
+i=1 q+
+i and introduces the −q+ source vector on the right-hand side from
+differentiating the core-potential coupling (q+)TU, yielding the (2N + 2) × (2N + 2) KKT linear system:
+⎡
+⎢⎢⎣
+H−
+1
+I
+0
+1T
+0
+0T
+0
+I
+0
+HU
+1
+0T
+0
+1T
+0
+⎤
+⎥⎥⎦
+⎡
+⎢⎢⎣
+q−
+˜λ
+U
+˜µ
+⎤
+⎥⎥⎦=
+⎡
+⎢⎢⎣
+−g−
+QTotal −∑︁N
+i=1 q+
+i
+−q+
+0
+⎤
+⎥⎥⎦.
+(S30)
+S1.3
+Non-neutral Corrections
+Physical picture of periodic charged slabs with a compensating charge plate. When ∆Ne = Ne −∑︁N
+i=1 q+
+i
+excess electrons are introduced into a periodic interfacial supercell of volume Ω(where Ne = −∑︁N
+i=1 q−
+i is
+the total valence electron count), the atomic core-valence subsystem carries a non-zero net charge QTotal =
+∑︁N
+i=1(q+
+i + q−
+i ) = −∆Ne̸ = 0. Under three-dimensional periodic boundary conditions, solving Poisson’s
+equation requires vanishing net charge per unit cell (k = 0 neutrality) to prevent electrostatic divergence.
+In periodic DFT calculations employing a planar compensating charge plate (monopole gate), the overall
+neutral electrostatic problem can be understood physically as the superposition of two individually charge-
+neutral periodic subsystems: (i) the charged interfacial slab of ionic cores {q+
+i } and valence Gaussians
+{q−
+i } (net charge QTotal = −∆Ne) immersed in a spatially uniform neutralizing background carrying charge
++∆Ne = −QTotal; and (ii) a planar compensating charge plate carrying charge Qgate = +∆Ne = −QTotal
+placed in the vacuum region parallel to the slab surface, embedded in an opposite uniform background
+carrying charge −∆Ne = +QTotal. Upon superposing the two subsystems, the two equal and opposite uniform
+backgrounds cancel out identically everywhere in space, leaving the physical configuration of a charged
+electrode-electrolyte interface balanced by a localized counter-charge plate in the vacuum region rather than
+an unphysical jellium background permeating the condensed phase [5]. Consequently, evaluating the first
+subsystem for finite-width Gaussian charges requires adding a Gaussian non-neutral background correction
+EGauss
+non-neutral to the point-charge PME baseline, while coupling with the second subsystem introduces the
+compensating plate interaction energy Egate:
+Enon-neutral
+ACKS2
+= EACKS2 + EGauss
+non-neutral + Egate.
+(S31)
+Gaussian non-neutral background correction (EGauss
+non-neutral). For the first subsystem (QTotal̸ = 0 in a uniform
+neutralizing background), standard Ewald summation for point charges contributes the background term
+−πQ2
+Total
+2Ωκ2 , which is already included in EPC-PME
+Coulomb (q+ + q−). Gaussian charge distributions of width σ will
+introduce an additional correction term,
+2πQTotal
+Ω
+∑︂
+i
+σ2
+i qi.
+(S32)
+Therefore, the complete non-neutral background correction for Gaussian charges takes the form
+EGauss
+non-neutral = −πQ2
+Total
+2Ωκ2
++ 2πQTotal
+Ω
+N
+∑︂
+i=1
+σ2
+i qi.
+(S33)
+Treating the dual-charge system as N ionic cores (q+
+i , σ+
+i ) and N valence Gaussians (q−
+i , σ−
+i ) therefore requires
+supplementing point-charge PME with the finite-width term:
+EGauss
+non-neutral = −πQ2
+Total
+2Ωκ2
++ 2π
+ΩQTotal
+N
+∑︂
+i=1
+[︁
+(σ+
+i )2q+
+i + (σ−
+i )2q−
+i
+]︁
+.
+(S34)
+In the point-core limit σ+
+i →0, the core contribution vanishes and EGauss
+non-neutral reduces to 2π
+ΩQTotal
+∑︁N
+i=1(σ−
+i )2q−
+i .
+For neutral systems (QTotal = 0), EGauss
+non-neutral also vanishes identically.
+29
+
+
+Periodic monopole potential and compensating charge plate energy (Egate).
+Let α denote the direct-
+lattice direction normal to the compensating plate located at fractional coordinate sgate, Aα the cross-
+sectional area spanned by the two in-plane lattice vectors, and Lα = Ω/Aα the interplanar normal period
+(applicable to both orthogonal and non-orthogonal cells). For each atom i with fractional coordinate ui,α, its
+minimum-image fractional displacement from the plate is wrapped into si = wrap(ui,α −sgate) ∈[−1/2, 1/2),
+corresponding to normal distance zi = Lαsi. In the second subsystem, the periodic compensating plate of charge
+Qgate = ∆Ne = −QTotal and its neutralizing background −Qgate/Ωsatisfy the one-dimensional periodic Poisson
+equation d2Vmono
+dz2
+= −4πQgate
+Aα
+[︂
+δper(z) −
+1
+Lα
+]︂
+. Integrating twice under periodic continuity at z = ±Lα/2, the
+electric-field jump across z = 0, and the zero cell-average potential gauge
+1
+Lα
+∫︁Lα/2
+−Lα/2 Vmono(z) dz = 0 yields
+the analytical monopole potential acting on a unit positive charge:
+Vmono(s) = 2πQgateLα
+Aα
+g(s),
+g(s) = s2 −|s| + 1
+6,
+(S35)
+where s2 arises from the uniform compensating background, −|s| represents the cusp generated by the planar
+δ-sheet at s = 0, and + 1
+6 enforces zero mean potential across the cell. Integrating the total charge density
+ρTotal(r) = ρ+(r) + ρ−(r) + ρgate(r) against Vmono yields three energy contributions:
+• Ionic-core-plate interaction: Point ionic cores ρ+(r) = ∑︁N
+i=1 q+
+i δ(r −Ri) sample Vmono directly at the
+nuclear positions, giving Eq+ = 2πQgateLα
+Aα
+∑︁N
+i=1 q+
+i g(si).
+• Valence-Gaussian-plate interaction: Because Vmono varies only along the normal direction, the three-
+dimensional integral
+∫︁
+q−
+i Gσ−
+i
+(r −Ri)Vmono(r) dr reduces exactly to a one-dimensional Gaussian ex-
+pectation over normal displacement Xi ∼N(Lαsi, (σ−
+i )2). Evaluating E[X2
+i ] = L2
+α(s2
+i + τ 2
+i ) and the
+folded-normal absolute moment E[|Xi|] on the principal branch with dimensionless width τi = σ−
+i /Lα
+yields Eq−= 2πQgateLα
+Aα
+∑︁N
+i=1 q−
+i ¯g(si, τi).
+• Plate self-energy: Evaluating 1
+2
+∫︁
+Ωρgate(r)Vmono(r) dr at s = 0 (where g(0) = 1/6, with the factor 1/2
+preventing double counting of electrostatic self-interaction) yields the coordinate-independent constant
+Egate,self =
+2πQ2
+gateLα
+12Aα
+.
+Summing these three contributions gives the total compensating plate energy and Gaussian-smoothed shape
+function:
+Egate = Eq+ + Eq−+ Egate,self = 2πQgateLα
+Aα
+[︄N
+∑︂
+i=1
+q+
+i g(si) +
+N
+∑︂
+i=1
+q−
+i ¯g(si, τi) + Qgate
+12
+]︄
+,
+(S36)
+¯g(si, τi) = s2
+i + τ 2
+i −
+√︃
+2
+π τi exp
+(︃
+−s2
+i
+2τ 2
+i
+)︃
+−si erf
+(︃si
+√
+2τi
+)︃
++ 1
+6.
+(S37)
+Here ¯g(si, τi) smoothly regularizes the derivative cusp at si = 0 and recovers limτi→0+ ¯g(si, τi) = g(si) in the
+point-charge limit. Both EGauss
+non-neutral and Egate enter the dual-charge KKT linear system directly through
+their derivatives with respect to q−in H−and g−.
+Modified slab dipole correction (Edipole
+corr
+) for non-neutral slabs. When a compensating charge plate carrying
+Qgate = ∆Ne = −QTotal is introduced at normal position rgate,α = sgateLα, the slab dipole correction in
+Eq. (S13) must also incorporate the compensating plate. Keeping the same functional structure as Eq. (S13),
+the modified slab dipole correction term can be written as:
+Edipole
+corr
+(q, Qgate) = 2π
+Ω
+[︃(︁
+M tot
+α
+)︁2
+−QsysStot
+2,α −L2
+α
+12 Q2
+sys
+]︃
+,
+(S38)
+with
+Qsys =
+N
+∑︂
+i=1
+(q+
+i +q−
+i )+Qgate,
+M tot
+α
+=
+N
+∑︂
+i=1
+(q+
+i +q−
+i )ri,α+Qgatergate,α,
+Stot
+2,α =
+N
+∑︂
+i=1
+(q+
+i +q−
+i )r2
+i,α+Qgater2
+gate,α.
+(S39)
+30
+
+
+On the charge-conserved KKT manifold where Qsys = QTotal + Qgate = 0, the last two terms in Eq. (S38)
+vanish identically and the equilibrium dipole energy reduces to
+Edipole
+corr⃓⃓
+Qsys=0 = 2π
+Ω
+(︄N
+∑︂
+i=1
+(q+
+i + q−
+i )ri,α + Qgatergate,α
+)︄2
+(S40)
+31
+
+
+S2
+Supplementary Notes
+S2.1
+Transferability Across Variable Interfacial Electron Counts
+Because global charge conservation enters the ACKS2 KKT linear system explicitly as a constraint, we further
+examined whether the ACKS2 branch parameterized solely on neutral (QTotal = 0) interfaces can predict
+charge density distributions when the total electron number is varied by prescribing a non-zero system charge
+QTotal in the KKT solver. Specifically, we randomly sample 1,000 configurations for each anode from the
+full dataset (3,000 configurations in total) and assign each system a random excess electron count within
+the range of [−0.15, 0.25]. We further perform single-point DFT calculations to obtain charge densities. We
+note that the non-neutral ACKS2 energy formulation should completely consider the non-neutral correction
+terms mentioned in Supplementary Section S1.3. The model accurately reproduces both reciprocal-space
+(RMSE = 2.51 × 10−5, 1.82 × 10−5, and 1.53 × 10−5 e · Å
+−3
+for metallic Li, LiC4, and Li15Si4, respectively)
+and real-space DFT charge densities for non-neutral interfacial configurations (Supplementary Fig. S1),
+demonstrating strong physical transferability across different charge states.
+Supplementary Figure S1 Transferability of FACTO-ACKS2 to non-neutral interfacial configurations with
+variable total electron counts. (a) Parity plots comparing FACTO-ACKS2 predictions with DFT reference values for
+Gaussian-smoothed reciprocal-space valence electronic charge-density coefficients at Li metal, LiC, and LiSi interfaces
+(top to bottom). (b) Real-space cross sections of the smoothed valence electronic charge density reconstructed from
+reciprocal-space coefficients for representative Li metal, LiC, and LiSi interfaces (left to right). The upper and lower
+rows show DFT and FACTO-ACKS2 results, respectively. Each column compares the same full-cell XY plane through
+a selected atom, whose projected position is marked by a circle. All maps share a common color scale, with negative
+values reflecting the electronic charge convention.
+32
+
+
+Supplementary Figure S2
+Lithium atomic charge distribution across a metallic Li-electrolyte interface
+predicted by FACTO-ACKS2. Left: mean Li net charge (e) as a function of the slab-normal coordinate, with
+horizontal error bars indicating standard deviations within each height bin and the vertical dashed line marking 0 e.
+Right: corresponding spatial distribution of Li atoms colored by predicted ACKS2 atomic charge (0 to 0.64 e), with
+non-Li atoms omitted for clarity.
+S2.2
+Benchmark of Li-F Bond Dissociation Against SA-CASSCF
+In this work, our motivation for extending the original single-charge ACKS2 formulation to the dual-charge
+core-valence representation (qi = q+
+i + q−
+i ) is to mirror the frozen-core plus valence-electron partition of
+pseudopotential DFT and thereby establish a direct, physically consistent comparison with reference DFT
+charge densities.
+To verify that this intrinsic bond-dissociation advantage of the ACKS2 formalism is
+faithfully preserved under our dual-charge extension and end-to-end joint parameterization, we evaluated
+the Li atomic charge along the homolytic dissociation pathway of a diatomic Li-F molecule across bond
+lengths rLi-F ∈[3.0, 8.0] Å and benchmarked the FACTO-ACKS2 predictions against multireference state-
+averaged complete active space self-consistent field (SA-CASSCF) [6] calculations (Supplementary Fig. S3). As
+rLi-F increases from 3.0 to 8.0 Å, FACTO-ACKS2 accurately reproduces the ionic-to-neutral charge-transfer
+transition between 3.8 and 4.8 Å and converges cleanly to neutral fragments (qLi = 0 e) for rLi-F ≥4.8 Å,
+in close agreement with the SA-CASSCF reference profile. This capability is critical for faithfully modeling
+reductive bond-breaking reactions and radical intermediates during solid-electrolyte interphase (SEI) formation.
+S3
+Supplementary Figures
+33
+
+
+Supplementary Figure S3 Comparison of Li atomic charge predicted by FACTO-ACKS2 and SA-CASSCF
+along the Li-F bond dissociation pathway. Evolution of the net Li atomic charge (in e) as a function of the Li-F
+internuclear distance (3.0-8.0 Å). Both FACTO-ACKS2 (blue solid curve with filled squares) and the multireference
+SA-CASSCF benchmark (orange dashed curve with open circles) capture the ionic-to-neutral charge-transfer transition
+around 3.8-4.8 Å and converge to neutral atomic fragments (qLi = 0 e) in the dissociation limit.
+S4
+Supplementary Tables
+Supplementary Table S1 Summary of the 43 electrolyte species (3 lithium salts, 20 primary solvents and
+diluents, and 20 electrolyte additives) in the explored interfacial chemical space. 2D chemical structures are
+rendered at a uniform bond length using RDKit [7].
+Abbreviation
+Chemical Name
+Formula
+2D Structure
+Lithium salts (3 species)
+LiPF6
+Lithium hexafluorophosphate
+LiPF6
+LiFSI
+Lithium bis(fluorosulfonyl)imide
+LiF2NO4S2
+LiTFSI
+Lithium bis(trifluoromethanesulfonyl)imide LiC2F6NO4S2
+Primary solvents and diluents (20 species)
+Continued on next page
+34
+
+
+Supplementary Table S1 (continued)
+Abbreviation
+Chemical Name
+Formula
+2D Structure
+TTE
+1,1,2,2-Tetrafluoroethyl
+2,2,3,3-
+tetrafluoropropyl ether
+C5H4F8O
+THF
+Tetrahydrofuran
+C4H8O
+BTFE
+Bis(2,2,2-trifluoroethyl) ether
+C4H4F6O
+MA
+Methyl acetate
+C3H6O2
+DMSO
+Dimethyl sulfoxide
+C2H6OS
+DOL
+1,3-Dioxolane
+C3H6O2
+DME
+Dimethyl ether
+C2H6O
+EC
+Ethylene carbonate
+C3H4O3
+EMC
+Ethyl methyl carbonate
+C4H8O3
+DEC
+Diethyl carbonate
+C5H10O3
+DMC
+Dimethyl carbonate
+C3H6O3
+PC
+Propylene carbonate
+C4H6O3
+DMET
+1,2-Dimethoxyethane (monoglyme)
+C4H10O2
+DEGDM
+Diethylene
+glycol
+dimethyl
+ether
+(diglyme)
+C6H14O3
+TGDME
+Triethylene
+glycol
+dimethyl
+ether
+(triglyme)
+C8H18O4
+METHF
+2-Methyltetrahydrofuran
+C5H10O
+FEMC
+Methyl 2,2,2-trifluoroethyl carbonate
+C4H5F3O3
+GBL
+γ-Butyrolactone
+C4H6O2
+SFL
+Sulfolane
+(tetrahydrothiophene
+1,1-
+dioxide)
+C4H8O2S
+AN
+Acetonitrile
+C2H3N
+Electrolyte additives (20 species)
+SO2Cl2
+Sulfuryl chloride
+SO2Cl2
+LiDFOB
+Lithium difluoro(oxalato)borate
+LiBC2F2O4
+LiI
+Lithium iodide
+LiI
+LiBr
+Lithium bromide
+LiBr
+DTD
+1,3,2-Dioxathiolane 2,2-dioxide (ethylene
+sulfate)
+C2H4O4S
+DFEC
+4,5-Difluoro-1,3-dioxolan-2-one
+(difluo-
+roethylene carbonate)
+C3H2F2O3
+TFPC
+4-(Trifluoromethyl)-1,3-dioxolan-2-one
+(trifluoropropylene carbonate)
+C4H3F3O3
+Continued on next page
+35
+
+
+Supplementary Table S1 (continued)
+Abbreviation
+Chemical Name
+Formula
+2D Structure
+LiPO2F2
+Lithium difluorophosphate
+LiPO2F2
+FEC
+Fluoroethylene carbonate (4-fluoro-1,3-
+dioxolan-2-one)
+C3H3FO3
+VC
+Vinylene carbonate (1,3-dioxol-2-one)
+C3H2O3
+LiNO3
+Lithium nitrate
+LiNO3
+MMDS
+Methylene methanedisulfonate (1,5,2,4-
+dioxadithiane 2,2,4,4-tetraoxide)
+C2H4O6S2
+TMPO
+Trimethyl phosphate
+C3H9O4P
+TFP
+Tris(2,2,2-trifluoroethyl) phosphate
+C6H6F9O4P
+LiBF4
+Lithium tetrafluoroborate
+LiBF4
+DFD
+Bis(fluoromethyl) carbonate
+C3H4F2O3
+ES
+Ethylene sulfite (1,3,2-dioxathiolane 2-
+oxide)
+C2H4O3S
+PS
+1,3-Propane sultone (1,2-oxathiolane 2,2-
+dioxide)
+C3H6O3S
+PST
+Prop-1-ene-1,3-sultone (1,2-oxathiole 2,2-
+dioxide)
+C3H4O3S
+VEC
+Vinyl ethylene carbonate (4-ethenyl-1,3-
+dioxolan-2-one)
+C5H6O3
+S5
+Supplementary References
+[1] T. Verstraelen, P. W. Ayers, V. Van Speybroeck, and M. Waroquier. ACKS2: Atom-condensed Kohn-Sham DFT
+approximated to second order. The Journal of Chemical Physics, 138(7):074108, 2013. doi: 10.1063/1.4791569.
+[2] Tom Darden, Darrin York, and Lee Pedersen. Particle mesh Ewald: An N · log(N) method for Ewald sums in
+large systems. The Journal of Chemical Physics, 98(12):10089-10092, 1993. doi: 10.1063/1.464397.
+[3] Ulrich Essmann, Lalith Perera, Max L. Berkowitz, Tom Darden, Hsing Lee, and Lee G. Pedersen. A smooth
+particle mesh Ewald method. The Journal of Chemical Physics, 103(19):8577-8593, 1995. doi: 10.1063/1.470117.
+[4] In-Chul Yeh and Max L. Berkowitz. Ewald summation for systems with slab geometry. The Journal of Chemical
+Physics, 111(7):3155-3162, 1999. doi: 10.1063/1.479595.
+[5] Thomas Brumme, Matteo Calandra, and Francesco Mauri. Electrochemical doping of few-layer ZrNCl from first
+principles: Electronic and structural properties in field-effect configuration. Physical Review B, 89(24):245406,
+2014. doi: 10.1103/PhysRevB.89.245406.
+[6] Björn O. Roos, Peter R. Taylor, and Per E. M. Sigbahn. A complete active space SCF method (CASSCF) using a
+density matrix formulated super-CI approach. Chemical Physics, 48(2):157-173, 1980. doi:
+10.1016/0301-0104(80)80045-0.
+[7] Greg Landrum, Paolo Tosco, Ricardo Rodriguez, Brian Kelley, David Cosgrove, Riccardo Vianello, Peter Gedeck,
+Nadine Schneider, Eisuke Kawashima, Gareth Jones, Dan Nealschneider, Andrew Dalke, Matt Swain, Samo Turk,
+Alexander Savelyev, Alain Vaucher, Maciej Wójcikowski, Ichiru Take, Vincent F. Scalfani, Rachel Walker, Kazuya
+Ujihara, Daniel Probst, Guillaume Godin, Axel Pahl, Juuso Lehtivarjo, Francois Berenger, Jason Biggs, Strets123,
+JP, and DoliathGavid. RDKit: Open-source cheminformatics. Zenodo, 2026. doi: 10.5281/zenodo.591637.
+36

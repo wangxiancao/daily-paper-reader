@@ -1,0 +1,3872 @@
+High-Dimensional Neural Network Potentials for Silicon/Graphene Interfaces,
+Graphene, and Bulk Silicon
+Rumana Hasan∗and Dibakar Datta†
+Department of Mechanical and Industrial Engineering,
+New Jersey Institute of Technology,
+Newark, NJ 07102, USA.
+(Dated: December 15, 2026)
+Interfaces between dissimilar materials govern the structural, mechanical, and transport proper-
+ties of many functional devices. Silicon/graphene heterostructures are promising for energy storage,
+as graphene can provide mechanical confinement and conductive pathways while accommodating
+structural changes in Si. Their atomistic description is nevertheless challenging: the interfacial re-
+gion combines disordered Si, graphitic carbon, lattice defects, and heterogeneous Si–C and van der
+Waals interactions, while density-functional theory (DFT), although accurate, is restricted to small
+systems and short timescales. To address this, we develop three high-dimensional neural network
+potentials (HDNNPs) based on atom-centered symmetry functions for amorphous Si/graphene in-
+terfaces, graphene, and bulk Si, trained on DFT and ab initio molecular dynamics reference data.
+The datasets comprise 4811, 5346, and 4200 configurations, respectively, sampled between 300 and
+1600 K from pristine and defective structures, including monolayer graphene with divacancy, single-
+vacancy, and Stone–Wales defects, bilayer graphene in three stackings, amorphous Si interfaced
+with each graphene structure, and crystalline Si with interstitial and vacancy defects. The descrip-
+tor, network, and optimizer settings of each potential are selected through a sequential five-stage
+hyperparameter screening, which shows that the optimal angular exponents, symmetry-function
+scaling, cutoff function, cutoff radius, and Kalman-filter parameters are system dependent. The
+final potentials achieve test root-mean-square errors of 0.989, 0.724, and 4.268 meV/atom for en-
+ergies and 155.0, 66.2, and 128.2 meV ˚A−1 for forces for the Si/graphene, graphene, and bulk-Si
+models, respectively, with small generalization gaps. Validation on independent structures shows
+that test-level accuracy is retained for configurations whose local environments are represented in the
+reference data, whereas larger deviations arise for multilayer graphene, double interfaces, and new
+defect combinations that are absent from the training data. These results establish the HDNNPs
+as reliable models for Si/graphene interfaces, graphene, and bulk Si within their reference domain,
+providing a foundation for large-scale atomistic simulations at near-DFT accuracy. Because their
+accuracy is governed primarily by the coverage of the reference data, the HDNNPs can be improved
+systematically by extending these data without modifying the network architecture.
+I.
+INTRODUCTION
+Accurate atomistic modeling requires an interatomic
+description that combines high predictive fidelity with
+computational efficiency over the length and time scales
+relevant to materials phenomena.
+Density-functional
+theory (DFT) and ab initio molecular dynamics (AIMD)
+simulations provide accurate potential-energy surfaces
+(PESs), but their high computational cost limits simu-
+lations to tens of picoseconds and a few thousand atoms,
+thereby limiting the investigation of long-time or large-
+scale phenomena [1].
+Empirical potentials, including
+Lennard-Jones [2], AIREBO [3], embedded-atom-method
+[4], Tersoff [5], and OPLS-AA [6, 7] formulations, are
+much faster but rely on fixed functional forms with pa-
+rameters fitted to experimental or AIMD data.
+Their
+rigid structure often limits flexibility, leading to reduced
+accuracy in chemically or structurally complex environ-
+ments. Moreover, their development is time-consuming,
+∗Contact author: rh432@njit.edu
+† Contact author: dibakar.datta@njit.edu
+requiring extensive fitting to a predefined functional form
+that may not suit all conditions. These limitations have
+motivated the development of machine learning inter-
+atomic potentials (MLIPs), which offer a flexible, data-
+driven architecture to represent PESs with near-DFT
+accuracy. By learning directly from reference datasets,
+MLIPs capture complex energy landscapes and enable
+molecular dynamics simulations of large systems, being
+orders of magnitude faster than DFT.
+Because MLIPs learn interatomic interactions from ref-
+erence data, their development and reliability depend
+strongly on the quality, diversity, and coverage of the
+underlying datasets.
+Computational repositories sup-
+porting this development include the Materials Project,
+AFLOWLIB,
+NOMAD
+and
+its
+artificial-intelligence
+toolkit, JARVIS, the Open Quantum Materials Database
+(OQMD), Open Materials 2024, Alexandria, LeMat-
+Bulk, Lemat-traj, MatPES, Materials Project Trajec-
+tory (MPtrj) dataset, Graph Networks for Materials Ex-
+ploration (GNoME) dataset, and Open Molecules 2025
+[8–21], and by experimental resources such as the In-
+organic Crystal Structure Database (ICSD), Cambridge
+Structural Database, Crystallography Open Database,
+arXiv:2612.19205v1  [cond-mat.mtrl-sci]  11 Dec 2026
+
+
+2
+and High Throughput Experimental Materials Database
+[22–25].
+These collections span crystalline, molecular,
+biomolecular, complex, and electrolyte systems, but their
+breadth does not replace a reference set matched to a
+task-specific model and electronic-structure description
+[26, 27]. Much computational reference information orig-
+inates from DFT packages: VASP, Gaussian, CP2K, and
+Quantum ESPRESSO [28–32]. By employing DFT calcu-
+lations, these databases model electronic structures and
+build PES for a wide range of structures.
+Beyond the coverage of the reference data, the rep-
+resentation of atomic environments is another central
+component of MLIP construction.
+Available descrip-
+tors include atom-centered symmetry functions (ACSFs)
+[64], smooth overlap of atomic positions (SOAP)[65],
+many-body tensor representations [66], Coulomb [67],
+sine and Ewald-sum matrices [68], bispectrum features
+[69, 70], weighted ACSFs [71], atomic cluster expan-
+sion [72], moment tensors [73], graph descriptors [74],
+and composition-based Magpie descriptors [75]. Physics-
+informed approaches include atomistic neural-network
+formulations [76] and neural networks constrained by
+governing equations [77].
+These representations differ
+in how they encode locality, symmetry, chemical iden-
+tity, and many-body structure. A variety of open-source
+software packages and computational libraries have been
+developed to generate numerical descriptors suitable for
+materials data analysis and machine-learning applica-
+tions.
+Notable examples include DScribe [78], Magpie
+[75], matminer [79], pymatgen [80], JARVIS-Tools [12],
+ChemML [81], QML [82], librascal [83], featomic [84],
+Amp [85], n2p2 [86, 87], ænet [88], PyXtal FF [89], Fit-
+SNAP [90], PACE [91], ACEpotentials.jl [92], and QUIP
+[93].
+Since the advent of MLIPs, neural network architec-
+tures have been widely employed to represent the po-
+tential energy surface. Early neural-network potentials
+(NNPs) employed feed-forward neural networks to rep-
+resent potential-energy surfaces, but their application
+was largely restricted to relatively small systems be-
+cause of limitations associated with system-size depen-
+dence and the treatment of fundamental atomic symme-
+tries [26, 86, 94]. The introduction of high-dimensional
+neural-network potentials (HDNNPs) by Behler and Par-
+rinello marked a major conceptual advance by express-
+ing the total energy as a sum of environment-dependent
+atomic contributions, thereby enabling HDNNPs to be
+applied to systems containing arbitrary numbers of atoms
+[86].
+In HDNNPs, each atomic environment is repre-
+sented by atom-centered symmetry functions (ACSFs),
+which encode local structural information while preserv-
+ing translational, rotational, and permutational invari-
+ance [64]. This local, symmetry-preserving formulation
+transformed neural-network potentials from models pri-
+marily suited to small systems into scalable interatomic
+potentials capable of describing complex and multicom-
+ponent systems such as interfaces, amorphous systems,
+and organic–inorganic hybrid systems [26, 39, 95, 96].
+This expanded capability has enabled HDNNPs to be
+applied across diverse molecular and materials systems,
+including water, metals, alloys, oxides, MOFs, NiTi
+martensite, and boron carbide [96–112]. These studies
+demonstrate the broad applicability of HDNNPs across
+chemically and structurally complex systems.
+Among the complex environments accessible to MLIPs,
+heterogeneous interfaces present a particularly demand-
+ing atomistic modeling problem because they combine
+chemically and structurally distinct material domains.
+Interfaces between dissimilar materials play a decisive
+role in determining the structural, mechanical, electronic,
+and transport properties of heterogeneous systems and
+functional devices including energy-storage devices, elec-
+trochemical and catalytic systems, photovoltaic devices,
+and thermal-management applications [35, 37, 113–117].
+Unlike bulk phases, where atomic environments are com-
+paratively regular, interfacial regions may exhibit local
+strain, structural reconstruction, defects, and changes in
+bonding that arise from chemical and structural mis-
+match between the constituent materials.
+These ef-
+fects make the atomic-scale description of interfaces sub-
+stantially more challenging than that of the individ-
+ual bulk phases.
+Si/graphene systems are represen-
+tative of this complexity and have attracted consider-
+able interest, particularly in Si/graphene heterostructure
+where graphene can provide mechanical confinement and
+conductive pathways while accommodating structural
+changes in Si [117–120]. At the atomic scale, however,
+the coexistence of structurally disordered Si, graphitic
+carbon environments, defects, and heterogeneous Si–C
+interactions produces a broad configurational space that
+requires an accurate and transferable description of the
+interatomic interactions.
+Table I summarizes the re-
+cent development and application of machine-learning
+interatomic potentials for interfaces, heterostructures,
+and grain boundaries.
+The reported studies span a
+broad range of material systems, including metallic and
+semiconductor interfaces, two-dimensional heterostruc-
+tures, solid-state battery interfaces, electrochemical in-
+terfaces, and grain boundaries, reflecting the growing role
+of MLIPs in chemically and structurally heterogeneous
+environments [33–63].
+Early interface-focused studies
+employed approaches such as SNAP, Gaussian approx-
+imation potentials, moment tensor potentials, and con-
+ventional neural-network potentials, whereas more re-
+cent work increasingly adopts equivariant graph neu-
+ral networks, neuroevolution potentials, MACE, NequIP,
+CHGNet, and other pretrained or fine-tuned atomistic
+models.
+These potentials have been used to investi-
+gate interfacial energetics, structure prediction, thermal
+transport, mechanical response, ion transport, electro-
+chemical behavior, defect formation, and interfacial re-
+construction at length and time scales that are generally
+inaccessible to direct first-principles simulations.
+Building
+upon
+these
+advances
+in
+HDNNPs,
+the
+present work develops three system-specific HDNNPs for
+Si/graphene interfaces, graphene, and bulk Si using ref-
+
+
+3
+TABLE I: Machine-learning interatomic potentials developed for, or applied to, interfaces, heterostructures, and
+grain boundaries.
+Interface/material system
+MLIP
+Year
+Reference
+Ni–Bi grain-boundary interfaces
+Data-driven machine-learning potential
+2020
+[33]
+Graphene/borophene lateral heterostructures
+Moment Tensor Potential (MTP)
+2020
+[34]
+Ge/GaAs interface
+SNAP and hybrid SNAP
+2021
+[35]
+Graphene/borophene lateral heterostructures
+MTP
+2021
+[36]
+CdS/CdTe heterostructure
+NNP
+2022
+[37]
+Graphene grain boundaries
+Gaussian Approximation Potential (GAP-SUM)
+2023
+[38]
+Li7La3Zr2O12/LiCoO2 solid–solid interface
+Behler–Parrinello NNP
+2024
+[39]
+α-Fe grain boundaries
+MTP
+2024
+[40]
+MoS2/WS2 lateral heterostructure
+DeepPot-SE (DeePMD-kit/DP-Gen)
+2024
+[41]
+Defected bilayer graphene interfaces
+NequIP
+2024
+[42]
+Al-, Zr-, Mo-, and Au/diamond interfaces
+MTP
+2024
+[43]
+GaN/diamond interfaces
+Neuroevolution Potential (NEP)
+2025
+[44]
+Si/diamond interface
+MTP
+2025
+[45]
+Cu/diamond interfaces
+NEP
+2025
+[46]
+Multilayer TMD heterostructures
+Dispersion-aware Behler–Parrinello NNP
+2025
+[47]
+Pt(111)/electrolyte interface
+Hybrid dielectric-response MLP
+2025
+[48]
+Li-metal/liquid- and solid-electrolyte interfaces
+MTP within the HAML framework
+2025
+[49]
+Graphene/h-BN van der Waals heterostructure
+NEP4
+2025
+[50]
+GaN/AlN heterostructures
+MTP
+2025
+[51]
+Li-metal/ethylene-carbonate interfaces
+GPR-assisted ANN (GPR–ANN)
+2025
+[52]
+Si/AlN heterointerfaces
+Physics-informed neural-network atomic potential (NNAP)
+2026
+[53]
+h-BN/graphene lateral heterostructures
+NEP
+2026
+[54]
+MoS2/WS2 heterostructures
+NequIP
+2026
+[55]
+Pt(111)/water electrochemical interface
+DPχ
+2026
+[56]
+Au/Cu/Rh(111)–aqueous NaCl interfaces
+MACE with active learning
+2026
+[57]
+SrTiO3 grain boundaries
+Allegro with minima-hopping method (MHM–Allegro)
+2026
+[58]
+Na-cathode/solid-electrolyte interfaces
+Fine-tuned CHGNet
+2026
+[59]
+Graphene/metallene lateral interfaces
+Pretrained MatterSim-v1 (M3GNet)
+2026
+[60]
+Twisted graphene, h-BN, and MoS2 bilayers
+Fine-tuned MACE
+2026
+[61]
+Nanocrystalline Si grain boundaries
+GAP and MACE
+2026
+[62]
+Electrified interfaces
+Multiple potential-aware MLIP approaches
+2026
+[63]
+erence configurations generated from DFT and AIMD
+simulations. The settings of each potential are selected
+through a sequential hyperparameter screening, and the
+resulting models are assessed against DFT energies and
+forces and on independent structures outside the training
+data. The article is organized as follows. Section II de-
+scribes the construction of the atomic systems, the DFT
+and AIMD calculations, the generation and preprocess-
+ing of the reference datasets, the ACSFs representation
+and HDNNP formulation, the hyperparameter optimiza-
+tion and final training procedure. Section III presents
+the hyperparameter screening results, the accuracy of
+the HDNNPs, and their performance on the indepen-
+dent validation set. Section IV summarizes the principal
+findings and outlines directions for extending the refer-
+ence data. Additional structural models, dataset distri-
+butions, screening results, and the DFT works of separa-
+tion are provided in the Supplemental Material.
+II.
+METHODS
+Three separate high-dimensional neural-network po-
+tentials (HDNNPs) were developed for (i) Si/graphene
+interfaces, (ii) graphene, and (iii) bulk Si.
+The work-
+flow comprised construction of representative atomic sys-
+tems, generation of density-functional-theory (DFT) en-
+ergies and forces through static calculations and ab ini-
+tio molecular dynamics (AIMD), conversion and subsam-
+pling of the resulting configurations, representation of
+local atomic environments by atom-centered symmetry
+functions (ACSFs) [64], and system-specific optimization
+and training of the HDNNPs. Atomic structures were
+visualized and constructed with VESTA [121], DFT and
+AIMD calculations were performed with VASP [28], con-
+figuration data were processed with the Atomic Simula-
+tion Environment (ASE) [122], and the HDNNPs were
+trained with n2p2 [87, 123].
+A.
+Construction of atomic systems
+1.
+Graphene structures
+The four-atom graphene unit cell was obtained from
+the Materials Project (mp-937760) [8]. A 5 × 3 × 1 unit
+cell transformation in VESTA produced a 60-atom pris-
+tine monolayer with in-plane dimensions a = 12.28 ˚A and
+b = 12.76 ˚A (Fig. S1). Five defective monolayers were
+generated from this structure.
+Three divacancy struc-
+tures were formed by removing one, two, or three adja-
+cent carbon pairs and are denoted DV1 (5–8–5), DV2 (5–
+8–4–8–5), and DV3 (5–8–4–8–4–8–5), respectively. The
+corresponding cells contain 58, 56, and 54 C atoms. A
+single-vacancy (SV) structure containing 59 C atoms was
+obtained by removing one carbon atom, while a Stone–
+Wales (SW) defect was produced by rotating a C–C
+bond by 90◦without changing the 60-atom composition
+
+
+4
+TABLE II: Supercell dimensions, atom counts, and
+lattice parameters of the graphene and silicon structures
+used to build the interface systems. All cells are
+orthogonal (α = β = γ = 90◦). c-Si refers to crystalline
+silicon and a-Si refers to amorphous silicon.
+System
+Supercell
+Atoms
+a, b, c (˚A)
+Monolayer pristine
+5 × 3 × 1
+C60
+12.28, 12.76, 4.00
+Monolayer DV1
+5 × 3 × 1
+C58
+12.28, 12.76, 4.00
+Monolayer DV2
+5 × 3 × 1
+C56
+12.28, 12.76, 4.00
+Monolayer DV3
+5 × 3 × 1
+C54
+12.28, 12.76, 4.00
+Monolayer SV
+5 × 3 × 1
+C59
+12.28, 12.76, 4.00
+Monolayer SW
+5 × 3 × 1
+C60
+12.28, 12.76, 4.00
+Bilayer AA
+5 × 3 × 2
+C120
+12.28, 12.76, 8.00
+Bilayer AB-X
+5 × 3 × 2
+C120
+12.28, 12.76, 8.00
+Bilayer AB-Y
+5 × 3 × 2
+C120
+12.28, 12.76, 8.00
+c-Si (mp-149)
+2 × 2 × 2
+Si64
+10.88, 10.88, 10.88
+c-Si (mp-149)
+2 × 2 × 1
+Si32
+10.88, 10.88, 5.44
+a-Si
+2 × 2 × 2
+Si64
+10.88, 10.88, 10.88
+c-Si (mp-92)
+3 × 3 × 2
+Si72
+14.23, 14.23, 5.32
+c-Si (mp-92)
+3 × 3 × 1
+Si36
+14.23, 14.23, 2.66
+(Fig. 1).
+Three 120-atom bilayers were constructed from the
+pristine monolayer.
+In AA stacking, atoms in the up-
+per layer were placed directly above those in the lower
+layer. Two AB variants were formed by translating the
+upper layer by 1.22805 ˚A along the x direction (AB-X),
+corresponding to half of the 2.45610 ˚A non-bonded C–C
+distance or by 1.41765 ˚A along the y direction (AB-Y),
+corresponding to the bonded C–C distance. The initial
+interlayer separation was 3.5 ˚A (Fig. S2). The graphene
+structures were constructed as listed in Table II. The
+nine graphene systems used for dataset generation there-
+fore comprised pristine, DV1, DV2, DV3, SV, and SW
+monolayers together with AA, AB-X, and AB-Y bilayers
+(Figs. 2 and S7).
+a
+b
+c
+d
+e
+DV1 (5-8-5)
+DV2 (5-8-4-8-5)
+DV3 (5-8-4-8-4-8-5)
+SV (5-9)
+SW (5-7-7-5)
+FIG. 1: Point defects introduced into monolayer
+graphene: (a) one divacancy DV1 (5-8-5), (b) two
+divacancies DV2 (5-8-4-8-5), (c) three divacancies DV3
+(5-8-4-8-4-8-5), (d) a single vacancy SV (5-9), and (e) a
+Stone–Wales defect SW (5-7-7-5). The non-hexagonal
+rings created by each defect are highlighted.
+2.
+Silicon structures
+Crystalline Si structures were obtained from the Mate-
+rials Project entries mp-149 (cubic) and mp-92 (tetrago-
+nal) [8]. The silicon supercells were constructed as listed
+in Table II. For the bulk-Si HDNNP dataset, the c-Si
+64-atom cell was used as the pristine structure. An in-
+terstitial structure was formed by adding one Si atom
+as the 65th atom, and an SV structure was formed by
+removing the 57th atom, leaving 63 atoms (Fig. S3).
+A 2 × 2 × 2 supercell of mp-149 containing 64 atoms
+(c-Si) and having a = b = c = 10.88 ˚A was used as
+the starting structure for modeling amorphous Si (Ta-
+ble II). Amorphous Si was generated from this 64-atom
+crystalline cell by a melt–quench procedure (Fig.
+S4)
+[124]. The crystal was heated to 2500 K, a temperature
+above the melting point of silicon (1684.15 K) [124, 125],
+and then subsequently quenched to 300 K. Each AIMD
+stage comprised 5000 steps with a 1 fs time step in
+the canonical (NV T) ensemble [117, 126], with tem-
+perature controlled by a Nos´e–Hoover thermostat [127].
+The quenched structure was then relaxed at fixed cell
+shape and volume until the magnitude of the residual
+force satisfied the 0.02 eV ˚A−1 convergence criterion.
+The pair-correlation function of the relaxed structure re-
+tains a sharp first-neighbor peak at 2.36 ˚A and a broad-
+ened second-neighbor peak at 3.84 ˚A but lacks the third-
+neighbor peak and long-range order of c-Si, confirming
+the formation of amorphous Si (Fig. S4 and Supplemen-
+tary Note 1).
+3.
+Si/graphene interfaces
+The Si/graphene interfaces were constructed from the
+64-atom amorphous-Si and the same nine graphene struc-
+tures defined in Sec. II A 1. These systems comprised a-
+Si64 interfaced with the six monolayers (pristine, DV1,
+DV2, DV3, SV, and SW) and the three bilayers (AA,
+AB-X, and AB-Y). An initial separation of 3.5 ˚A was
+imposed between Si and graphene and between the two
+graphene sheets in bilayer systems. The Si and graphene
+constituents were optimized before assembly, after which
+each combined interface was optimized at fixed cell shape
+and volume. A 15 ˚A vacuum region along the surface-
+normal direction separated neighboring periodic images
+of an interface slab. For isolated slabs, the correspond-
+ing vacuum thickness was 12 ˚A. Nine amorphous sil-
+icon/graphene interface systems were built for dataset
+generation (Figs. 2 and 3).
+Additional crystalline-Si/graphene interfaces were con-
+structed for the work-of-separation calculations.
+The
+mp-149-derived structures included Si64 and Si32 slabs
+with in-plane dimensions 10.88×10.88 ˚A2, while the mp-
+92-derived structures included Si72 and Si36 slabs with in-
+plane dimensions 14.22×14.22 ˚A2 (Table II). These crys-
+talline slabs were combined with pristine or divacancy-
+containing monolayer graphene as specified for each in-
+
+
+5
+15.5 Å
+31 Å
+15.5 Å
+3.5 Å
+34.5 Å
+15 Å
+15 Å
+3.5 Å
+3.5 Å
+5 Å
+5 Å 3.5 Å
+31.91 Å
+≈ 35.40 Å
+Graphene
+a-Si/Graphene
+FIG. 2: Construction of the graphene and Si/graphene interfaces used for dataset generation.
+terface. The amorphous-Si series additionally included
+the pristine, DV1, DV2, DV3, SV, and SW monolayers
+and the three bilayer stackings. Altogether, these combi-
+nations yielded sixteen heterostructures for the work-of-
+separation study (Figs. S5 and S6).
+B.
+DFT and AIMD calculations
+All first-principles calculations were performed with
+the Vienna Ab Initio Simulation Package (VASP) [28,
+29, 128]. The valence states were expanded in a plane-
+wave basis and the core–valence interaction was described
+with the projector augmented-wave method [129, 130].
+Exchange and correlation were treated with the Perdew–
+Burke–Ernzerhof (PBE) generalized-gradient approxima-
+tion [131].
+A plane-wave cutoff energy of 520 eV and
+Gaussian smearing with a width of 0.05 eV were used
+throughout. Geometry optimizations relaxed atomic po-
+sitions at fixed cell shape and volume. The settings that
+differ among the three material domains are summarized
+below.
+The graphene calculations were spin polarized and
+used a 3 × 3 × 1 Γ-centered grid with a k-point spacing
+of 0.03 ˚A−1. The structural relaxations used electronic
+and force thresholds of 10−5 eV and 0.02 eV ˚A−1, re-
+spectively. To avoid interactions between periodic images
+(neighboring slabs), a 15.5 ˚A vacuum layer was applied
+normal to the graphene sheets (Figs. 2). Dispersion in the
+bilayer systems was described by the zero-damping DFT-
+D3 method [132]. AIMD calculations were performed on
+each DFT-optimized structure shown in Fig. S7 for ap-
+proximately 2 ps with a 1 fs time step in the NV T en-
+semble at 300, 900, and 1500 K. The AIMD electronic
+threshold was 10−4 eV, with all other settings retained
+from the corresponding DFT calculation. The same set-
+tings were used for the independent graphene DFT pre-
+dictions described in Sec. II G.
+AIMD for pristine, interstitial, and single-vacancy bulk
+Si shown in Fig. S3 used non-spin-polarized calculations,
+a 1 × 1 × 1 Γ-centered grid, and a k-point spacing of
+0.030 ˚A−1.
+The electronic and force convergence pa-
+rameters were 10−4 eV and 0.02 eV ˚A−1, respectively.
+Configurations were generated at 300, 600, 900, 1000,
+1200, 1500, and 1600 K. The same settings were used
+for the independent bulk-Si DFT predictions described
+in Sec. II G.
+For construction of amorphous Si (Fig.
+S4), the
+melt–quench AIMD calculations used a 3 × 3 × 3 Γ-
+centered k-point grid, corresponding to a k-point spac-
+ing of 0.03 ˚A−1, and a self-consistent-field convergence
+threshold of 10−5 eV. The fixed-cell relaxation used the
+same electronic-structure settings and a force threshold
+of 0.02 eV ˚A−1.
+All Si/graphene calculations were spin polarized. The
+optimized structures used to initiate AIMD were ob-
+tained with a 3×3×1 Γ-centered k-point grid, a k-point
+spacing of 0.03 ˚A−1, an electronic convergence threshold
+of 10−5 eV, and a force threshold of 0.02 eV ˚A−1. Disper-
+sion interactions were treated with the nonlocal van der
+Waals density functional (vdW-DF) [133–135].
+AIMD
+was then performed on each DFT-optimized structure
+shown in Fig.
+3 in the NV T ensemble using a Nos´e–
+Hoover thermostat and a 1 fs time step. The monolayer
+interfaces were simulated for approximately 1.5 ps and
+the bilayer interfaces for approximately 0.8 ps at 300,
+600, 900, 1200, and 1500 K. The AIMD electronic thresh-
+old was 10−4 eV; the remaining electronic-structure set-
+tings were unchanged from the preceding DFT calcula-
+tions. The same settings were used for the independent
+Si/graphene DFT predictions described in Sec. II G.
+
+
+6
+(a) a-Si64/Monolayer Pristine
+(b) a-Si64/Monolayer DV1
+(c) a-Si64/Monolayer DV2
+(d) a-Si64/Monolayer DV3
+(e) a-Si64/Monolayer SV
+(f) a-Si64/Monolayer SW
+(g) a-Si64/Bilayer AA
+(h) a-Si64/Bilayer AB-X
+(i) a-Si64/Bilayer AB-Y
+FIG. 3: The nine DFT-optimized amorphous Si/graphene interface structures (brown, C; blue, Si) used to generate
+the dataset by AIMD.
+C.
+Work of separation
+The work of separation was evaluated from single-point
+calculations on each optimized Si/graphene interface and
+on the two constituent slabs obtained from that interface
+(Figs. S5 and S6). The isolated slabs retained the inter-
+face in-plane dimensions. For an interface of area A = ab,
+the work of separation was calculated as
+Wsep = EGr + ESi −ESi/Gr
+A
+,
+(1)
+where EGr, ESi, and ESi/Gr are the DFT total energies
+of the isolated graphene slab, isolated Si slab, and com-
+bined interface, respectively [117, 126]. Energies and ar-
+eas were converted consistently to report Wsep in J m−2.
+These calculations used the spin-polarized Si/graphene
+settings described in Sec. II B, including the nonlocal van
+der Waals functional, a 3×3×1 Γ-centered grid, a k-point
+spacing of 0.03 ˚A−1, an electronic threshold of 10−5 eV, a
+force threshold of 0.02 eV ˚A−1, and a 15 ˚A vacuum region
+for the combined interface.
+The resulting DFT works
+of separation of the Si/graphene interfaces are given in
+Fig. S6 and Table S1 (Supplementary Note 2).
+D.
+Dataset generation and preprocessing
+AIMD trajectories were run on each DFT-optimized
+structure and used as the source of reference data. For
+the nine amorphous silicon/graphene interfaces (Fig. 3)
+trajectories of ≈0.8 ps (bilayer systems) and ≈1.5 ps
+(monolayer systems) were generated at 300, 600, 900,
+1200, and 1500 K, giving 48 106 configurations (first 200
+frames of each AIMD trajectory were omitted) (Figs. S8
+and S9). For the nine graphene systems (Fig. S7) trajec-
+tories of ≈2 ps were generated at 300, 900, and 1500 K,
+giving 53 458 configurations (Figs. S12 and S13). For
+the three bulk silicon systems (Fig. S3) trajectories of
+≈20 ps were generated at 300, 600, 900, 1000, 1200,
+1500, and 1600 K, giving 4.2 × 105 configurations (Figs.
+S16 and S17).
+For each AIMD frame, the lattice vectors, chemi-
+
+
+7
+(a)
+1100
+1000
+900
+800
+700
+600
+EDFT (eV)
+0
+50
+100
+150
+200
+250
+Number of Structures
+(b)
+1100
+1000
+900
+800
+700
+600
+500
+EDFT (eV)
+0
+100
+200
+300
+400
+Number of Structures
+(c)
+340
+330
+320
+310
+300
+EDFT (eV)
+0
+20
+40
+60
+80
+Number of Structures
+(d)
+6.2
+6.0
+5.8
+5.6
+5.4
+5.2
+5.0
+EDFT (eV/atom)
+0
+20
+40
+60
+80
+100
+Number of Structures
+(e)
+9.2
+9.0
+8.8
+8.6
+8.4
+EDFT (eV/atom)
+0
+20
+40
+60
+80
+100
+Number of Structures
+(f)
+5.3
+5.2
+5.1
+5.0
+4.9
+4.8
+4.7
+EDFT (eV/atom)
+0
+20
+40
+60
+80
+100
+Number of Structures
+FIG. 4: DFT reference-energy distributions for Si/graphene interfaces, graphene, and bulk Si datasets. The three
+datasets contain 4811, 5346, and 4200 structures, respectively. The upper panels show the total configuration
+energies for (a)–(c), respectively, while the lower panels show the corresponding energies per atom for (d)–(f). The
+histograms illustrate the energetic ranges sampled by the configurations used for HDNNP development.
+(a)
+Si/Bilayer
+Si/Pristine and SW
+Si/SV
+Si/DV1
+Si/DV2
+Si/DV3
+Structure Type
+6.4
+6.2
+6.0
+5.8
+5.6
+5.4
+5.2
+5.0
+EDFT (eV/atom)
+(b)
+Bilayer
+Pristine and SW
+SV
+DV1
+DV2
+DV3
+Structure Type
+9.2
+9.0
+8.8
+8.6
+8.4
+EDFT (eV/atom)
+(c)
+Interstitial Si
+Pristine Si
+Single Vacancy Si
+Structure Type
+5.4
+5.2
+5.0
+4.8
+4.6
+EDFT (eV/atom)
+(d)
+118
+120
+122
+123
+124
+184
+Number of C and Si Atoms
+6.2
+6.0
+5.8
+5.6
+5.4
+5.2
+5.0
+EDFT (eV/atom)
+(e)
+54
+56
+58
+59
+60
+120
+Number of C Atoms
+9.2
+9.0
+8.8
+8.6
+8.4
+EDFT (eV/atom)
+(f)
+63
+64
+65
+Number of Si Atoms
+5.3
+5.2
+5.1
+5.0
+4.9
+4.8
+4.7
+EDFT (eV/atom)
+FIG. 5: Distributions of the DFT reference energy per atom, EDFT, for Si/graphene interfaces, graphene, and bulk
+Si datasets. Panels (a)–(c), respectively, show violin plots of the energy distributions grouped by structure type,
+while panels (d)–(f) show the corresponding reference energies as a function of system size. System size is
+represented by the total number of atoms in each structure. In each pair of panels, increasing atom number in the
+lower panel corresponds to the structure types ordered from right to left in the associated violin plot. The violin
+widths indicate the relative density of configurations within each energy range.
+
+
+8
+(a)
+1.25
+1.00
+0.75
+0.50
+0.25
+0.00
+0.25
+0.50
+0.75
+EDFT (dimensionless)
+0
+20
+40
+60
+80
+100
+Number of Structures
+Train
+Test
+(b)
+0.1
+0.0
+0.1
+0.2
+0.3
+EDFT (dimensionless)
+0
+20
+40
+60
+80
+100
+Number of Structures
+Train
+Test
+(c)
+0.05
+0.00
+0.05
+0.10
+EDFT (dimensionless)
+0
+10
+20
+30
+40
+50
+60
+70
+80
+Number of Structures
+Train
+Test
+(d)
+15
+10
+5
+0
+5
+10
+15
+FDFT (dimensionless)
+0.0
+0.5
+1.0
+1.5
+2.0
+2.5
+3.0
+3.5
+Number of Forces
+×105
+Train
+Test
+(e)
+10.0
+7.5
+5.0
+2.5
+0.0
+2.5
+5.0
+7.5
+10.0
+FDFT (dimensionless)
+0
+1
+2
+3
+4
+5
+6
+Number of Forces
+×104
+Train
+Test
+(f)
+15
+10
+5
+0
+5
+10
+15
+20
+FDFT (dimensionless)
+0
+1
+2
+3
+4
+5
+6
+Number of Forces
+×104
+Train
+Test
+FIG. 6: Distributions of the DFT reference energies and forces in the training and test sets for Si/graphene
+interfaces, graphene, and bulk Si. Panels (a)–(c) show the distributions of the DFT reference energy per atom,
+EDFT, while panels (d)–(f) show the corresponding distributions of Cartesian DFT force components, FDFT, for the
+three datasets, respectively. All quantities are shown in the internal normalized (dimensionless) units of n2p2 [123],
+obtained by subtracting the data-set mean energy per atom and dividing by the system-specific scaling factors
+(Sec. II F) [112]. The close overlap between the training and test distributions indicates that the test sets sample
+energy and force ranges comparable to those represented in the training data.
+TABLE III: Composition of the three reference datasets
+and their training/test splits. NAIMD is the number of
+raw AIMD configurations, n the sub-sampling stride of
+Eq. (2).
+Si/graphene
+Graphene
+Bulk Si
+NAIMD
+48 106
+53 458
+420 000
+Stride n
+10
+10
+100
+Configurations
+4 811
+5 346
+4 200
+Temperatures (K)
+300–1500
+300–1500
+300–1600
+Number of temperatures
+5
+3
+7
+Total atoms
+648 141
+420 324
+268 800
+Total force components
+1 944 423
+1 260 972
+806 400
+Energy: training patterns
+4 344
+4 834
+3 786
+Energy: test patterns
+467
+512
+414
+Energy: test fraction
+0.0971
+0.0958
+0.0986
+Force: training patterns
+1 755 837
+1 142 025
+726 867
+Force: test patterns
+188 586
+118 947
+79 533
+Force: test fraction
+0.0970
+0.0943
+0.0986
+cal identities, energies, Cartesian atomic forces, stress
+tensor, and atomic coordinates were extracted from
+vasprun.xml and written in extended XYZ format with
+ASE. A separate conversion script produced the n2p2
+input.data representation.
+Table III summarizes the three datasets. Here, a force
+pattern denotes one Cartesian force component; thus,
+each atom contributes three force patterns.
+For the
+Si/graphene data, the first 200 frames of each AIMD tra-
+jectory were omitted before the trajectories were com-
+bined. The retained trajectories contained 48,106 con-
+figurations, from which frames 0, 10, 20, . . . , 48,100 were
+selected, producing 4,811 structures (Figs. 4, 5, S10,
+and S11). These structures contain 648,141 atoms and
+1,944,423 Cartesian force components. For graphene, all
+53,458 AIMD configurations were considered and frames
+0, 10, 20, . . . , 53,450 were selected, producing 5,346 struc-
+tures containing 420,324 atoms and 1,260,972 force com-
+ponents (Figs. 4, 5, S14, and S15). For bulk Si, every
+100th frame was selected from 420,000 configurations,
+giving 4,200 structures containing 268,800 atoms and
+806,400 force components (Figs. 4, 5, S18, and S19).
+Successive AIMD frames are strongly correlated, so
+each trajectory was sub-sampled at a fixed stride n. For a
+trajectory containing N retained frames and a sampling
+stride n, selection starting from frame zero gives
+Nsampled =
+⌊︃N −1
+n
+⌋︃
++ 1,
+framei = ni,
+(2)
+with i = 0, . . . , Nsampled −1. Each dataset was randomly
+shuffled and split into approximately 90% training and
+10% test patterns (Table III and Fig. 6). A nominal test
+fraction of 0.1 was used by n2p2.
+Because structures
+contain different numbers of atoms, the structure and
+force-component fractions are not identical.
+
+
+9
+E.
+ACSF representation and HDNNP formulation
+Energy
+decomposition.
+The
+second-generation
+HDNNP shown in Fig. 7 expresses the short-range
+energy of a configuration as a sum of environment-
+dependent atomic contributions [26, 86],
+Eshort =
+Nelem
+∑︂
+i=1
+Ni
+atom
+∑︂
+j=1
+Ei
+j,
+(3)
+RNa
+a
+GNa
+a
+R1
+a
+G1
+a
+E1
+a
+ENa
+a
+RNb
+b
+GNb
+b
+R1
+b
+G1
+b
+E1
+b
+ENb
+b
+RNc
+c
+GNc
+c
+R1
+c
+G1
+c
+E1
+c
+ENc
+c
+Eshort
+FIG. 7: Architecture of a second-generation HDNNP
+for a system containing three elements a, b, and c with
+Na, Nb, and Nc atoms. The Cartesian coordinates Ri
+j
+of atom j of element i are transformed into a
+symmetry-function vector Gi
+j, which is the input of the
+atomic neural network of element i yielding the atomic
+energy Ei
+j. The sum of all atomic energies gives Eshort
+[Eq. (3)].
+where Nelem is the number of chemical elements, N i
+atom
+is the number of atoms of element i, and Ei
+j is the en-
+ergy contribution of atom j of element i.
+Each Ei
+j is
+the output of the atomic neural network of element i,
+evaluated for the vector Gi
+j =
+(︁
+Gi
+j1, . . . , Gi
+jNi
+sym
+)︁
+of N i
+sym
+atom-centered symmetry functions (ACSFs) [64]. These
+functions describe the neighbors of that atom within a
+cutoff radius rc.
+Cutoff function.
+The local environment is truncated
+smoothly by a cutoff function fc(r), where r is the dis-
+tance between a central atom and a neighbor, which de-
+cays to zero at the cutoff radius rc. Following the n2p2
+implementation [64, 86, 87, 123], the cutoff function is
+defined with respect to an inner cutoff rci := α rc, below
+which it is equal to one,
+fc(r) =
+⎧
+⎪
+⎨
+⎪
+⎩
+1,
+for 0 ≤r < rci,
+f(x),
+for rci ≤r < rc,
+0,
+for r ≥rc.
+(4)
+where x := (r −rci)/(rc −rci). For the base-model train-
+ing, the cosine cutoff function was used,
+f(x) = 1
+2 [cos(πx) + 1] ,
+(5)
+which is continuous in value and slope at rc. No inner
+cutoff was applied (α = 0, i.e., rci = 0 and x = r/rc).
+The final training runs used the system-specific polyno-
+mial cutoff functions and cutoff radii listed in Table IX.
+Symmetry functions.
+In Eqs. (6)–(8), i denotes the
+central atom and j and k its neighbors; these indices
+are local to the symmetry-function definitions and are
+distinct from the element, atom, and symmetry-function
+indices of Eqs. (3) and (15). Each symmetry function
+Gi
+jk in Eq. (3) is one of the following terms, as imple-
+mented in n2p2 [64, 87, 123], evaluated with a particular
+parameter set. Radial environments are described by the
+radial symmetry function,
+G2
+i =
+∑︂
+j̸=i
+e−η (rij−rs)2
+fc(rij),
+(6)
+where rij is the distance between atoms i and j, and
+rs and η set the center and width of each radial shell.
+The width of the Gaussians is defined by the parameter
+η, and the center of the Gaussians can be shifted to a
+certain radial distance by the parameter rs. Angular en-
+vironments are described by the narrow and wide angular
+symmetry functions,
+G3
+i = 21−ζ ∑︂
+j,k̸=i
+j<k
+(1 + λ cos θijk)ζ
+× e−η[(rij−rs)2+(rik−rs)2+(rjk−rs)2]
+× fc(rij) fc(rik) fc(rjk),
+(7)
+G9
+i = 21−ζ ∑︂
+j,k̸=i
+j<k
+(1 + λ cos θijk)ζ
+× e−η[(rij−rs)2+(rik−rs)2] fc(rij) fc(rik),
+(8)
+where θijk is the angle centered on atom i, λ = ±1
+places the maximum at θijk = 0◦or 180◦, and ζ controls
+the angular resolution. The narrow form G3
+i additionally
+requires the neighbors j and k to lie within rc of each
+other, whereas the wide form G9
+i omits this restriction.
+All symmetry functions are invariant to global transla-
+tion and rotation and to permutation of atoms of the
+same element.
+
+
+10
+Parameter
+generation.
+Following
+the
+systematic
+parameter-generation scheme of Ref. [136], the radial
+symmetry functions can be constructed using two com-
+plementary parameterizations. For symmetry functions
+centered on the reference atom, i.e., rs = 0, the Gaussian
+widths are generated according to Eq. 9,
+ηm =
+(︃nm/n
+rc
+)︃2
+,
+(9)
+where rc denotes the cutoff radius, n is the number of
+intervals used to discretize the radial domain, and m =
+0, 1, . . . , n. In the present work, however, we employ the
+shifted-center construction to generate the radial pairs
+(η, rs) using Eqs. 10 and 11. The centers of the radial
+Gaussian functions are therefore distributed as
+rs,m =
+rc
+nm/n ,
+(10)
+and the associated Gaussian width parameters are de-
+termined from the spacing between neighboring centers
+according to
+ηs,m =
+1
+(rs,n−m −rs,n−m−1)2 .
+(11)
+This parameterization yields a nonuniform radial dis-
+cretization in which the symmetry functions are more
+narrowly localized near the central atom and become
+progressively broader at larger radial distances.
+Con-
+sequently, the representation provides a finer resolution
+in the short-range region, where small variations in in-
+teratomic separations can have a comparatively stronger
+influence on the local atomic environment.
+The complete set of symmetry-function generation
+parameters employed for the Si/graphene interface,
+graphene, and bulk Si HDNNPs is summarized in Ta-
+ble IV. The descriptor dimension N i
+sym follows directly
+from the combinatorics of this parameter grid.
+A ra-
+dial function G2
+i involves a single neighbor and there-
+fore resolves one neighbor species, whereas the angular
+functions G3
+i and G9
+i are symmetric under exchange of j
+and k and are consequently enumerated over unordered
+neighbor-species pairs, of which there are Nelem(Nelem +
+1)/2. Combining the Npair = 8 radial pairs (η, rs) with
+both angular signs λ = ±1, with all Nζ values of ζ, and
+with both the narrow and the wide angular form gives
+the per-element descriptor count in Eq. 12
+N i
+sym = NpairNelem
+⏞
+⏟⏟
+⏞
+radial
++ 2 NpairNλNζ
+Nelem (Nelem + 1)
+2
+⏞
+⏟⏟
+⏞
+narrow + wide angular
+,
+(12)
+with Nλ = 2 throughout [26]. The factor of two in
+the second term accounting for the simultaneous use of
+G3
+i and G9
+i on a common parameter grid. For the single-
+element graphene and bulk-Si models, Nelem = 1 and
+Nζ = 5, so that a single unordered neighbor pair, C–
+C (respectively Si–Si), is available; this yields 8 radial
+functions and 8 × 2 × 5 = 80 functions of each angular
+type, i.e. N i
+sym = 8 + 80 + 80 = 168. For the Si/graphene
+model, Nelem = 2 and Nζ = 3, so that three unordered
+neighbor pairs (Si–Si, Si–C, C–C) contribute; this yields
+2 × 8 = 16 radial functions and 3 × 8 × 2 × 3 = 144
+functions of each angular type, i.e. N C
+sym = N Si
+sym = 304.
+Scaling.
+Before training, each symmetry function was
+rescaled using its minimum Gmin and maximum Gmax
+over the training set. For the base-model training, min–
+max scaling was applied using Eq. 13,
+˜G = Smin + (Smax −Smin)
+G −Gmin
+Gmax −Gmin
+,
+(13)
+with Smin = 0 and Smax = 1. The alternative scal-
+ing schemes examined during hyperparameter optimiza-
+tion are described in Sec. III A. Reference energies were
+shifted by the dataset-specific mean energy per atom
+and, along with lengths and forces, converted into in-
+ternal units using the force-based normalization scheme
+of n2p2. All energies, forces, and errors reported here are
+converted back to physical units eV and ˚A.
+Atomic neural networks.
+Each atomic neural network
+in Eq. 14 has two hidden layers of 25 neurons with
+hyperbolic-tangent activation and a linear output neu-
+ron. For atom j of element i,
+Ei
+j = b(3) +
+25
+∑︂
+q=1
+w(23)
+q
+tanh
+[︂
+b(2)
+q
++
+25
+∑︂
+p=1
+w(12)
+pq
+× tanh
+(︂
+b(1)
+p
++
+N i
+sym
+∑︂
+k=1
+w(01)
+kp
+˜Gi
+jk
+)︂]︂
+,
+(14)
+where
+˜Gi
+jk are the scaled symmetry functions of
+Eq. (13), and the weights w and biases b belong to the
+network of element i.
+The resulting architectures are
+304–25–25–1 for Si and for C in the Si/graphene model
+(8250 weights and 51 biases per element) and 168–25–
+25–1 for the graphene and bulk-Si models (4850 weights
+and 51 biases).
+Forces.
+Atomic forces are obtained analytically from
+the energy gradient. Applying the chain rule to Eq. (3),
+the force on atom µ in Cartesian direction α ∈{x, y, z},
+where Rµα is the corresponding Cartesian coordinate of
+atom µ, is [26]
+F short
+µα
+= −∂Eshort
+∂Rµα
+= −
+Nelem
+∑︂
+i=1
+Ni
+atom
+∑︂
+j=1
+∂Ei
+j
+∂Rµα
+= −
+Nelem
+∑︂
+i=1
+Ni
+atom
+∑︂
+j=1
+Ni
+sym
+∑︂
+k=1
+∂Ei
+j
+∂Gi
+jk
+∂Gi
+jk
+∂Rµα
+.
+(15)
+
+
+11
+TABLE IV: Parameters used to generate the ACSFs.
+Parameter
+Si/graphene
+Graphene
+Bulk Si
+rc
+9.0
+8.0
+9.0
+Rule
+imbalzano2018
+imbalzano2018
+imbalzano2018
+Mode
+shift
+shift
+shift
+Npair
+8
+8
+8
+rs grid
+1.1250, 1.4589, 1.8920, 2.4536,
+3.1820, 4.1265, 5.3514, 6.9399
+1.0000, 1.2968, 1.6818, 2.1810,
+2.8284, 3.6680, 4.7568, 6.1688
+1.1250, 1.4589, 1.8920, 2.4536,
+3.1820, 4.1265, 5.3514, 6.9399
+η grid
+8.9671, 5.3319, 3.1703, 1.8851,
+1.1209, 0.6665, 0.3963, 0.2356
+11.3490, 6.7481, 4.0125, 2.3858,
+1.4186, 0.8435, 0.5016, 0.2982
+8.9671, 5.3319, 3.1703, 1.8851,
+1.1209, 0.6665, 0.3963, 0.2356
+λ
+{−1, +1}
+{−1, +1}
+{−1, +1}
+ζ
+{1, 6, 8}
+{1, 2, 4, 6, 8}
+{1, 2, 4, 6, 8}
+Here
+∂Ei
+j/∂Gi
+jk
+is
+obtained
+by
+back-propagation
+through the atomic network, and ∂Gi
+jk/∂Rµα follows an-
+alytically from Eqs. (4)–(8). Because of the cutoff, only
+atom µ itself and atoms within rc of it contribute nonzero
+terms. Energies and forces are therefore mutually con-
+sistent by construction, and both are used as reference
+data during training.
+Error metrics.
+Energy errors are evaluated per atom
+(Eq. 16), and force errors over individual Cartesian com-
+ponents (Eq. 17),
+RMSEE =
+[︄
+1
+Ns
+Ns
+∑︂
+m=1
+(︃EDFT
+m
+−ENNP
+m
+Natom,m
+)︃2]︄1/2
+,
+(16)
+RMSEF =
+[︄
+1
+3Na
+Na
+∑︂
+µ=1
+3
+∑︂
+α=1
+(︁
+F DFT
+µα
+−F NNP
+µα
+)︁2
+]︄1/2
+,
+(17)
+where Ns is the number of structures, Natom,m the
+number of atoms in structure m, and Na the total num-
+ber of atoms in the set considered [26].
+F.
+Hyperparameter optimization and final training
+Screening procedure. The descriptor, neural network,
+and optimizer settings of each HDNNP were selected
+by a sequential, one-factor-at-a-time screening.
+Every
+screening run was trained for 50 epochs. The base model
+had two hidden layers of 25 neurons with hyperbolic-
+tangent activation, a linear output neuron, the cosine
+cutoff function of Eq. 5 without inner cutoff, a cutoff
+radius of rc = 8 ˚A, min–max scaling of the symmetry
+functions [Eq. 13], and the standard Kalman filter with
+the n2p2 default parameters (q0 = 0.01, qmin = 10−6,
+η = 0.01, ηmax = 1). The screening was carried out in
+five stages, and the setting selected at each stage was
+kept fixed in all later stages: (i) the ACSF set, in which
+Npair ∈{3, 4, 5, 8, 10} radial parameter pairs generated
+with Eqs. 10 and 11 were combined with narrow (G3),
+wide (G9), or both angular function types and with sev-
+eral sets of ζ values; (ii) the symmetry-function scaling
+mode (min–max scaling, centering, scaling by the stan-
+dard deviation, and combined scaling and centering) and
+the hidden-layer activation function (tanh, logistic, re-
+verse logistic, softplus, ReLU, Gaussian, and cosine);
+(iii) the cutoff function (cosine, tanhu, tanh, exponen-
+tial, and the polynomial functions poly1–poly4 of n2p2);
+(iv) the cutoff radius, varied from 5 to 10 ˚A in steps
+of 1 ˚A, with the radial parameter pairs regenerated for
+each rc; and (v) the Kalman-filter parameters q0, qmin,
+η, and ηmax [123, 138]. The screened values and the er-
+rors obtained at each stage are reported in Sec. III A
+(Tables VI,VII, and VIII).
+All screening runs used the same data sets, train-
+ing/test partition, random seed, data normalization, and
+update scheme as the final training runs, so that dif-
+ferences between runs reflect only the hyperparameter
+under study.
+Final training. The three HDNNPs were trained with
+the settings of Table IX using n2p2 v2.3.0 [123] on 64
+MPI tasks.
+The settings common to all three models
+are listed in Table V. Weights were drawn uniformly
+from [−1, 1] and rescaled according to the Glorot–Bengio
+scheme [137], and all biases were initialized to zero.
+Before training, the data set was normalized with the
+force-based scheme of n2p2 [123]. The mean reference
+energy per atom ⟨E⟩is subtracted, and energies, lengths,
+and forces are converted to internal units (Eq. 18),
+E′ = cE
+(︁
+E−Natom⟨E⟩
+)︁
+,
+r′ = cL r,
+F ′ = cE
+cL
+F, (18)
+where the conversion factors cE and cL are chosen such
+that the standard deviations of the reference forces and
+predicted forces are both unity. All energies, forces, and
+errors reported in this work are converted back to eV and
+˚A.
+In each update, every MPI task contributed one en-
+ergy or force candidate (task batch size of one), so that
+each Kalman update used 64 patterns. A single updater
+acted on the weights of all elements (combined update
+strategy), with the Jacobian summed per task and the
+update performed on rank 0. All energy patterns were
+
+
+12
+TABLE V: n2p2 training settings common to all three HDNNPs.
+Setting
+Value
+Normalization
+Force-based (normalize data set force)
+Weight updater
+Kalman filter, standard type (updater type 1, kalman type 0)
+Kalman ϵ, τq, τη
+0.01, 2.302, 2.302
+Update strategy
+Combined, one updater for all elements (0)
+Parallel mode
+Rank-0 update (0)
+Jacobian mode
+Summed per task (1)
+Task batch size (energy / force)
+1 / 1
+Energy fraction per epoch
+1.0
+Force-to-energy update ratio
+3.0
+Force update weight
+1.0
+Candidate selection
+Random above threshold (selection mode 2)
+Error thresholds (energy / force)
+0.0× / 1.0× current RMSE
+Threshold trials
+3
+Initial weights
+Uniform in [−1, 1], Glorot–Bengio rescaling [137]; biases zero
+Random seed
+1234567
+Test fraction
+0.1
+MPI tasks
+64
+used once per epoch, and the number of force updates per
+epoch was three times the number of energy updates,
+with a force update weight of 1.0.
+Update candidates
+were drawn at random from the patterns whose error ex-
+ceeded a threshold relative to the current RMSE: a factor
+of 0.0 for energies, so that all energy patterns were eli-
+gible, and 1.0 for forces, so that only force components
+with errors above the current force RMSE were eligible,
+with up to three selection trials per candidate. The po-
+tentials reported in this work use the weights of the final
+epoch.
+G.
+Independent validation
+Independent validation used structures distinct from
+the randomly assigned training and test configurations.
+The graphene set comprised an AA bilayer with one
+SV in each layer (118 C atoms), a three-layer pris-
+tine graphene structure (180 C atoms), and a pristine
+monolayer doubled along the x direction (120 C atoms).
+The bulk-Si set comprised a 2 × 2 × 1 supercell de-
+rived from mp-149 (32 Si atoms), a Si64 supercell de-
+rived from mp-149 containing a Frenkel defect (64 Si
+atoms), and a 2 × 2 × 2 supercell derived from mp-92
+(32 Si atoms). The Frenkel defect, a vacancy–interstitial
+pair, was created by displacing the 57th Si atom from
+its lattice site at fractional coordinates (0.50, 0.50, 0.50)
+to an interstitial position at (0.62, 0.75, 0.50), leaving
+the total number of atoms unchanged.
+Four interface
+structures were considered: a graphene/a-Si64/graphene
+structure obtained by adding a second pristine mono-
+layer to the a-Si64/pristine-monolayer interface (120 C
+and 64 Si atoms); an a-Si64/AA-bilayer interface with
+one SV in each graphene layer (118 C and 64 Si atoms);
+an a-Si64/pristine-monolayer interface from which three
+Si atoms were removed (60 C and 61 Si atoms); and the
+defective-bilayer interface from which two Si atoms were
+removed (118 C and 62 Si atoms).
+The Si/graphene, graphene, and bulk-Si validation
+calculations used the same electronic-structure settings
+as the corresponding training-data calculations, includ-
+ing an electronic convergence threshold of 10−4 eV
+(Sec. II B). For each validation structure, the DFT total
+energy EDFT was compared directly with the HDNNP
+total energy ENNP; these are total configuration energies
+in eV.
+III.
+RESULTS AND DISCUSSION
+A.
+Hyperparameter screening results
+The screening was carried out in five stages, and the
+setting selected at each stage was kept fixed in all later
+stages: (i) the ACSF set, (ii) the symmetry-function scal-
+ing mode and the activation function, (iii) the cutoff func-
+tion, (iv) the cutoff radius, and (v) the Kalman-filter pa-
+rameters. The screened values and the final selections
+are listed in Table VI, and the 50-epoch errors obtained
+after each stage are summarized in Table VIII.
+Selection was based jointly on the training and test
+RMSEs of the energy per atom [Eq. 16] and of the force
+components [Eq. 17].
+Stage (i):
+ACSF set.
+In the first grid, Npair ∈
+{3, 4, 5, 8, 10} was combined with narrow (G3), wide
+(G9), or both angular types and with the ζ sets {1, 6},
+{1, 6, 8}, and {1, 2, 4}, giving 45 descriptor sets per sys-
+tem with 15–130 functions per element for the single-
+element models and 42–380 for the Si/graphene model
+[Eq. 12] (Figs. S20–S28). For all three systems, Npair = 8
+with both angular types (G3 + G9) gave the best combi-
+nation of energy and force errors. With these two settings
+fixed, the ζ set was refined over the six sets listed in Ta-
+
+
+13
+TABLE VI: Hyperparameters screened in the five sequential optimization stages and the values selected for each
+HDNNP. Each screening run was trained for 50 epochs.
+Stage
+Hyperparameter
+Values screened
+Si/graphene
+Graphene
+Bulk Si
+(i) ACSF set
+Npair (η, rs)
+3, 4, 5, 8, 10
+8
+8
+8
+Angular type
+G3, G9, G3 + G9
+G3 + G9
+G3 + G9
+G3 + G9
+ζ set (grid)
+{1, 6}, {1, 6, 8}, {1, 2, 4}
+ζ set (refinement)
+{1}, {1, 2}, {1, 2, 4}, {1, 2, 4, 6},
+{1, 6, 8}
+{1, 2, 4, 6, 8}
+{1, 2, 4, 6, 8}
+{1, 2, 4, 6, 8}, {1, 6, 8}
+(ii) Scaling and
+Scaling mode
+Scale, center, sigma,
+Scale and
+Scale and
+Scale
+activation
+scale and center
+center
+center
+Activation
+tanh, logistic, reverse logistic,
+tanh
+tanh
+tanh
+softplus, ReLU, Gaussian, cosine
+(iii) Cutoff function
+fc
+cos, tanhu, tanh, exp,
+poly1
+poly3
+poly3
+poly1, poly2, poly3, poly4
+(iv) Cutoff radius
+rc (˚A)
+5, 6, 7, 8, 9, 10
+9a
+8
+9
+(v) Kalman filter
+q0
+0.01, 0.1
+0.01b
+0.1
+0.1
+qmin
+10−6, 10−4
+10−6
+10−6
+10−6
+η0
+0.001, 0.01, 0.1
+0.001
+0.1
+0.1
+ηmax
+1, 2
+1
+2
+2
+a The rc = 10 ˚A run for Si/graphene could not be completed because it exceeded the available memory.
+b Only q0 = 0.01 was screened for Si/graphene.
+TABLE VII: Test RMSEs of the energy per atom (E,
+meV/atom) and force components (F, meV ˚A−1) as a
+function of the cutoff radius rc (50 epochs). Selected
+values are shown in bold.
+Si/graphene
+Graphene
+Bulk Si
+rc (˚A)
+Etest
+Ftest
+Etest
+Ftest
+Etest
+Ftest
+5
+1.779
+233.7
+5.813
+109.2
+4.497
+145.0
+6
+1.419
+360.9
+1.477
+86.2
+4.431
+133.8
+7
+1.263
+164.2
+0.811
+75.2
+4.440
+130.3
+8
+1.135
+177.1
+0.825
+72.2
+4.583
+129.3
+9
+1.107
+153.6
+0.831
+76.1
+4.354
+127.6
+10
+—a
+—a
+0.859
+74.1
+4.473
+126.8
+a Not completed; the run exceeded the available memory.
+ble VI (Figs. S29 and S30). The set {1, 6, 8} gave the
+lowest energy RMSE for Si/graphene with a competitive
+force RMSE. For graphene, {1, 2, 4, 6, 8} gave the lowest
+energy RMSE and a force RMSE. For bulk Si, {1, 2, 4, 6}
+gave a marginally lower energy RMSE, but {1, 2, 4, 6, 8}
+gave the lowest force RMSE and was selected. The re-
+sulting descriptors contain 304 symmetry functions per
+element for Si/graphene model and 168 for graphene and
+bulk Si models.
+Stage (ii): scaling and activation. Four scaling modes
+implemented in n2p2 were compared: min–max scaling
+[Eq. 13], centering ( ˜G = G−⟨G⟩), scaling by the standard
+deviation [ ˜G = Smin + (Smax −Smin)(G −⟨G⟩)/σG], and
+combined scaling and centering,
+˜G = Smin + (Smax −Smin)
+G −⟨G⟩
+Gmax −Gmin
+,
+(19)
+where ⟨G⟩and σG are the mean and standard devia-
+tion of the symmetry function over the training set and
+Smin = 0, Smax = 1 (Figs. S31 and S32). Scaling by the
+standard deviation produced the lowest energy RMSE
+but a severe loss of force accuracy.
+Combined scaling
+and centering [Eq. (19)] lowered the energy RMSE of
+the Si/graphene and graphene models relative to min–
+max scaling at a small cost in force accuracy and was
+selected for these two models.
+For bulk Si, min–max
+scaling gave the lowest training and test force RMSEs
+TABLE VIII: Training and test RMSEs of the energy
+per atom (E, meV/atom) and force components (F,
+meV ˚A−1) after each screening stage (50 epochs), using
+the setting selected at that stage (Table VI).
+Stage
+Etrain
+Etest
+Ftrain
+Ftest
+Si/graphene
+(i) ACSF set
+0.876
+1.224
+151.489
+161.811
+(ii) Scaling, activation
+0.844
+1.153
+153.503
+166.159
+(iii) Cutoff function
+0.839
+1.160
+151.261
+159.324
+(iv) Cutoff radius
+0.762
+1.107
+151.372
+153.591
+(v) Kalman filter
+0.758
+1.070
+150.705
+150.909
+Graphene
+(i) ACSF set
+0.787
+0.830
+72.847
+72.212
+(ii) Scaling, activation
+0.771
+0.798
+72.584
+73.206
+(iii) Cutoff function
+0.767
+0.798
+70.861
+72.116
+(iv) Cutoff radius
+0.765
+0.825
+71.708
+72.200
+(v) Kalman filter
+0.748
+0.797
+72.540
+71.436
+Bulk Si
+(i) ACSF set
+3.857
+4.473
+127.763
+127.610
+(ii) Scaling, activation
+3.857
+4.473
+127.763
+127.610
+(iii) Cutoff function
+3.283
+4.376
+128.367
+128.670
+(iv) Cutoff radius
+3.600
+4.354
+127.074
+127.560
+(v) Kalman filter
+3.628
+4.367
+127.116
+127.501
+
+
+14
+TABLE IX: Final system-specific HDNNP settings.
+Si/graphene
+Graphene
+Bulk Si
+Elements
+Si, C
+C
+Si
+Architecture
+304–25–25–1
+168–25–25–1
+168–25–25–1
+Activation (hidden / output)
+tanh / linear
+tanh / linear
+tanh / linear
+Weights + biases per atomic network
+8250 + 51
+4850 + 51
+4850 + 51
+Total fit parameters
+16 602
+4901
+4901
+Npair
+8
+8
+8
+Angular functions (narrow + wide)
+G3 + G9
+G3 + G9
+G3 + G9
+ζ
+{1, 6, 8}
+{1, 2, 4, 6, 8}
+{1, 2, 4, 6, 8}
+Symmetry functions per element
+304
+168
+168
+Scaling
+Scale and center
+Scale and center
+Scale
+Cutoff function (n2p2 type)
+poly1
+poly3
+poly3
+Cutoff radius rc (˚A)
+9
+8
+9
+Kalman q0
+0.01
+0.1
+0.1
+Kalman qmin
+10−6
+10−6
+10−6
+Kalman η0
+0.001
+0.1
+0.1
+Kalman ηmax
+1
+2
+2
+Epochs
+250
+500
+250
+and was retained. Seven activation functions were then
+compared in the hidden layers: tanh, logistic, reverse lo-
+gistic, softplus, ReLU, Gaussian, and cosine (Figs. S33
+and S34). Some alternatives reduced the energy RMSE
+of individual models, but always at the cost of higher
+force RMSE; tanh gave the most consistent combination
+of energy and force accuracy for all three systems and
+was selected [26, 64, 86].
+Stage (iii):
+cutoff function.
+Eight cutoff functions
+available in n2p2 were compared: cosine [Eq. 5], tanhu,
+tanh, exponential, and the polynomial functions poly1–
+poly4 (Figs. S35 and S36). The polynomial functions
+selected for the final models are,
+fpoly1(x) = (2x −3) x2 + 1,
+(20)
+fpoly3(x) =
+(︁
+x [x (20x −70) + 84] −35
+)︁
+x4 + 1,
+(21)
+For Si/graphene, the poly1 20 cutoff gave the best en-
+ergy accuracy among the settings with acceptable force
+errors and was selected, consistent with the energy pri-
+ority for this model. For graphene and bulk Si, poly3 21
+gave the best combined energy and force accuracy.
+Stage (iv): cutoff radius. The cutoff radius was var-
+ied from 5 to 10 ˚A in steps of 1 ˚A(Figs. S37 and S38).
+For each value, the radial parameter pairs were regener-
+ated with Eqs. 10 and 11, so that the radial grid always
+spans the full cutoff sphere. The test errors are listed in
+Table VII. For Si/graphene, the energy errors decreased
+monotonically up to 9 ˚A, where both the energy and force
+RMSEs were the lowest of the completed runs. The 10 ˚A
+run could not be completed because its memory require-
+ment exceeded the available resources; 9 ˚A was therefore
+selected. For graphene, the test energy RMSE was low-
+est at 7 ˚A (0.81 meV/atom) and nearly unchanged at
+8 ˚A (0.83 meV/atom), whereas the test force RMSE was
+lowest at 8 ˚A, which was selected. For bulk Si, 9 ˚A gave
+the lowest test energy RMSE; 10 ˚A reduced the test force
+RMSE by less than 1 meV ˚A−1 while increasing the en-
+ergy RMSE, so 9 ˚A was selected.
+Stage (v): Kalman-filter parameters. The weights were
+optimized with the standard Kalman filter of n2p2 [123].
+In this scheme, the learning rate η enters as the inverse
+of the measurement noise, and a process noise q is added
+to the diagonal of the error covariance matrix P. Fol-
+lowing Singraber et al. [123], both quantities are varied
+exponentially during training,
+q(t) = max
+(︂
+q0 e−t/(u τ epoch
+q
+), qmin
+)︂
+,
+(22)
+η(t) = min
+(︂
+η0 e t/(u τ epoch
+η
+), ηmax
+)︂
+,
+(23)
+where t counts the weight updates and u is the num-
+ber of updates per epoch. Four parameters control these
+schedules and were screened in this stage: the initial pro-
+cess noise q0, the minimum process noise qmin, the initial
+learning rate η0, and the maximum learning rate ηmax
+(Figs. S39–S42). The process noise thus decreases from
+q0 to qmin, while the learning rate increases from η0 to
+ηmax. The decay and growth time constants, in units of
+epochs, were fixed at τ epoch
+q
+= τ epoch
+η
+= 1/ ln 10 ≈0.4343,
+which corresponds to the n2p2 input values kalman qtau
+= kalman etatau = 1/τ epoch
+q
+= 1/τ epoch
+η
+= ln 10 ≈
+2.302.
+With these values, both quantities change by
+one order of magnitude per epoch until they reach their
+limits.
+The error covariance matrix was initialized as
+P0 = ϵ−1I with the error covariance initialization param-
+eter ϵ = 0.01, the value used for networks with sigmoidal
+(here tanh) hidden-layer activation functions.
+The minimum process noise had the largest effect on
+accuracy:
+qmin = 10−4 was consistently worse than
+qmin = 10−6. For Si/graphene, the test energy RMSE
+was 1.47–1.94 meV/atom with qmin = 10−4 and 1.07–
+1.17 meV/atom with qmin = 10−6.
+For Si/graphene,
+
+
+15
+TABLE X: Training and test RMSEs of the energy per atom (E, meV/atom) and of the Cartesian force components
+(F, meV ˚A−1) of the three HDNNPs after the 50-epoch screening run with the final settings [stage (v), Table VIII]
+and after extended training. ∆is the relative change from 50 epochs to the extended run. The last two columns give
+the ratio of the test to the training RMSE.
+System
+Training
+Etrain
+Etest
+Ftrain
+Ftest
+Etest/Etrain
+Ftest/Ftrain
+Si/graphene
+50 epochs
+0.758
+1.070
+150.7
+150.9
+1.41
+1.00
+250 epochs
+0.695
+0.989
+143.0
+155.0
+1.42
+1.08
+∆
+−8.3%
+−7.6%
+−5.1%
++2.7%
+Graphene
+50 epochs
+0.748
+0.797
+72.5
+71.4
+1.07
+0.98
+500 epochs
+0.663
+0.724
+65.6
+66.2
+1.09
+1.01
+∆
+−11.4%
+−9.2%
+−9.6%
+−7.3%
+Bulk Si
+50 epochs
+3.628
+4.367
+127.1
+127.5
+1.20
+1.00
+250 epochs
+3.491
+4.268
+126.4
+128.2
+1.22
+1.01
+∆
+−3.8%
+−2.3%
+−0.6%
++0.5%
+q0 = 0.01, qmin = 10−6, η0 = 0.001, and ηmax = 1
+gave the lowest training and test RMSEs for both ener-
+gies and forces. For graphene, the combination q0 = 0.1,
+qmin = 10−6, η0 = 0.1, and ηmax = 2 gave the best
+combined test accuracy and were selected.
+The same
+parameters were adopted for bulk Si. The weak influ-
+ence of q0 agrees with the parameter study of Singraber
+et al. [123].
+Between stages (i) and (v), the 50-epoch
+test RMSEs decreased from 1.224 to 1.070 meV/atom
+and from 161.8 to 150.9 meV ˚A−1 for Si/graphene, from
+0.830 to 0.797 meV/atom and from 72.2 to 71.4 meV ˚A−1
+for graphene, and from 4.473 to 4.367 meV/atom and
+from 127.6 to 127.5 meV ˚A−1 for bulk Si (Table VIII).
+For bulk Si, the later stages therefore changed the errors
+only marginally.
+B.
+Accuracy of the final HDNNPs
+The three production HDNNPs [26, 86] were trained
+with the system-specific settings of Table IX using
+n2p2 [123]. Training was extended beyond the 50 epochs
+used in the screening stages to 250 epochs for the
+Si/graphene and bulk-Si models and to 500 epochs for
+the graphene model, with the random seed, training/test
+partition, and weight initialization unchanged from the
+screening runs. The resulting energy and force RMSEs
+are compared in Table X with the 50-epoch errors of the
+final screening stage [stage (v), Table VIII]. The weights
+of the final epoch (250, 500, and 250, respectively) were
+retained for each potential.
+Extended training lowered the energy RMSEs of all
+three potentials. The test energy RMSE decreased from
+1.070 to 0.989 meV/atom (−7.6%) for Si/graphene, from
+0.797 to 0.724 meV/atom (−9.2%) for graphene, and
+from 4.367 to 4.268 meV/atom (−2.3%) for bulk Si. The
+ratio of test to training energy RMSE remained essen-
+tially constant (1.41→1.42, 1.07→1.09, and 1.20→1.22,
+respectively), indicating that the additional epochs im-
+proved the energy fit without widening the generaliza-
+tion gap.
+The force errors responded differently.
+For
+TABLE XI: Statistics of the DFT reference energy per
+atom, EDFT (eV/atom), of the three data sets, grouped
+by structure type: number of atoms per configuration
+N, mean, minimum, maximum, and range (maximum −
+minimum). Configurations are grouped by N; pristine
+and Stone–Wales (SW) structures have the same N and
+are therefore combined. The rows labeled “All” give the
+extrema and range of the complete data set.
+Structure type
+N
+Mean
+Min
+Max Range
+Si/graphene
+a-Si/bilayer
+184 −6.196 −6.308 −6.038
+0.270
+a-Si/pristine and SW 124 −5.415 −5.560 −5.219
+0.341
+a-Si/SV
+123 −5.373 −5.524 −5.224
+0.300
+a-Si/DV1
+122 −5.344 −5.478 −5.170
+0.308
+a-Si/DV2
+120 −5.242 −5.379 −5.094
+0.286
+a-Si/DV3
+118 −5.198 −5.325 −5.017
+0.308
+All
+−6.308 −5.017
+1.291
+Graphene
+Bilayer
+120 −9.163 −9.279 −8.907
+0.372
+Pristine and SW
+60
+−9.066 −9.208 −8.771
+0.437
+SV
+59
+−8.980 −9.077 −8.734
+0.342
+DV1
+58
+−8.985 −9.097 −8.700
+0.397
+DV2
+56
+−8.861 −8.974 −8.594
+0.379
+DV3
+54
+−8.704 −8.817 −8.432
+0.384
+All
+−9.279 −8.432
+0.847
+Bulk Si
+Interstitial
+65
+−5.086 −5.258 −4.674
+0.584
+Pristine
+64
+−5.126 −5.317 −4.651
+0.666
+Single vacancy
+63
+−5.083 −5.268 −4.646
+0.621
+All
+−5.317 −4.646
+0.671
+graphene, the training and test force RMSEs decreased
+by 9.6% and 7.3% to 65.6 and 66.2 meV ˚A−1, respec-
+tively.
+For bulk Si, the force RMSEs changed by less
+than 1% (−0.6% for the training set and +0.5% for the
+test set).
+For Si/graphene, the training force RMSE
+decreased from 150.7 to 143.0 meV ˚A−1, whereas the
+test force RMSE increased from 150.9 to 155.0 meV ˚A−1
+(+2.7%), so that the test-to-training force ratio grew
+
+
+16
+(a)
+1.25
+1.00
+0.75
+0.50
+0.25
+0.00
+0.25
+0.50
+0.75
+EDFT (dimensionless)
+1.25
+1.00
+0.75
+0.50
+0.25
+0.00
+0.25
+0.50
+0.75
+ENNP (dimensionless)
+Train
+Test
+(b)
+0.1
+0.0
+0.1
+0.2
+0.3
+EDFT (dimensionless)
+0.1
+0.0
+0.1
+0.2
+0.3
+ENNP (dimensionless)
+Train
+Test
+(c)
+0.05
+0.00
+0.05
+0.10
+EDFT (dimensionless)
+0.05
+0.00
+0.05
+0.10
+ENNP (dimensionless)
+Train
+Test
+(d)
+(e)
+(f)
+FIG. 8: Parity plots of the HDNNP predictions against the DFT reference for the training and test sets. (a)–(c)
+Energy per atom, ENNP versus EDFT, for the Si/graphene, graphene, and bulk-Si potentials. (d)–(f) Cartesian force
+components, FNNP versus FDFT. All quantities are shown in the internal normalized (dimensionless) units of
+n2p2 [123], obtained by subtracting the data-set mean energy per atom and dividing by the system-specific scaling
+factors (Sec. II F) [112]. The dashed line is the identity.
+TABLE XII: Pearson correlation coefficients r between
+the HDNNP predictions and the DFT reference for the
+energy per atom (rE) and the Cartesian force
+components (rF ), evaluated with the weights of the
+final epoch.
+System
+rtrain
+E
+rtest
+E
+rtrain
+F
+rtest
+F
+Si/graphene
+0.999998
+0.999996
+0.9739
+0.9689
+Graphene
+0.999992
+0.999991
+0.9993
+0.9992
+Bulk Si
+0.999777
+0.999655
+0.9914
+0.9911
+from 1.00 to 1.08.
+For bulk Si, the marginal changes
+after 50 epochs mirror the small effect of the hyperpa-
+rameter stages on this model (Sec. III A) and indicate
+that its accuracy is limited by the reference data and the
+descriptor rather than by the optimization.
+Figure 8 compares the HDNNP predictions with the
+DFT reference for all training and test configurations.
+The predicted energies follow the identity line over the
+full range sampled by each data set [Figs. 8(a)–8(c)]. Be-
+cause the normalization is a linear transformation, the
+shape of each distribution and the relative position of
+all points are preserved, whereas the absolute scale dif-
+fers from that of the physical energies. The statistics of
+the physical per-atom reference energies of each data set,
+grouped by structure type, are listed in Table XI. The
+Si/graphene energies fall into two groups separated by
+an empty interval of approximately 0.48 eV/atom, from
+−6.04 eV/atom (the highest energy of the bilayer inter-
+faces) to −5.56 eV/atom (the lowest energy of the mono-
+layer interfaces), while the group means differ by 0.78–
+1.00 eV/atom [Table XI and Fig. 4(d)]. The separation
+is a composition effect: the bilayer interfaces (xC = 0.65)
+contain a larger fraction of the more strongly bound car-
+bon atoms than the monolayer interfaces (xC = 0.46–
+0.48) and therefore form the lower-energy group. Because
+the normalization subtracts a single mean energy per
+atom, this offset is retained in the training targets. Both
+groups are reproduced with the same accuracy. Within
+each structure type, the reference energies span 0.27–
+0.34 eV/atom for Si/graphene, 0.34–0.44 eV/atom for
+graphene, and 0.58–0.67 eV/atom for bulk Si. The force
+parity plots are shown in Figs. 8(d)–8(f).
+The Pearson correlation coefficients between the pre-
+dicted and reference values (Table XII) summarize the
+parity plots. Because r is invariant under the linear nor-
+malization of n2p2, the coefficients computed in normal-
+ized units are identical to those in physical units. For the
+energies, r exceeds 0.9996 for all models and both data
+partitions.
+Since r measures the error relative to the
+spread of the reference data, it is interpreted together
+with the RMSE. The energy correlation coefficients of
+the graphene potential (rE = 0.999992 and 0.999991
+for the training and test sets, respectively) and of the
+Si/graphene potential (rE = 0.999998 and 0.999996) in-
+dicate a near-perfect linear correlation with the DFT ref-
+erence energies.
+For Si/graphene, this value is further
+raised by the separation between the monolayer and bi-
+
+
+17
+(a)
+0.004
+0.002
+0.000
+0.002
+0.004
+Residual Energy Error (dimensionless)
+0.00
+0.01
+0.02
+0.03
+0.04
+Probability
+Train
+(b)
+0.004
+0.002
+0.000
+0.002
+0.004
+Residual Energy Error (dimensionless)
+0.00
+0.01
+0.02
+0.03
+0.04
+Probability
+Test
+(c)
+8
+6
+4
+2
+0
+2
+4
+6
+Residual Force Error (dimensionless)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+Probability
+Train
+(d)
+20
+15
+10
+5
+0
+5
+10
+Residual Force Error (dimensionless)
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+Probability
+Test
+(e)
+0.002
+0.001
+0.000
+0.001
+0.002
+0.003
+Residual Energy Error (dimensionless)
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.12
+0.14
+Probability
+Train
+(f)
+0.0015
+0.0010
+0.0005
+0.0000
+0.0005
+0.0010
+0.0015
+0.0020
+0.0025
+Residual Energy Error (dimensionless)
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+Probability
+Test
+(g)
+4
+2
+0
+2
+4
+Residual Force Error (dimensionless)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+Probability
+Train
+(h)
+0.4
+0.2
+0.0
+0.2
+0.4
+Residual Force Error (dimensionless)
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.12
+0.14
+Probability
+Test
+(i)
+0.008
+0.006
+0.004
+0.002
+0.000
+0.002
+0.004
+0.006
+0.008
+Residual Energy Error (dimensionless)
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.12
+0.14
+Probability
+Train
+(j)
+0.008
+0.006
+0.004
+0.002
+0.000
+0.002
+0.004
+0.006
+Residual Energy Error (dimensionless)
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.12
+0.14
+0.16
+Probability
+Test
+(k)
+2
+1
+0
+1
+2
+3
+4
+Residual Force Error (dimensionless)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+Probability
+Train
+(l)
+2
+1
+0
+1
+2
+3
+4
+Residual Force Error (dimensionless)
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+0.30
+0.35
+Probability
+Test
+FIG. 9: Normalized distributions of the residuals ENNP −EDFT of the energy per atom (first and second columns)
+and FNNP −FDFT of the force components (third and fourth columns) for the training and test sets of the (a)–(d)
+Si/graphene, (e)–(h) graphene, and (i)–(l) bulk-Si potentials. Solid lines are kernel density estimates. Residuals are
+given in the internal normalized (dimensionless) units of n2p2. The horizontal extent of the force panels is set by the
+few largest residuals; the bulk of each force distribution lies within approximately ±1.
+layer interface groups (Table XI), which dominates the
+variance of the reference energies; the RMSEs in Table X
+therefore provide the more direct measure of accuracy.
+The lowest energy correlation is obtained for bulk Si
+(rE = 0.999655 on the test set), in line with its larger
+energy RMSE. For the forces, the graphene model at-
+tains rF = 0.9992, followed by bulk Si (rF = 0.9911) and
+Si/graphene (rF = 0.9689). The correlation coefficient
+of the interface forces is thus distinctly lower than that
+of the other two models, which indicates that the inter-
+face force errors are large relative to the spread of the
+reference forces. In all cases, the training and test co-
+efficients are nearly identical, consistent with the small
+generalization gaps in Table X.
+The residual distributions in Fig. 9 provide a more
+detailed view of the errors; as in Fig. 8, the residu-
+als are given in normalized units. All energy residuals
+are centered close to zero, indicating that none of the
+potentials carries a significant systematic energy offset.
+For Si/graphene, the energy residuals are approximately
+Gaussian; most lie within ±2×10−3, and the extreme val-
+ues reach approximately ±4 × 10−3 for the training set
+and ±5 × 10−3 for the test set [Figs. 9(a) and 9(b)]. The
+graphene and bulk-Si energy residuals are more sharply
+peaked and heavy-tailed. For graphene, most residuals
+lie within ±1 × 10−3, with isolated values up to about
+2.5 × 10−3 [Figs. 9(e) and 9(f)]. For bulk Si, the tails
+extend to approximately ±8 × 10−3 [Figs. 9(i) and 9(j)].
+The force residuals of all three models are sharply peaked
+at zero, with a symmetric central distribution. The test-
+set force residuals of graphene lie within approximately
+±0.5 [Fig. 9(h)], whereas the Si/graphene test set con-
+tains the large outliers identified in Fig. 8(d) [Fig. 9(d)].
+Among the three potentials, the graphene model is
+the most accurate, with test RMSEs of 0.724 meV/atom
+and 66.2 meV ˚A−1. The bulk-Si energy RMSE is about
+six times that of the graphene model, and its force
+RMSE is about twice as large (128.2 meV ˚A−1), while
+the Si/graphene force RMSE (155.0 meV ˚A−1) is more
+than twice that of graphene. The higher force error of
+the interface model is consistent with the greater com-
+plexity of its data set, which combines covalent Si–Si and
+C–C bonding, Si–C interactions at the interface, nonlocal
+van der Waals interactions, and the structural disorder
+of amorphous Si within a single two-element potential.
+The larger energy error of the bulk-Si model probably
+arises from its reference data, which span 300–1600 K
+and include highly disordered high-temperature config-
+urations. Additionally, sub-sampling every 100th frame
+from 21 trajectories (three structure types at seven tem-
+peratures) yields only ≈200 configurations per trajectory,
+which may provide insufficient coverage of the configura-
+
+
+18
+(a) Interface-1
+(b) Interface-2
+(c) Interface-3
+(d) Interface-4
+(e) Graphene-1
+(f) Graphene-2
+(g) Graphene-3
+(h) Silicon-1
+(i) Silicon-2
+(j) Silicon-3
+FIG. 10: Structures used for independent validation: (a)–(d) Si/graphene interfaces, (e)–(g) graphene, and (h)–(j)
+bulk Si. Compositions are listed in Table XIII.
+tional space sampled at high temperatures.
+C.
+Independent validation and transferability
+interface-1
+interface-2
+interface-3
+interface-4
+graphene-1
+graphene-2
+graphene-3
+silicon-1
+silicon-2
+silicon-3
+Graphene and Silicon Configurations
+2000
+1750
+1500
+1250
+1000
+750
+500
+250
+0
+Energy (eV)
+-1161.03
+-1131.69
+-682.10
+-1124.31
+-1073.29
+-1660.01
+-1106.78
+-170.64
+-336.75
+-176.27
+-1153.70
+-1133.39
+-680.30
+-1124.84
+-1078.93
+-1630.51
+-1106.61
+-170.13
+-336.56
+-176.42
+EDFT
+ENNP
+FIG. 11: Comparison of DFT (EDFT) and HDNNP
+(ENNP) total energies for the validation structures of
+Fig. 10.
+To assess transferability beyond the AIMD trajectories
+used for training, the HDNNPs were applied to the un-
+seen structures (Fig. 10). The DFT and HDNNP total
+energies are listed in Table XIII and Figure 11, and the
+deviations per atom, ∆E/N = (ENNP −EDFT)/N, are
+compared with the test RMSEs in Fig. 12.
+The deviations range from 1.4 to 164 meV/atom,
+i.e., from 0.7 to 226 times the test RMSE, and in-
+crease with the dissimilarity between the validation struc-
+tures and the training data.
+Test-level accuracy is re-
+tained for structures whose local environments are rep-
+resented in the training set: the doubled pristine mono-
+layer (Graphene-3, 1.4 meV/atom), the Frenkel pair in
+Si64 (Silicon-2, 3.0 meV/atom), whose vacancy and in-
+terstitial are each sampled in the bulk-Si data, and the
+defective-bilayer interface with two Si atoms removed
+(Interface-4, 2.9 meV/atom). Larger deviations arise for
+structures that contain features not present in the train-
+ing data. Single vacancies occur in the Si/graphene train-
+ing data only in monolayer interfaces, and the a-Si slab
+always contains 64 atoms; the SV defective bilayer inter-
+face (Interface-2) and the Si-deficient monolayer interface
+(Interface-3) deviate by −9.3 and +14.9 meV/atom, re-
+spectively. The deviation does not, however, increase sys-
+
+
+19
+TABLE XIII: Independent validation of the three HDNNPs. EDFT and ENNP are the total energies (eV) of each
+structure from DFT and from the HDNNP, ∆E = ENNP −EDFT is the total deviation (eV), and ∆E/N is the
+deviation per atom (meV/atom). The last column gives |∆E/N| relative to the test energy RMSE of the
+corresponding potential (0.989, 0.724, and 4.268 meV/atom for Si/graphene, graphene, and bulk Si; Table X).
+Structure
+Description
+Composition
+EDFT
+ENNP
+∆E
+∆E/N
+|∆E/N|/RMSE
+Interface-1
+Graphene/a-Si/graphene
+C120Si64
+−1161.03
+−1153.70
++7.33
++39.8
+40.3
+Interface-2
+a-Si/AA bilayer, one SV per layer
+C118Si64
+−1131.69
+−1133.39
+−1.70
+−9.3
+9.4
+Interface-3
+a-Si (3 Si removed)/monolayer
+C60Si61
+−682.10
+−680.30
++1.80
++14.9
+15.0
+Interface-4
+Interface-2 with 2 Si removed
+C118Si62
+−1124.31
+−1124.84
+−0.53
+−2.9
+3.0
+Graphene-1
+AA bilayer, one SV per layer
+C118
+−1073.29
+−1078.93
+−5.64
+−47.8
+66.0
+Graphene-2
+Pristine trilayer
+C180
+−1660.01
+−1630.51
++29.50
++163.9
+226.4
+Graphene-3
+Pristine monolayer, doubled along x
+C120
+−1106.78
+−1106.61
++0.17
++1.4
+2.0
+Silicon-1
+Diamond, 2 × 2 × 1 (mp-149)
+Si32
+−170.64
+−170.13
++0.51
++15.9
+3.7
+Silicon-2
+Diamond with Frenkel pair
+Si64
+−336.75
+−336.56
++0.19
++3.0
+0.7
+Silicon-3
+β-Sn type, 2 × 2 × 2 (mp-92)
+Si32
+−176.27
+−176.42
+−0.15
+−4.7
+1.1
+Interface-1
+Interface-2
+Interface-3
+Interface-4
+Graphene-1
+Graphene-2
+Graphene-3
+Silicon-1
+Silicon-2
+Silicon-3
+100
+101
+102
+103
+|ENNP
+EDFT|/N (meV/atom)
++39.8
+9.3
++14.9
+2.9
+47.8
++163.9
++1.4
++15.9
++3.0
+4.7
+test
+RMSE
+test
+RMSE
+test
+RMSE
+Si/graphene
+Graphene
+Bulk Si
+FIG. 12: Independent validation of the HDNNPs. Absolute deviation per atom between the HDNNP and DFT total
+energies on a logarithmic scale; the signed values are given above the bars. Dashed lines mark the test energy RMSE
+of the corresponding potential (Table X).
+tematically with the number of such features: Interface-
+4, obtained by removing two Si atoms from Interface-
+2, deviates by only −2.9 meV/atom, which suggests
+partial cancellation of errors and shows that agreement
+for an individual structure does not by itself establish
+transferability. The largest deviations occur for environ-
+ments absent from the training data. In the graphene/a-
+Si/graphene structure (Interface-1), both surfaces of the
+a-Si slab contact graphene, whereas one surface faces
+vacuum in all training configurations; the deviation is
++39.8 meV/atom. The AA bilayer with one SV in each
+layer (Graphene-1) deviates by −47.8 meV/atom, and
+the pristine trilayer (Graphene-2), whose central layer
+has neighbors on both sides, by +163.9 meV/atom.
+Overall, the HDNNPs reproduce DFT energies with
+test-set accuracy for configurations represented in the
+training data but not for multilayer stacking, double in-
+terfaces, or new defect combinations.
+Applications to
+such structures require extending the training data ac-
+cordingly.
+IV.
+CONCLUSION
+Three system-specific HDNNPs were developed for
+Si/graphene interfaces, graphene, and bulk Si. The de-
+scriptor, network, and optimizer settings of each poten-
+tial were determined by a sequential five-stage hyperpa-
+rameter screening. All three potentials share eight radial
+parameter pairs combined with both narrow and wide
+angular symmetry functions and the hyperbolic-tangent
+activation function, whereas the optimal angular expo-
+nents, scaling mode, cutoff function, cutoff radius, and
+Kalman-filter parameters were found to be system de-
+pendent. Among the screened parameters, the minimum
+process noise of the Kalman filter had the largest influ-
+
+
+20
+ence on accuracy.
+The final potentials reproduce the DFT reference with
+test energy RMSEs of 0.989, 0.724, and 4.268 meV/atom
+and test force RMSEs of 155.0, 66.2, and 128.2 meV ˚A−1
+for the Si/graphene, graphene, and bulk-Si models, re-
+spectively. The training and test errors are nearly iden-
+tical for all three models, indicating small generaliza-
+tion gaps. The graphene potential is the most accurate.
+The larger force error of the Si/graphene potential re-
+flects the complexity of its reference data, which com-
+bine covalent Si–Si and C–C bonding, interfacial Si–C
+interactions, van der Waals interactions, and the struc-
+tural disorder of amorphous Si.
+The bulk-Si potential
+improved only marginally during hyperparameter screen-
+ing and extended training, suggesting that its accuracy
+is limited by the reference data and the descriptor rather
+than by the optimization. Independent validation shows
+that the HDNNPs retain test-level accuracy for struc-
+tures represented in the reference data but deviate by
+up to 163.9 meV/atom for configurations absent from it,
+such as multilayer graphene and double interfaces. The
+potentials should therefore be applied within the config-
+urational domain of their reference data.
+Because the HDNNP accuracy is limited primarily by
+the coverage of the reference data, the potentials can
+be improved systematically without modifying the net-
+work architecture.
+Future work will extend the refer-
+ence datasets to further improve the accuracy and trans-
+ferability of the HDNNPs.
+Active learning strategies
+that identify poorly represented configurations during
+molecular-dynamics simulations offer a systematic route
+to this extension and to reducing the force error of the
+interface potential.
+V.
+ACKNOWLEDGMENTS
+This work utilized computational resources provided
+by the Wulver High-Performance Computing (HPC) clus-
+ter at the New Jersey Institute of Technology (NJIT) and
+the Expanse supercomputer through the Advanced Cy-
+berinfrastructure Coordination Ecosystem: Services and
+Support (ACCESS) program.
+This research was sup-
+ported by the National Science Foundation (NSF) under
+Grant No. CMMI-2237990. Computational resources on
+Expanse were allocated through ACCESS under Project
+Nos. DMR180013 and MAT250009.
+R.H.: Conceptualization, Simulation, Investigation,
+Data curation, Model development, Formal analysis, and
+Writing–original draft.
+D.D.: Supervision and Fund-
+ing acquisition.
+Both authors contributed to Writ-
+ing–review & editing and approved the final version of
+the manuscript.
+The authors declare no competing interests.
+VI.
+DATA AVAILABILITY
+The data that support the findings of this study are
+openly available in a GitHub repository [139].
+[1] W. Kohn and L. J. Sham, Self-consistent equations in-
+cluding exchange and correlation effects, Physical re-
+view 140, A1133 (1965).
+[2] C. J. Fennell and J. D. Gezelter, Is the ewald summation
+still necessary?
+pairwise alternatives to the accepted
+standard for long-range electrostatics, The Journal of
+chemical physics 124 (2006).
+[3] S. J. Stuart, A. B. Tutein, and J. A. Harrison, A re-
+active potential for hydrocarbons with intermolecular
+interactions, The Journal of chemical physics 112, 6472
+(2000).
+[4] M. S. Daw and M. I. Baskes, Embedded-atom method:
+Derivation and application to impurities, surfaces, and
+other defects in metals, Physical review B 29, 6443
+(1984).
+[5] J. Tersoff, New empirical approach for the structure and
+energy of covalent systems, Physical review B 37, 6991
+(1988).
+[6] W. L. Jorgensen, J. D. Madura, and C. J. Swenson,
+Optimized intermolecular potential functions for liquid
+hydrocarbons, Journal of the American Chemical Soci-
+ety 106, 6638 (1984).
+[7] W. L. Jorgensen, D. S. Maxwell, and J. Tirado-Rives,
+Development and testing of the opls all-atom force field
+on conformational energetics and properties of organic
+liquids, Journal of the American Chemical Society 118,
+11225 (1996).
+[8] A. Jain, S. P. Ong, G. Hautier, W. Chen, W. D.
+Richards, S. Dacek, S. Cholia, D. Gunter, D. Skinner,
+G. Ceder, et al., Commentary: The materials project:
+A materials genome approach to accelerating materials
+innovation, APL materials 1 (2013).
+[9] S. Curtarolo, W. Setyawan, S. Wang, J. Xue, K. Yang,
+R. H. Taylor, L. J. Nelson, G. L. Hart, S. San-
+vito, M. Buongiorno-Nardelli, et al., Aflowlib. org: A
+distributed materials properties repository from high-
+throughput ab initio calculations, Computational Ma-
+terials Science 58, 227 (2012).
+[10] C. Draxl and M. Scheffler, Nomad: The fair concept for
+big data-driven materials science, Mrs Bulletin 43, 676
+(2018).
+[11] L. Sbail`o, ´A. Fekete, L. M. Ghiringhelli, and M. Schef-
+fler, The nomad artificial-intelligence toolkit: turning
+materials-science data into knowledge and understand-
+ing, npj Computational Materials 8, 250 (2022).
+[12] K. Choudhary, K. F. Garrity, A. C. Reid, B. De-
+Cost, A. J. Biacchi, A. R. Hight Walker, Z. Trautt,
+J. Hattrick-Simpers, A. G. Kusne, A. Centrone, et al.,
+The joint automated repository for various integrated
+simulations (jarvis) for data-driven materials design,
+npj computational materials 6, 173 (2020).
+[13] S. Kirklin, J. E. Saal, B. Meredig, A. Thompson, J. W.
+Doak, M. Aykol, S. R¨uhl, and C. Wolverton, The open
+quantum materials database (oqmd): assessing the ac-
+
+
+21
+curacy of dft formation energies, npj Computational
+Materials 1, 1 (2015).
+[14] L. Barroso-Luque, M. Shuaibi, X. Fu, B. M. Wood,
+M. Dzamba, M. Gao, A. Rizvi, C. L. Zitnick, and Z. W.
+Ulissi, Open materials 2024 (omat24) inorganic materi-
+als dataset and models, arXiv preprint arXiv:2410.12771
+(2024).
+[15] M. M. Ghahremanpour, P. J. Van Maaren, and D. Van
+Der Spoel, The alexandria library, a quantum-chemical
+database of molecular properties for force field develop-
+ment, Scientific data 5, 1 (2018).
+[16] M. Siron,
+I. Djafar,
+A. Ramlaoui,
+E. d. Fayette,
+A. Rossello, E. Fako, M. McDermott, F. Therrien,
+L. Barroso-Luque, F. Cipcigan, et al., Lemat-bulk:
+aggregating, and de-duplicating quantum chemistry
+materials databases, arXiv preprint arXiv:2511.05178
+(2025).
+[17] A. Ramlaoui, M. Siron, I. Djafar, J. Musielewicz,
+A. Rossello, V. Schmidt, and A. Duval, Lemat-traj:
+A scalable and unified dataset of materials trajectories
+for atomistic modeling, arXiv preprint arXiv:2508.20875
+(2025).
+[18] A. D. Kaplan, R. Liu, J. Qi, T. W. Ko, B. Deng,
+J. Riebesell, G. Ceder, K. A. Persson, and S. P. Ong, A
+foundational potential energy surface dataset for mate-
+rials, arXiv preprint arXiv:2503.04070 (2025).
+[19] B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J.
+Bartel, and G. Ceder, Chgnet as a pretrained universal
+neural network potential for charge-informed atomistic
+modelling, Nature Machine Intelligence 5, 1031 (2023).
+[20] A. Merchant, S. Batzner, S. S. Schoenholz, M. Aykol,
+G. Cheon, and E. D. Cubuk, Scaling deep learning for
+materials discovery, Nature 624, 80 (2023).
+[21] D. S. Levine, M. Shuaibi, E. W. C. Spotte-Smith, M. G.
+Taylor, M. R. Hasyim, K. Michel, I. Batatia, G. Cs´anyi,
+M. Dzamba, P. Eastman, et al., The open molecules
+2025 (omol25) dataset, evaluations, and models, arXiv
+preprint arXiv:2505.08762 (2025).
+[22] M.
+Hellenbrandt,
+The
+inorganic
+crystal
+structure
+database (icsd)—present and future, Crystallography
+Reviews 10, 17 (2004).
+[23] C. R. Groom, I. J. Bruno, M. P. Lightfoot, and S. C.
+Ward, The cambridge structural database, Structural
+Science 72, 171 (2016).
+[24] S. Graˇzulis, D. Chateigner, R. T. Downs, A. F. Yokochi,
+M. Quir´os, L. Lutterotti, E. Manakova, J. Butkus,
+P. Moeck, and A. Le Bail, Crystallography open
+database–an open-access collection of crystal structures,
+Applied Crystallography 42, 726 (2009).
+[25] A. Zakutayev, N. Wunder, M. Schwarting, J. D. Perkins,
+R. White, K. Munch, W. Tumas, and C. Phillips, An
+open experimental database for exploring inorganic ma-
+terials, Scientific data 5, 1 (2018).
+[26] J. Behler, Four generations of high-dimensional neu-
+ral network potentials, Chemical Reviews 121, 10037
+(2021).
+[27] A. P. Bart´ok, J. Kermode, N. Bernstein, and G. Cs´anyi,
+Machine learning a general-purpose interatomic poten-
+tial for silicon, Physical Review X 8, 041048 (2018).
+[28] G. Kresse and J. Furthm¨uller, Efficient iterative schemes
+for ab initio total-energy calculations using a plane-wave
+basis set, Phys. Rev. B 54, 11169 (1996).
+[29] J. Harl, L. Schimka, and G. Kresse, Assessing the qual-
+ity of the random phase approximation for lattice con-
+stants and atomization energies of solids, Physical Re-
+view B 81, 115126 (2010).
+[30] A. Frisch et al., gaussian 09w reference, Wallingford,
+Usa, 25p 470 (2009).
+[31] T. D. K¨uhne, M. Iannuzzi, M. Del Ben, V. V. Ry-
+bkin, P. Seewald, F. Stein, T. Laino, R. Z. Khaliullin,
+O. Sch¨utt, F. Schiffmann, et al., Cp2k: An electronic
+structure and molecular dynamics software package-
+quickstep: Efficient and accurate electronic structure
+calculations, The Journal of Chemical Physics 152
+(2020).
+[32] P. Giannozzi, S. Baroni, N. Bonini, M. Calandra,
+R. Car, C. Cavazzoni, D. Ceresoli, G. L. Chiarotti,
+M. Cococcioni, I. Dabo, et al., Quantum espresso: a
+modular and open-source software project for quantum-
+simulations of materials, Journal of physics: Condensed
+matter 21, 395502 (2009).
+[33] V.
+Korolev,
+A.
+Mitrofanov,
+Y.
+Kucherinenko,
+Y. Nevolin, V. Krotov, and P. Protsenko, Acceler-
+ated modeling of interfacial phases in the ni-bi system
+with machine learning interatomic potential, Scripta
+Materialia 186, 14 (2020).
+[34] B.
+Mortazavi,
+E.
+V.
+Podryabinkin,
+S.
+Roche,
+T. Rabczuk, X. Zhuang, and A. V. Shapeev, Machine-
+learning interatomic potentials enable first-principles
+multiscale modeling of lattice thermal conductivity in
+graphene/borophene heterostructures, Materials Hori-
+zons 7, 2359 (2020).
+[35] S. Wyant, A. Rohskopf, and A. Henry, Machine learned
+interatomic potentials for modeling interfacial heat
+transport in ge/gaas, Computational Materials Science
+200, 110836 (2021).
+[36] B.
+Mortazavi,
+M.
+Silani,
+E.
+V.
+Podryabinkin,
+T. Rabczuk, X. Zhuang, and A. V. Shapeev, First-
+principles multiscale modeling of mechanical properties
+in graphene/borophene heterostructures empowered by
+machine-learning interatomic potentials, Advanced Ma-
+terials 33, 2102807 (2021).
+[37] M. Su, J.-H. Yang, Z.-P. Liu, and X.-G. Gong, Exploring
+large-lattice-mismatched interfaces with neural network
+potentials: the case of the cds/cdte heterostructure, The
+Journal of Physical Chemistry C 126, 13366 (2022).
+[38] R. Guo, G. Li, J. Tang, Y. Wang, and X. Song, Small-
+data-based machine learning interatomic potentials for
+graphene grain boundaries enabled by structural unit
+model, Carbon Trends 11, 100260 (2023).
+[39] K. Kim, N. Adelstein, A. Dive, A. Grieder, S. Kang,
+B. C. Wood, and L. F. Wan, Probing degradation
+at solid-state battery interfaces using machine-learning
+interatomic potential, Energy Storage Materials 73,
+103842 (2024).
+[40] K. Ito, T. Yokoi, K. Hyodo, and H. Mori, Machine learn-
+ing interatomic potential with dft accuracy for general
+grain boundaries in α-fe, npj Computational Materials
+10, 255 (2024).
+[41] X. Liu, B. Wang, K. Jia, Q. Wang, D. Wang, and
+Y. Xiong, First-principles-based machine learning inter-
+atomic potential for molecular dynamics simulations of
+2d lateral mos2/ws2 heterostructures, Journal of Ap-
+plied Physics 135 (2024).
+[42] P. Ying, A. Natan, O. Hod, and M. Urbakh, Effect of in-
+terlayer bonding on superlubric sliding of graphene con-
+tacts: A machine-learning potential study, ACS nano
+18, 10133 (2024).
+
+
+22
+[43] K. Z. Adnan, M. R. Neupane, and T. Feng, Thermal
+boundary conductance of metal–diamond interfaces pre-
+dicted by machine learning interatomic potentials, In-
+ternational Journal of Heat and Mass Transfer 235,
+126227 (2024).
+[44] Z. Sun, Y. Song, Z. Qi, X. Sun, M. Liao, R. Li, Q. Wang,
+L. Li, G. Wu, W. Shen, et al., Heat transport explo-
+ration through the gan/diamond interfaces using ma-
+chine learning potential, International Journal of Heat
+and Mass Transfer 241, 126724 (2025).
+[45] A. Rajabpour, B. Mortazavi, P. Mirchi, J. El Hajj,
+Y. Guo, X. Zhuang, and S. Merabia, Accurate esti-
+mation of interfacial thermal conductance between sil-
+icon and diamond enabled by a machine learning in-
+teratomic potential, International Journal of Thermal
+Sciences 214, 109876 (2025).
+[46] Z. Sun, H. Shi, Y. Zhu, R. Li, X. Sun, Q. Wang, Z. Qi,
+L. Li, S. Liu, W. Shen, et al., A comprehensive explo-
+ration of thermal transport at cu/diamond interfaces via
+machine learning potentials, npj Computational Mate-
+rials 11, 359 (2025).
+[47] Y. Shaidu,
+M. H. Naik,
+S. G. Louie, and J. B.
+Neaton, Transferable dispersion-aware machine learn-
+ing interatomic potentials for multilayer transition
+metal dichalcogenide heterostructures, npj Computa-
+tional Materials 11, 273 (2025).
+[48] J.-X. Zhu and J. Cheng, Machine learning potential
+for electrochemical interfaces with hybrid representa-
+tion of dielectric response, Physical Review Letters 135,
+018003 (2025).
+[49] G. Lai, R. Zhang, C. Fang, J. Zhao, T. Chen, Y. Zuo,
+B. Xu, and J. Zheng, Machine-learning-accelerated
+mechanistic exploration of interface modification in
+lithium metal anode, npj Computational Materials 11,
+245 (2025).
+[50] T. Liang, K. Xu, P. Ying, W. Jiang, M. Han, X. Wu,
+W. Ouyang, Y. Yao, X. Zeng, Z. Ye, et al., Probing the
+ideal limit of interfacial thermal conductance in two-
+dimensional van der waals heterostructures, npj Com-
+putational Materials 12, 11 (2025).
+[51] H. Zhou, K. Z. Adnan, W. A. Jones, and T. Feng,
+Thermal boundary conductance in standalone and non-
+standalone gan/aln heterostructures predicted using
+machine-learning interatomic potentials, Physical Re-
+view B 112, 235308 (2025).
+[52] I. W. Yeu, A. Stuke, J. L´opez-Zorrilla, J. M. Steven-
+son, D. R. Reichman, R. A. Friesner, A. Urban, and
+N. Artrith, Scalable training of neural network poten-
+tials for complex interfaces through data augmentation,
+npj Computational Materials 11, 156 (2025).
+[53] Y. Chen, Q.-a. Li, H. Liang, H. Kang, G. Dong,
+K. Zhang, L. Wang, H. Liu, S. Zhang, J. Li, et al.,
+Atomic-bond-modulated thermal transport in si/aln
+heterointerfaces revealed via machine-learning poten-
+tials, Acta Materialia , 122241 (2026).
+[54] Z. Wang, B. Wang, P. Ying, and J. Zhang, Machine
+learning molecular dynamics simulations on piezopoten-
+tials of hexagonal boron nitride/graphene lateral het-
+erostructures: Implications for flexible piezoelectric de-
+vices, ACS Applied Nano Materials 9, 4122 (2026).
+[55] L. Zhao, H. Liu, Y. Chang, X. Shi, J. Zhao, F. Ding,
+and J. Gao, Intermediates of forming transition metal
+dichalcogenide heterostructures revealed by machine
+learning simulations, Nature Communications 17, 3086
+(2026).
+[56] J. Chen and T. Wang, Dpχ: A charge-based machine-
+learning potential validated on the pt (111)-water elec-
+trochemical interface, Journal of Chemical Theory and
+Computation 22, 8493 (2026).
+[57] A. Mathanker, J. Guo, B. R. Goldsmith, J. B. Varley,
+and N. Govindarajan, Estimating potential-dependent
+physicochemical properties at metal–electrolyte inter-
+faces using machine learning interatomic potentials,
+ACS Electrochemistry 2, 1176 (2026).
+[58] C.-T. Chou, M. Wang, C. Yang, P. A. van Aken, N. H.
+Perry, B. Kozinsky, and C. M. Wolverton, Predicting
+interface structure using the minima hopping method
+with a machine learning interatomic potential, npj Com-
+putational Materials (2026).
+[59] W. Shin and K. Min, Machine learning interatomic po-
+tential enables interface-level insights into cathode/solid
+electrolyte adhesion in sodium-ion batteries, Journal of
+Energy Storage 154, 121104 (2026).
+[60] M.
+Bagheri
+and
+P.
+Koskinen,
+Lateral
+graphene-
+metallene interfaces at the nanoscale, Nanoscale 18, 188
+(2026).
+[61] V.-A. Tran, V.-H. Nguyen, W. Chen, G.-M. Rig-
+nanese, and J.-C. Charlier, Fine-tuned machine-learned
+interatomic potentials for structural and vibrational
+properties of twisted 2d materials, arXiv preprint
+arXiv:2606.22234 (2026).
+[62] H. Rezgui, C. C. Benejam, C. M. S. Torres, and
+M. Pruneda, Phonon-mediated thermal transport in
+nanocrystalline silicon using machine-learning inter-
+atomic
+potentials,
+arXiv
+preprint
+arXiv:2607.06470
+(2026).
+[63] A. R. N. Aouichaoui, D. Tisi, I. E. Castelli, and
+A. Bhowmik, Machine learning potentials for electrified
+interfaces, RSC Applied Interfaces (2026).
+[64] J. Behler, Atom-centered symmetry functions for con-
+structing high-dimensional neural network potentials,
+The Journal of chemical physics 134 (2011).
+[65] A.
+P.
+Bart´ok,
+R.
+Kondor,
+and
+G.
+Cs´anyi,
+On
+representing chemical environments, Physical Review
+B—Condensed
+Matter
+and
+Materials
+Physics
+87,
+184115 (2013).
+[66] H.
+Huo
+and
+M.
+Rupp,
+Unified
+representation
+of
+molecules and crystals for machine learning, Machine
+Learning: Science and Technology 3, 045017 (2022).
+[67] M. Rupp, A. Tkatchenko, K.-R. M¨uller, and O. A.
+Von Lilienfeld, Fast and accurate modeling of molecu-
+lar atomization energies with machine learning, Physical
+review letters 108, 058301 (2012).
+[68] F. Faber, A. Lindmaa, O. A. Von Lilienfeld, and
+R. Armiento, Crystal structure representations for ma-
+chine learning models of formation energies, Interna-
+tional Journal of Quantum Chemistry 115, 1094 (2015).
+[69] A. P. Bart´ok, M. C. Payne, R. Kondor, and G. Cs´anyi,
+Gaussian approximation potentials:
+The accuracy of
+quantum mechanics, without the electrons, Physical re-
+view letters 104, 136403 (2010).
+[70] A. P. Thompson, L. P. Swiler, C. R. Trott, S. M. Foiles,
+and G. J. Tucker, Spectral neighbor analysis method for
+automated generation of quantum-accurate interatomic
+potentials, Journal of Computational Physics 285, 316
+(2015).
+[71] M.
+Gastegger,
+L.
+Schwiedrzik,
+M.
+Bittermann,
+F. Berzsenyi, and P. Marquetand, wacsf—weighted
+
+
+23
+atom-centered symmetry functions as descriptors in
+machine learning potentials, The Journal of chemical
+physics 148 (2018).
+[72] R. Drautz, Atomic cluster expansion for accurate and
+transferable interatomic potentials, Physical Review B
+99, 014104 (2019).
+[73] A. V. Shapeev, Moment tensor potentials: A class of
+systematically improvable interatomic potentials, Mul-
+tiscale Modeling & Simulation 14, 1153 (2016).
+[74] T. Xie and J. C. Grossman, Crystal graph convolutional
+neural networks for an accurate and interpretable pre-
+diction of material properties, Physical review letters
+120, 145301 (2018).
+[75] L. Ward, A. Agrawal, A. Choudhary, and C. Wolver-
+ton, A general-purpose machine learning framework for
+predicting properties of inorganic materials, npj Com-
+putational Materials 2, 1 (2016).
+[76] G. P. Pun, R. Batra, R. Ramprasad, and Y. Mishin,
+Physically informed artificial neural networks for atom-
+istic modeling of materials, Nature communications 10,
+2339 (2019).
+[77] M. Raissi,
+P. Perdikaris, and G. E. Karniadakis,
+Physics-informed neural networks:
+A deep learning
+framework for solving forward and inverse problems in-
+volving nonlinear partial differential equations, Journal
+of Computational physics 378, 686 (2019).
+[78] L. Himanen, M. O. J¨ager, E. V. Morooka, F. F. Canova,
+Y. S. Ranawat, D. Z. Gao, P. Rinke, and A. S. Foster,
+Dscribe: Library of descriptors for machine learning in
+materials science, Computer Physics Communications
+247, 106949 (2020).
+[79] L. Ward, A. Dunn, A. Faghaninia, N. E. Zimmermann,
+S. Bajaj, Q. Wang, J. Montoya, J. Chen, K. Bystrom,
+M. Dylla, et al., Matminer: An open source toolkit for
+materials data mining, Computational Materials Sci-
+ence 152, 60 (2018).
+[80] S. P. Ong, W. D. Richards, A. Jain, G. Hautier,
+M. Kocher, S. Cholia, D. Gunter, V. L. Chevrier, K. A.
+Persson, and G. Ceder, Python materials genomics (py-
+matgen): A robust, open-source python library for ma-
+terials analysis, Computational Materials Science 68,
+314 (2013).
+[81] M.
+Haghighatlari,
+G.
+Vishwakarma,
+D.
+Altarawy,
+R. Subramanian, B. U. Kota, A. Sonpal, S. Setlur, and
+J. Hachmann, Chemml: A machine learning and infor-
+matics program package for the analysis, mining, and
+modeling of chemical and materials data, Wiley Inter-
+disciplinary Reviews: Computational Molecular Science
+10, e1458 (2020).
+[82] A. Christensen, F. Faber, B. Huang, L. Bratholm,
+A. Tkatchenko, K. Muller, and O. von Lilienfeld, Qml:
+A python toolkit for quantum machine learning, URL
+https://github. com/qmlcode/qml 24 (2017).
+[83] F. Musil, M. Veit, A. Goscinski, G. Fraux, M. J. Willatt,
+M. Stricker, T. Junge, and M. Ceriotti, Efficient imple-
+mentation of atom-density representations, The Journal
+of Chemical Physics 154 (2021).
+[84] F. Bigi, J. W. Abbott, P. Loche, A. Mazitov, D. Tisi,
+M. F. Langer, A. Goscinski, P. Pegolo, S. Chong,
+R. Goswami, et al., Metatensor and metatomic: foun-
+dational libraries for interoperable atomistic machine
+learning, The Journal of Chemical Physics 164 (2026).
+[85] A. Khorshidi and A. A. Peterson, Amp: A modular
+approach to machine learning in atomistic simulations,
+Computer Physics Communications 207, 310 (2016).
+[86] J. Behler and M. Parrinello, Generalized neural-network
+representation of high-dimensional potential-energy sur-
+faces, Physical review letters 98, 146401 (2007).
+[87] A. Singraber, J. Behler, and C. Dellago, Library-based
+lammps implementation of high-dimensional neural net-
+work potentials, Journal of chemical theory and compu-
+tation 15, 1827 (2019).
+[88] N. Artrith and A. Urban, An implementation of arti-
+ficial neural-network potentials for atomistic materials
+simulations: Performance for tio2, Computational Ma-
+terials Science 114, 135 (2016).
+[89] H. Yanxon, D. Zagaceta, B. Tang, D. S. Matteson, and
+Q. Zhu, Pyxtal ff: a python library for automated force
+field generation, Machine Learning: Science and Tech-
+nology 2, 027001 (2021).
+[90] A. Rohskopf, C. Sievers, N. Lubbers, M. Cusentino,
+J. Goff, J. Janssen, M. McCarthy, D. M. O. de Zapi-
+ain, S. Nikolov, K. Sargsyan, et al., Fitsnap: Atomistic
+machine learning with lammps, Journal of Open Source
+Software 8, 5118 (2023).
+[91] Y. Lysogorskiy, C. v. d. Oord, A. Bochkarev, S. Menon,
+M. Rinaldi, T. Hammerschmidt, M. Mrovec, A. Thomp-
+son, G. Cs´anyi, C. Ortner, et al., Performant implemen-
+tation of the atomic cluster expansion (pace) and appli-
+cation to copper and silicon, npj computational materi-
+als 7, 97 (2021).
+[92] W. C. Witt, C. van der Oord, E. Gelˇzinyt˙e, T. J¨arvinen,
+A. Ross, J. P. Darby, C. H. Ho, W. J. Baldwin, M. Sachs,
+J. Kermode, et al., Acepotentials. jl: A julia implemen-
+tation of the atomic cluster expansion, The Journal of
+Chemical Physics 159 (2023).
+[93] S. Klawohn, J. P. Darby, J. R. Kermode, G. Cs´anyi,
+M. A. Caro, and A. P. Bart´ok, Gaussian approximation
+potentials: Theory, software implementation and appli-
+cation examples, The Journal of Chemical Physics 159
+(2023).
+[94] J. Behler, Perspective: Machine learning potentials for
+atomistic simulations, The Journal of chemical physics
+145 (2016).
+[95] S. Gabardi, S. Caravati, G. Sosso, J. Behler, and
+M. Bernasconi, Microscopic origin of resistance drift
+in the amorphous state of the phase-change compound
+gete, Physical Review B 92, 054201 (2015).
+[96] M. Eckhoff and J. Behler, From molecular fragments to
+the bulk: Development of a neural network potential for
+mof-5, Journal of chemical theory and computation 15,
+3793 (2019).
+[97] T. Morawietz and J. Behler, A density-functional
+theory-based neural network potential for water clus-
+ters including van der waals corrections, The Journal of
+Physical Chemistry A 117, 7356 (2013).
+[98] C. Schran, J. Behler, and D. Marx, Automated fitting of
+neural network potentials at coupled cluster accuracy:
+Protonated water clusters as testing ground, Journal of
+chemical theory and computation 16, 88 (2020).
+[99] C. Schran, F. Brieuc, and D. Marx, Transferability of
+machine learning potentials: Protonated water neural
+network potential applied to the protonated water hex-
+amer, The Journal of Chemical Physics 154 (2021).
+[100] P.
+Montero
+de
+Hijes,
+C.
+Dellago,
+R.
+Jinnouchi,
+B. Schmiedmayer, and G. Kresse, Comparing machine
+learning potentials for water: Kernel-based regression
+and behler–parrinello neural networks, The Journal of
+
+
+24
+Chemical Physics 160 (2024).
+[101] H. Ghorbanfekr, J. Behler, and F. M. Peeters, Insights
+into water permeation through hbn nanocapillaries by
+ab initio machine learning molecular dynamics simula-
+tions, The Journal of Physical Chemistry Letters 11,
+7363 (2020).
+[102] A. M. Tokita, T. Devergne, A. M. Saitta, and J. Behler,
+Free energy profiles for chemical reactions in solution
+from high-dimensional neural network potentials: The
+case of the strecker synthesis, The Journal of Chemical
+Physics 162 (2025).
+[103] M. Abedi, J. Behler, and C. F. Goldsmith, High-
+dimensional neural network potentials for accurate pre-
+diction of equation of state: A case study of methane,
+Journal of Chemical Theory and Computation 19, 7825
+(2023).
+[104] N.
+Artrith,
+T.
+Morawietz,
+and
+J.
+Behler,
+High-
+dimensional neural-network potentials for multicompo-
+nent systems: Applications to zinc oxide, Physical Re-
+view B—Condensed Matter and Materials Physics 83,
+153101 (2011).
+[105] O. Tayfuroglu, A. Kocak, and Y. Zorlu, Modeling
+gas adsorption and mechanistic insights into flexibil-
+ity in isoreticular metal–organic frameworks using high-
+dimensional neural network potentials, Langmuir 41,
+7323 (2025).
+[106] S. Watanabe, W. Li, W. Jeong, D. Lee, K. Shimizu,
+E. Mimanitani, Y. Ando, and S. Han, High-dimensional
+neural network atomic potentials for examining energy
+materials: some recent simulations, Journal of Physics:
+Energy 3, 012003 (2021).
+[107] R. Akhmerov, I. Piyanzina, O. Nedopekin, and V. Ey-
+ert, A neural-network potential for aluminum, Compu-
+tational Materials Science 244, 113159 (2024).
+[108] D. Marchand and W. Curtin, Machine learning for met-
+allurgy iv:
+A neural network potential for al-cu-mg
+and al-cu-mg-zn, Physical Review Materials 6, 053803
+(2022).
+[109] B. Varughese, S. Manna, T. D. Loeffler, R. Batra, M. J.
+Cherukara, and S. K. Sankaranarayanan, Active and
+transfer learning of high-dimensional neural network po-
+tentials for transition metals, ACS Applied Materials &
+Interfaces 16, 20681 (2024).
+[110] A. Omranpour and J. Behler, A high-dimensional neural
+network potential for co3o4, Journal of Physics: Con-
+densed Matter 37, 095701 (2025).
+[111] P. Jaroˇs, P. Sedl´ak, P. ˇSest´ak, M. ˇCern`y, J. Behler, and
+H. Seiner, A high-dimensional neural network poten-
+tial for finite-temperature phenomena in niti martensite,
+arXiv preprint arXiv:2607.20681 (2026).
+[112] S. Sheikhi, W. Stroberg, and J. D. Hogan, Development
+and application of a high-dimensional neural network
+potential for boron carbide, Machine Learning: Science
+and Technology 6, 035047 (2025).
+[113] W. Huang and W.-X. Li, Surface and interface design for
+heterogeneous catalysis, Physical Chemistry Chemical
+Physics 21, 523 (2019).
+[114] Y. Pan, C. Zhang, Z. Liu, C. Chen, and Y. Li, Struc-
+tural regulation with atomic-level precision: from single-
+atomic site to diatomic and atomic interface catalysis,
+Matter 2, 78 (2020).
+[115] C. Xie, Z. Niu, D. Kim, M. Li, and P. Yang, Surface
+and interface control in nanoparticle catalysis, Chemical
+reviews 120, 1184 (2020).
+[116] J. Chen, X. Fan, Q. Li, H. Yang, M. R. Khoshi, Y. Xu,
+S. Hwang, L. Chen, X. Ji, C. Yang, et al., Electrolyte
+design for lif-rich solid–electrolyte interfaces to enable
+high-performance microsized alloy anodes for batteries,
+Nature Energy 5, 386 (2020).
+[117] S. Basu, S. Suresh, K. Ghatak, S. F. Bartolucci,
+T. Gupta, P. Hundekar, R. Kumar, T.-M. Lu, D. Datta,
+Y. Shi, et al., Utilizing van der waals slippery interfaces
+to enhance the electrochemical stability of silicon film
+anodes in lithium-ion batteries, ACS applied materials
+& interfaces 10, 13442 (2018).
+[118] F. Zhou, N. Liao, H. Zhou, and W. Xue, Atomic inves-
+tigation on reversible and irreversible lithium storage in
+silicon incorporated with multi-layered graphene, Mate-
+rials Letters 244, 108 (2019).
+[119] R. Cong, J.-Y. Choi, J.-B. Song, M. Jo, H. Lee, and
+C.-S. Lee, Characteristics and electrochemical perfor-
+mances of silicon/ carbon nanofiber/ graphene compos-
+ite films as anode materials for binder-free lithium-ion
+batteries, Scientific reports 11, 1283 (2021).
+[120] H. Chang, M.-S. Park, J. H. Kim, and J. Moon, Defect
+mediated lithium adsorption on graphene-based silicon
+composite electrode for high capacity and high stability
+lithium-ion battery, Journal of Electroanalytical Chem-
+istry 931, 117179 (2023).
+[121] K. Momma and F. Izumi, Vesta 3 for three-dimensional
+visualization of crystal, volumetric and morphology
+data, Journal of applied crystallography 44, 1272
+(2011).
+[122] A. H. Larsen, J. J. Mortensen, J. Blomqvist, I. E.
+Castelli, R. Christensen, M. Du lak, J. Friis, M. N.
+Groves, B. Hammer, C. Hargus, et al., The atomic
+simulation environment—a python library for working
+with atoms, Journal of Physics: Condensed Matter 29,
+273002 (2017).
+[123] A. Singraber, T. Morawietz, J. Behler, and C. Dellago,
+Parallel multistream training of high-dimensional neu-
+ral network potentials, Journal of chemical theory and
+computation 15, 3075 (2019).
+[124] K. S. Chan, W.-W. Liang, and C. K. Chan, First-
+principles studies of the lithiation and delithiation paths
+in si anodes in li-ion batteries, The Journal of Physical
+Chemistry C 123, 22775 (2019).
+[125] M. Gayler, Melting point of high-purity silicon, Nature
+142, 478 (1938).
+[126] V. Sharma, D. Mitlin, and D. Datta, Understanding the
+strength of the selenium–graphene interfaces for energy
+storage systems, Langmuir 37, 2029 (2021).
+[127] G. J. Martyna, M. L. Klein, and M. Tuckerman, Nos´e–
+hoover chains: The canonical ensemble via continuous
+dynamics, The Journal of chemical physics 97, 2635
+(1992).
+[128] G. Kresse and J. Furthm¨uller, Efficiency of ab-initio to-
+tal energy calculations for metals and semiconductors
+using a plane-wave basis set, Computational materials
+science 6, 15 (1996).
+[129] P. E. Bl¨ochl, Projector augmented-wave method, Phys-
+ical review B 50, 17953 (1994).
+[130] G. Kresse and D. Joubert, From ultrasoft pseudopoten-
+tials to the projector augmented-wave method, Physical
+review b 59, 1758 (1999).
+[131] J. P. Perdew, K. Burke, and M. Ernzerhof, Generalized
+gradient approximation made simple, Physical review
+letters 77, 3865 (1996).
+
+
+25
+[132] S. Grimme, J. Antony, S. Ehrlich, and H. Krieg, A con-
+sistent and accurate ab initio parametrization of den-
+sity functional dispersion correction (dft-d) for the 94
+elements h-pu, The Journal of chemical physics 132,
+154104 (2010).
+[133] M. Dion, H. Rydberg, E. Schr¨oder, D. C. Langreth, and
+B. I. Lundqvist, Van der waals density functional for
+general geometries, Physical review letters 92, 246401
+(2004).
+[134] G. Rom´an-P´erez and J. M. Soler, Efficient implementa-
+tion of a van der waals density functional:¡? format?¿
+application to double-wall carbon nanotubes, Physical
+review letters 103, 096102 (2009).
+[135] J. Klimeˇs, D. R. Bowler, and A. Michaelides, Van der
+waals density functionals applied to solids, Physical Re-
+view B—Condensed Matter and Materials Physics 83,
+195131 (2011).
+[136] G. Imbalzano, A. Anelli, D. Giofr´e, S. Klees, J. Behler,
+and M. Ceriotti, Automatic selection of atomic finger-
+prints and reference configurations for machine-learning
+potentials, The Journal of chemical physics 148 (2018).
+[137] X. Glorot and Y. Bengio, Understanding the difficulty of
+training deep feedforward neural networks, in Proceed-
+ings of the thirteenth international conference on arti-
+ficial intelligence and statistics (JMLR Workshop and
+Conference Proceedings, 2010) pp. 249–256.
+[138] Y. Shao, F. M. Dietrich, C. Nettelblad, and C. Zhang,
+Training algorithm matters for the performance of neu-
+ral network potential:
+A case study of adam and
+the kalman filter optimizers, The Journal of Chemical
+Physics 155 (2021).
+[139] https://github.com/mana121/MLIAP_HDNNP (2026).

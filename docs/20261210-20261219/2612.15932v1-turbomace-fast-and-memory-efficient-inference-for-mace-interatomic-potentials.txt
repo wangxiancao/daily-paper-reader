@@ -1,0 +1,1875 @@
+TURBOMACE: FAST AND MEMORY-EFFICIENT INFERENCE FOR
+MACE INTERATOMIC POTENTIALS
+A PREPRINT
+Oskar G. Soulas∗
+Louie Slocombe
+George E. H. Smith
+David O. Scanlon
+School of Chemistry
+University of Birmingham
+Birmingham B15 2TT, United Kingdom
+ogs353@bham.ac.uk
+11th December 2026
+ABSTRACT
+Machine-learned interatomic potentials can approach the accuracy of density functional theory at
+length and time scales beyond standard methods. With suitable training data, they can describe
+systems ranging from solvated proteins to interfaces and crystalline or disordered solids. However,
+even with a trained potential, the time and memory needed to evaluate forces at every step limit
+how far a simulation can reach. Here, we present TurboMACE, an inference engine for trained
+MACE potentials that allows rapid simulation of systems containing millions of atoms on a single
+GPU, vastly pushing the boundary of scale. The engine precomputes distance-dependent interactions,
+generates model-specific code for angular interactions, and reuses memory across successive groups
+of atoms. Batching and tiling also make better use of the GPU in ASE and i-PI workflows, enabling
+nuclear quantum simulations at scale. In a 32-bead water simulation, native bead batching delivered
+14.5× the throughput of the fastest i-PI setup tested. For a SrTiO3 test system, on one A100 80 GB
+card and 65.89 GB of pinned host memory, TurboMACE completed three consecutive energy, force,
+and stress evaluations for 25.74 million atoms, 2.9 times as many atoms as tiled Symmetrix-XL
+handled under the same criterion. In contrast, mace-torch accelerated with cuEquivariance only
+reached 61,000 atoms. By using compute resources more efficiently, TurboMACE brings much larger
+systems within reach. At the same time, faster force calculations let researchers follow atomic motion
+over longer physical times within the same computing budget.
+Keywords machine-learning interatomic potentials · MACE · equivariant message passing · inference engine ·
+molecular dynamics · domain decomposition · LAMMPS
+1
+Introduction
+Calculating atomic forces from electronic structure at every step limits the sizes and timescales accessible to first-
+principles simulations of molecules and materials. Machine-learned interatomic potentials are trained on electronic-
+structure data to approximate the potential energy surface.1;2 These potentials make longer molecular dynamics (MD)
+trajectories practical. For example, Kovács and co-workers used MACE-OFF24 to follow a 15-residue polyalanine
+chain as it folded in vacuum.3 The Matbench Discovery benchmark4 used pretrained potentials, including the Crystal
+Hamiltonian Graph Neural Network (CHGNet)5 and MACE-MP-0,6 to relax candidate crystals and predict their
+thermodynamic stability.
+Like the Neural Equivariant Interatomic Potential (NequIP),7 MACE8 is an equivariant message-passing potential
+in which each atom combines features from neighbours within a cutoff radius. At the next layer, those neighbours
+pass on features that already describe their own surroundings.8;9 An atom in a dense crystal can have dozens of
+neighbours within the cutoff, so each layer processes many more interactions than there are atoms. Computing forces by
+∗Corresponding author.
+arXiv:2612.15932v1  [cond-mat.mtrl-sci]  10 Dec 2026
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+differentiating the predicted energy requires intermediate values from these interactions. Storing them all can exhaust
+graphics processing unit (GPU) memory in a large system, while recomputing them adds time to each evaluation. As the
+atoms move, the distances and directions between neighbours change. The trained weights and the rules for combining
+angular features stay fixed, so an inference engine can use the saved model, or checkpoint, to prepare operations once
+and reuse them across configurations.
+Other approaches reduce evaluation cost by changing the potential: smooth dynamic cutoffs reduce the number
+of neighbour interactions,10 while distillation trains a cheaper model on a more expensive model’s predictions, as
+demonstrated for MACE-to-DeePMD transfer in liquid water.11
+Once a MACE potential has been tested for an application, changing how it is evaluated can make longer trajectories
+or larger cells accessible with the same trained weights. In mace-torch, for example, cuEquivariance provides GPU
+kernels that accelerate the tensor products coupling a neighbour’s features to its direction from the central atom.12
+William C. Witt developed Symmetrix, a stand-alone MACE evaluator.13;14 Its fork, Symmetrix-XL, reduces the
+memory needed for large cells by streaming neighbour interactions and reusing the same GPU workspace across groups
+of atoms.14 Even when neighbour interactions are processed in groups, the memory needed to retain atomic features
+from earlier layers for the force calculation still grows with the number of atoms.
+Here we present TurboMACE, a stand-alone inference engine that evaluates trained MACE potentials with their original
+weights. For a given checkpoint, TurboMACE generates kernels for its angular couplings and tabulates radial functions
+that depend only on interatomic distance. For large cells, it processes groups of receiving atoms in turn and can
+keep selected layer inputs in host memory until they are needed to compute forces. In an MD simulation, time is
+also spent updating neighbour lists and integrating the equations of motion. Figure 1 therefore compares throughput
+for three measurements taken separately. We time the force evaluation with the neighbour graph already built, the
+complete calculator call, and the MD integration loop in the Large-scale Atomic/Molecular Massively Parallel Simulator
+(LAMMPS).
+2
+Evaluating a trained MACE potential
+Each pair of neighbouring atoms contributes to the local features that MACE8 uses to predict atomic energies. The
+two atoms exchange messages along directed edges, one in each direction. To form a message, MACE couples the
+sending atom’s features to spherical harmonics of the edge direction and weights the result by a learned function
+of the interatomic distance. Summing the incoming messages at each atom completes the convolution. The atomic
+cluster expansion constructs many-body functions from products of neighbour-density projections.16;17 MACE applies
+40,000 atoms
+Strontium titanate
+Sr
+Ti
+O
+Prepared graph
+TurboMACE
+mace-torch + cuEquivariance 0.13
+End-to-end / ASE calculator
+TurboMACE
+LAMMPS loop, 100 steps
+TurboMACE
+0
+200
+400
+600
+Throughput (thousand atom-steps/s)
+5.97×
+547
+92
+Symmetrix­XL 0.2.0
+2.01×
+511
+254
+Symmetrix­XL 0.2.0
+1.94×
+508
+262
+Figure 1: Throughput at three timing boundaries for 40,000 SrTiO3 atoms on one A100 80 GB with float32 MACE-
+OMAT-0 medium. We use float32 and float64 for single and double precision, respectively, abbreviated fp32 and fp64 in
+the figures. The top pair starts with the neighbour graph already built. The middle pair includes neighbour construction
+and transfers in the TurboMACE call and times the full Atomic Simulation Environment (ASE) calculator call for
+Symmetrix-XL 0.2.0 in its capacity profile, the faster of the two profiles at this size. The bottom pair measures 100
+LAMMPS steps from ideal crystal positions. The two inference tests use randomly displaced atoms. Each ratio uses the
+comparator on its row. The inset shows ideal SrTiO3, rendered with hofmann.15
+2
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+a symmetric contraction to products of the summed features at each layer.8;9 Terms that depend on several neighbours
+at once encode many-body interactions. At each layer, a readout maps the atom’s features to an energy contribution.
+Some MACE checkpoints include a short-range pair contribution based on Ziegler–Biersack–Littmark repulsion.18
+Summing the atomic energies gives the total energy E. The full interaction equations are given in Section S4.1 of the
+Supporting Information (SI).
+The force on atom i follows from the response of the total energy E to a displacement of that atom, Fi = −∂E/∂ri.
+The stress tensor follows from the response of the same energy to a homogeneous strain ε of the periodic cell,
+σ = V −1∂E/∂ε, where V is the cell volume. To compute these derivatives, the mace-torch reference implementation
+first evaluates E in a forward pass using PyTorch19 and e3nn.20 PyTorch then applies automatic differentiation in a
+reverse pass through those same operations to obtain the forces and stress.
+Both passes process the directed edges of the neighbour graph. With the model’s 6 Å cutoff, atoms in dense SrTiO3
+receive about 74 messages per interaction layer on average. We timed a double-precision mace-torch call on a
+1080-atom SrTiO3 cell layer by layer on an A100 using events from NVIDIA’s Compute Unified Device Architecture
+(CUDA). The convolution tensor products accounted for 55 % of the call time, with 12.8 % spent in the forward pass
+and 42.0 % in the reverse pass. In single precision, the corresponding shares were 11.6 % and 31.5 %. The reverse
+pass needs intermediate values from the forward calculation. Saving these values for every edge requires memory
+proportional to the number of edges, while recomputing them adds work to the reverse pass (Figure 2c).
+a Radial MLP
+A function of distance alone
+b Tensor products
+Coupling paths fixed by the model
+c Memory for forces
+Buffer lifetimes known in advance
+MACE-torch
+TurboMACE
+Result
+An MLP evaluated for every edge
+edge
+edge
+edge
+⋮
+MLP
+R(r)
+R(r)
+R(r)
+≈ 74 edges
+per atom,
+and again
+for forces
+Tabulate once, interpolate per edge
+One table per element pair
+r
+knot table
+target
+10−7
+Per edge, every call
+edge
+spline lookup
+R,  ∂R/∂r
+Maximum force error
+float32 max |ΔF| vs float64 mace-torch
+Paths are read at run time
+for e in edges:
+  for p in paths:
+    l = path[p]
+    c = cg[off[p]]
+    acc += c*Y*h
+55 %
+of GPU time is
+the convolution
+Paths compiled into the kernel
+coefficients
+code generator
+cached
+// generated for this model
+a0 += 0.5773503f*Y0*h0;
+a3 += 0.7071068f*Y1*h2;
+// unrolled, sums in registers
+•  No lookups at run time
+•  A matching hand-written reverse pass
+•  Same result on every run
+Autograd keeps every intermediate
+forward
+reverse
+1.37 MB/atom
+60,835 atoms
+largest with cuEq
+on one A100
+Reuse memory, tile the receivers
+forward
+reverse
+219 → 72 kB/atom
+buffers reused when free
+receiver tiles
+tile workspace
+reused for each tile
+3.3 kB/atom
+on device at 25.7 M
+The reverse pass reuses saved values
+or recomputes the tile if memory is tight
+2.0×
+3 elements
+exact MLP
+6.11 ms
+splines
+3.01 ms
+4.6×
+faster call
+baseline
+52.4 ms
+depth-first
+11.5 ms
+423×
+more atoms
+MACE + cuEq
+60.8 k
+TurboMACE
+25.7 M
+exact 8.3×10−6  tabulated 4.5×10−6 eV/Å
+Figure 2: Radial tabulation, angular coupling, and memory use in MACE force calculations. The label cuEq denotes
+cuEquivariance, used with mace-torch. Grey rows show the reference calculation, and green rows show how the native
+engine performs it. MLP stands for multilayer perceptron. (a) Median times over three rounds of 50 force, energy, and
+stress calls on prepared 1080-atom graphs on an A100. For float32 SrTiO3, tabulating the radial functions at a tolerance
+of 10−7 halves the call time. Against float64 mace-torch, the largest float32 force error was 4.5 × 10−6 eV/Å with
+the tables and 8.3 × 10−6 eV/Å with exact evaluation. (b) The 55 % convolution share comes from a separate float64
+profile of mace-torch. For a 2560-atom synthetic model of correlation order four, switching to the depth-first CUDA
+kernel reduced the median time for a complete double-precision energy, force, and stress call from 52.4 to 11.5 ms. (c)
+Reusing storage for atomic features and gradients and removing spare capacity reduced internal GPU storage from 219
+to 72 kB per atom at 135,000 atoms. The bars show a separate measurement at the largest float32 cell each engine could
+evaluate on one A100 80 GB. At its own limit, mace-torch with cuEquivariance used 1.37 MB of device memory per
+atom (grey). With tiling and layer-input offload, TurboMACE used 3.3 kB of device memory and a further 2.56 kB of
+pinned host memory per atom (SI, Table S4). Memory profiles are schematic. Unless otherwise stated, the checkpoint
+is MACE-OMAT-0 medium.
+3
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+2.1
+Checkpoint-specific precomputation
+A trained MACE checkpoint fixes the radial functions that weight neighbour messages and the rules for coupling
+angular features. To run the model outside mace-torch, TurboMACE exports the trained weights and operations with
+one output head or, for supported multi-head checkpoints, several heads in the same file. Each head gives the energy
+prediction for a particular task or dataset. A PyTorch executor evaluates these operations and differentiates the energy
+automatically. Its results provide a reference for the native implementation. Across 24 test architectures with random
+weights, the executor agreed with mace-torch to a relative error of about 10−15 (SI, Section S5.1).
+For a fixed checkpoint and element pair, a radial network whose only input is distance can be tabulated once and
+reused across neighbour edges. However, if an attention block also depends on evolving atomic features, its output
+can change even at the same distance, so the block must be evaluated directly (SI, Sections S4 and S5). DP Compress,
+a compression scheme for Deep Potential models, similarly tabulates one-dimensional embedding networks using
+piecewise fifth-degree polynomials.21 For MACE, Symmetrix tabulates eligible radial functions with cubic Hermite
+splines, as described by Fu and co-workers.13;14 JET-MLIPs also combines cubic Hermite radial tabulation with
+fused equivariant convolutions for pretrained MACE and other NequIP-family models.22 The native MACE evaluator
+in fastatomstruct combines the Accelerated Linear Algebra compiler with fused CUDA convolutions that use
+quintic Hermite radial tables.23 TurboMACE stores the radial weights and their derivatives on a grid of interatomic
+distances. Between adjacent grid points, a cubic Hermite polynomial matches the value and slope of each weight at both
+endpoints. Differentiating that polynomial gives the radial derivative used to calculate forces. During table construction,
+TurboMACE selects the grid spacing using a target for the sampled, normalised errors in radial values and slopes. At
+the requested relative tolerance of 10−7, tabulation reduced the median single-precision call time from 6.11 to 3.01 ms
+for a 1080-atom SrTiO3 cell on an A100, measured after warm-up with the neighbour graph already built (Figure 2a).
+Each neighbour message also depends on the edge direction through a tensor product that couples the sending atom’s
+features to spherical harmonics of that direction. The values of the harmonics change as the atoms move. Angular-
+momentum coupling rules determine which combinations of input and output angular orders are allowed, and the
+checkpoint specifies which of those coupling paths the model uses. The selected paths can therefore be identified
+once per layer and reused across edges. cuEquivariance provides specialised GPU kernels for these tensor products,12
+OpenEquivariance fuses them with the graph convolution,24 and FlashTP exploits sparsity in the angular couplings.25
+Gaunt tensor products use a Fourier basis to multiply spherical functions efficiently.26
+The NequIP framework supports ahead-of-time compilation for inference,27 and Symmetrix-XL generates kernels
+for the coupling paths in a trained MACE checkpoint.14 On CUDA, TurboMACE uses the checkpoint’s coupling
+paths and coefficients to generate specialised kernels for the convolution and symmetric contraction. The engine
+compiles each kernel at run time or loads it from a cache for reuse across structures. Generic kernels handle cases
+where specialisation is unavailable. Encoding the products directly in the kernels lets the compiler unroll loops and
+keep partial sums in registers. PACE evaluates higher-order terms in the atomic cluster expansion recursively, reusing
+lower-order products.28 In TurboMACE’s specialised CUDA depth-first kernel, the symmetric contraction follows one
+branch of products to completion before starting the next, limiting the number of intermediate values held at once
+(Figure 2b). Each operator implements an explicit reverse pass for the force calculation. In the convolution, receiving
+atoms compute derivatives for their incoming edges, and each sending atom sums the contributions from its outgoing
+edges to obtain the energy gradient with respect to its own features (SI, Sections S5.2 and S4.3).
+2.2
+Memory management for large graphs
+In the convolution, each receiving atom sums messages from its neighbours. Storing all messages before summation
+requires more memory as the number of directed edges or the number of features per message grows. On a large graph,
+these arrays can exhaust GPU memory, especially when intermediate values from the forward pass are retained for the
+force calculation. Streaming limits this storage by adding each message to the receiver’s running sum as it is computed.
+Sobek applies this principle to equivariant tensor-product convolutions and their derivatives.29 For two-layer MACE,
+Liu and co-workers group receiving atoms in a three-pass schedule that recomputes first-layer intermediates for the
+reverse pass.30
+The forward and reverse passes need different atomic features and gradients at different times. Once a value has been
+read for the last time, TurboMACE can reuse its storage. In a single-precision MACE-OMAT-0 medium calculation on
+135,000 SrTiO3 atoms, reuse reduced internal GPU storage from 219 to 85 kB per atom. Sizing the shared buffer to the
+peak requirement brought this down to 72 kB. The largest subsequent saving came from processing the receivers in
+groups of 4096 atoms, called tiles. Each receiver still draws on all its neighbours, including those outside its tile, while
+the edge workspace holds intermediate features for one tile at a time. Evaluating each layer’s energy readout while the
+tile’s features are available lets the engine reuse their storage for the next tile. Together these changes reduced internal
+4
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+storage to 16.0 kB per atom. Computing edge geometry and accumulating forces and virials tile by tile reduced it to
+11.2 kB, and using compact neighbour and sender lists and reusing the tile workspace brought it to 8.3 kB (SI, Table S5).
+Recomputation and host-memory offload are established ways to reduce the storage needed for reverse differentiation, as
+illustrated by activation checkpointing in neural networks31 and the vDNN (virtualised deep neural networks) memory
+manager.32 As the graph grows, even one list of edges or one array of features for every atom can exhaust GPU memory.
+When all interaction layers are tiled on CUDA, TurboMACE can regenerate each tile’s edges from a cell list and build
+its sender list only when the reverse pass needs it. Saving the narrow readout inputs lets the engine release the wider
+features that produced them. It can also recompute the first layer’s inputs from the atomic species when the reverse pass
+needs them. If the remaining convolution inputs leave too little GPU memory for the reverse pass, the engine can move
+them to pinned host memory after their last use in the forward pass. This memory is held at fixed addresses for transfers
+to the GPU. As each tile is processed, the GPU fetches only the sender rows missing from its cache and can reuse those
+rows across tiles. In a separate capacity test on 25.74 million atoms, peak GPU memory was 3.3 kB per atom, with a
+further 2.56 kB per atom in pinned host memory for convolution inputs (SI, Table S4).
+3
+Accuracy, throughput, and memory
+The main inference benchmark uses SrTiO3 supercells with atoms randomly displaced from their ideal sites. For
+each cell, we compute the total energy, atomic forces, and stress tensor with the ACEsuit MACE-OMAT-0 medium
+checkpoint,33 trained on the Open Materials 2024 inorganic materials dataset.34
+3.1
+Agreement with the reference model and energy conservation
+For the prepared-graph calculation on the 40,000-atom SrTiO3 cell, we compared single-precision TurboMACE forces
+on a 40 GB A100 with those from an independent double-precision mace-torch calculation on the central processing
+unit (CPU). The largest absolute difference in any Cartesian force component was 5.3 × 10−6 eV/Å at the starting
+geometry and 5.5 × 10−6 eV/Å on a later snapshot taken after neighbour-list rebuilds (SI, Section S1.1).
+We extended the comparison to energies and stress by evaluating MACE-MP-0 medium6 and MACE-OMAT-0 medium
+on the same five geometries. For each model, we compared direct and tabulated radial evaluation on the CPU and A100
+against double-precision mace-torch. Across the single-precision calculations, the largest absolute differences were
+8.2 × 10−7 eV/atom in total energy per atom, 3.4 × 10−6 eV in an individual atomic energy, and 8.0 × 10−6 eV/Å in a
+force component. For the three fully periodic geometries, the largest single-precision stress-component difference on the
+A100 was 9.9 × 10−8 eV/Å3 with direct radial evaluation and 2.8 × 10−8 eV/Å3 with tabulation. In double precision,
+direct radial evaluation reproduced the reference energies, forces, and stresses to numerical round-off on both devices.
+With tabulation, the largest double-precision force-component difference across both devices was 8.8 × 10−7 eV/Å (SI,
+Section S3.1).
+We tracked the total energy (kinetic plus potential) of three 135-atom SrTiO3 replicas over 30 ps of molecular dynamics.
+Each replica started at 300 K and evolved in 1 fs steps at fixed volume without a thermostat. We ran MACE-OMAT-0
+medium in single precision on an A100 and explicitly enabled the three-product TensorFloat-32 (TF32) calculation
+in selected linear layers. The control used standard single-precision operations from NVIDIA’s cuBLAS library of
+basic linear algebra subprograms in those layers. Across the three replicas, the magnitude of the energy drift was
+at most 2 × 10−5 meV/atom/ps with the three TF32 products and at most 1 × 10−5 meV/atom/ps with cuBLAS (SI,
+Section S6.1).
+3.2
+Throughput on a single GPU
+For the single-precision benchmarks on one A100, throughput in atom-steps/s is the number of atoms divided by the
+time per force evaluation or molecular-dynamics step. With the neighbour graph already built, TurboMACE reached
+547,000 atom-steps/s for the 40,000-atom SrTiO3 cell, or 5.97× the throughput of mace-torch with cuEquivariance.
+For the complete call, including neighbour construction and input and output transfers, native TurboMACE reached
+511,000 atom-steps/s, or 2.01× the throughput we measured with the ASE35 calculator for Symmetrix-XL 0.2.0
+(Table 1). We report the Symmetrix-XL capacity profile because it was the faster of the two profiles tested at this
+size. Over 100 molecular-dynamics steps in LAMMPS, including integration and neighbour-list updates, TurboMACE
+delivered 1.94× the throughput of the same Symmetrix-XL profile (Figure 1 and Table 1).
+Across a roughly 24-fold increase in SrTiO3 cell size, single-precision throughput on prepared graphs stayed within 3 %
+of the 40,000-atom rate, reaching 533,000 atom-steps/s at 975,560 atoms. At five million atoms, throughput fell to
+414,000 atom-steps/s and declined further to 379,000 at ten million atoms (Figure 3). For short runs, the time to the first
+5
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+Table 1: Throughput in thousands of atom-steps/s for 40,000 SrTiO3 atoms on one A100 80 GB with float32 MACE-
+OMAT-0 medium. Both Symmetrix-XL rows use its capacity profile, the faster profile at this size. For the randomly
+displaced cells, we timed 21 interleaved rounds per engine on the prepared graph and three per engine for the calculator.
+In LAMMPS, we timed six 100-step loops per engine at fixed atom number, volume, and energy (NVE) after setup,
+starting from ideal crystal positions. Ratios use unrounded median rates (SI, Table S1 and Section S6.2).
+Work timed
+Comparator
+TurboMACE
+Comparator rate
+Ratio
+Prepared graph
+mace-torch + cuEquivariance 0.13
+547
+92
+5.97×
+End-to-end / ASE calculator
+Symmetrix-XL 0.2.0
+511
+254
+2.01×
+LAMMPS loop, 100 steps
+Symmetrix-XL 0.2.0
+508
+262
+1.94×
+result also matters. At 40,000 atoms, loading the model and completing the first evaluation took 1.48 s with an empty
+CUDA kernel cache and 0.40 s with a populated cache. We measured each cache condition once in a fresh process (SI,
+Table S3).
+102
+103
+104
+105
+106
+107
+Atoms
+103
+104
+105
+106
+Atom-steps/s
+a  fp32: prepared graph
+TurboMACE
+MACE + cuEq 0.13
+MACE + OpenEq 0.8
+102
+103
+104
+105
+106
+Atoms
+103
+104
+105
+106
+Atom-steps/s
+b  fp64: prepared graph
+TurboMACE
+MACE + cuEq 0.13
+MACE + OpenEq 0.8
+102
+103
+104
+105
+106
+107
+Atoms
+103
+104
+105
+106
+Atom-steps/s
+c  fp32: end-to-end / ASE
+TurboMACE
+Symmetrix-XL 0.2.0, capacity
+Symmetrix-XL 0.2.0, speed
+102
+103
+104
+105
+106
+Atoms
+103
+104
+105
+106
+Atom-steps/s
+d  fp64: end-to-end / ASE
+TurboMACE
+Symmetrix-XL 0.2.0, capacity
+Symmetrix-XL 0.2.0, speed
+Figure 3: Single-cell throughput on an A100 80 GB with MACE-OMAT-0 medium on SrTiO3. The labels cuEq and
+OpenEq denote cuEquivariance and OpenEquivariance, respectively, each used with mace-torch. The upper panels
+show throughput with the neighbour graph already built. The lower panels include the complete call, from input transfer
+to return of the results. For Symmetrix-XL 0.2.0, the capacity profile chooses a plan to fit device memory and the speed
+profile favours throughput. The curves show the full size sweeps. Table 1 reports the matched repeat measurements for
+the calculators at 40,000 atoms. Routine reference checks extend to 3000 atoms, with a separate float64 mace-torch
+check at 40,000. All timed float64 Symmetrix-XL calls from 40 to 1080 atoms exceeded the 10−6 eV/Å force tolerance
+(SI, Table S2).
+6
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+0.01
+0.1
+1
+10
+Million atoms (log scale)
+TurboMACE tiled + host
+TurboMACE untiled
+Symmetrix-XL 0.2.0 tiled
+Symmetrix-XL 0.2.0 untiled
+MACE + cuEq 0.13
+MACE + OpenEq 0.8
+25.74
+1.60
+8.86
+1.35
+0.0608
+0.0343
+a  fp32
+0.01
+0.1
+1
+10
+Million atoms (log scale)
+13.05
+0.847
+5.46
+0.541
+0.0292
+0.0169
+b  fp64
+Figure 4: Single-GPU capacity for SrTiO3 on one 80 GB A100. Each bar shows the largest cell that completed three
+consecutive energy, force, and stress evaluations in our tests. The TurboMACE measurements include neighbour
+construction. The single-precision TurboMACE bars use the repeat sweep. The tiled Symmetrix-XL 0.2.0 bars use its
+LAMMPS pair style, which reached larger cells than its tiled ASE calculator. The untiled Symmetrix-XL 0.2.0 bars
+show the higher capacity of the two ASE profiles. The speed profile reached the larger cell in both precisions. The
+search tolerances for local runs were 3% for TurboMACE and 5% for the comparators, and the tiled Symmetrix-XL
+LAMMPS searches ended at adjacent cubic cells (SI, Section S2).
+3.3
+Single-GPU capacity
+We defined single-precision capacity as the largest SrTiO3 cell tested for which TurboMACE completed three consecut-
+ive energy, force, and stress evaluations on one 80 GB A100. Without tiling, TurboMACE reached 1.60 million atoms
+using gradient checkpointing to recompute intermediate values during the reverse pass. Processing receiving atoms in
+tiles and offloading convolution inputs to host memory allowed all three calls to complete at 25.74 million atoms. At
+that size, the offloaded inputs occupied 65.89 GB of pinned host memory and the third call took 119 s. The next larger
+cell tested, at 26.19 million atoms, exceeded the available memory. In double precision, tiled TurboMACE completed
+all three evaluations at 13.05 million atoms (Figure 4 and SI Table S4).
+Under the same three-call criterion, the untiled Symmetrix-XL 0.2.0 ASE calculator reached 1.35 million SrTiO3 atoms
+in single precision on one 80 GB A100 with its speed profile and 1.08 million with its capacity profile. In double
+precision, the two profiles reached 0.54 and 0.45 million atoms. With tiling, the Symmetrix-XL 0.2.0 LAMMPS pair
+style completed three evaluations with 8.86 million atoms in single precision and 5.46 million in double precision.
+For the next larger cells, with 9.08 and 5.62 million atoms, LAMMPS failed to allocate a Kokkos communication
+buffer. Through ASE, tiled Symmetrix-XL 0.2.0 completed three calls with 4.15 million atoms in single precision.
+Every larger cell tested failed with a CUDA illegal-memory-access error. The smallest such cell contained 4.29
+million atoms and was using only 36 GB of device memory when the error occurred (SI, Section S2). Using the
+same MACE-OMAT-0 medium checkpoint and GPU model, Fu and co-workers reported 11.24 million SrTiO3 atoms
+with tiled Symmetrix-XL in LAMMPS, from an initial force evaluation and one timed evaluation.14 Under the same
+two-evaluation protocol, our LAMMPS installation of Symmetrix-XL 0.2.0 completed the 8.86-million-atom case.
+At 9.08 million atoms, the same communication buffer allocation failed. At 11.24 million atoms, the allocation of
+23.26 GiB for the first-layer feature gradients failed. In our single-precision LAMMPS tests with the same checkpoint
+on one 80 GB A100, mace-million30 completed five molecular dynamics steps with 4.42 million SrTiO3 atoms and
+ran out of GPU memory at 5.31 million atoms.
+We compared single-precision TurboMACE forces with double-precision mace-torch forces for SrTiO3 cells contain-
+ing up to 40,000 atoms. To test TurboMACE at larger sizes, we repeated a 135-atom periodic cell to form supercells
+containing 1.08 to 25 million atoms. Replication preserves each atom’s local environment, so its force should match
+that of the corresponding atom in the parent cell. Across all four supercells, the largest absolute difference in any
+force component stayed close to 4 × 10−6 eV/Å. In a separate molecular dynamics test with 19.72 million atoms,
+7
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+TurboMACE completed two consecutive 100-step runs at fixed atom number, volume, and temperature in one process,
+rebuilding the neighbour list during each run (SI, Section S6.1).
+4
+Supported calculations and measured speedups
+TurboMACE evaluates energies, atomic forces, and cell stresses for individual structures or batches. Its drivers use these
+quantities for fixed- and variable-cell relaxation, classical molecular dynamics, and path-integral molecular dynamics.
+Finite differences of forces give molecular vibrations and crystal phonons (SI, Section S6.8). Independent displacements
+can be distributed across devices.
+Local MACE models run on CPUs, NVIDIA GPUs through CUDA, and Apple GPUs through Metal. The engine also
+supports polar models, fixed-charge electrostatics, and the D3(BJ)36;37 and D438;39 dispersion corrections. SI Table S8
+lists the devices and interfaces available for each calculation, and SI Section S4.4 gives CPU timings.
+Table 2 gives the measured gain for each GPU benchmark. We timed the force calculation on a prepared neighbour
+graph against mace-torch with cuEquivariance, and used Symmetrix-XL for the complete calculator call and the
+LAMMPS trajectory. The relaxation and bead-batching comparisons hold the TurboMACE force engine fixed and
+change the driver.
+Table 2: Speedups for selected calculations on NVIDIA A100 GPUs. The first three rows use single-precision MACE-
+OMAT-0 medium on 40,000 SrTiO3 atoms (Table 1). Both Symmetrix-XL comparisons use the 0.2.0 capacity profile.
+Each benchmark uses one GPU except the final scaling test.
+Calculation
+Timed work and comparator
+Speedup
+Single-point evaluation
+Energy, forces, and stress on a prepared graph, versus mace-torch with
+cuEquivariance.
+5.97×
+Complete calculator call
+Neighbour construction, evaluation, and input and output transfers, versus
+the Symmetrix-XL ASE calculator.
+2.01×
+Classical MD
+100 constant-energy LAMMPS steps, including integration and neighbour-
+list updates, versus the Symmetrix-XL pair style.
+1.94×
+Variable-cell relaxation
+256 crystals in one batch with matched L-BFGS settings. After warm-up,
+the native driver took 0.68 s and TorchSim took 3.61 s (SI Table S10).
+5.3×
+Path-integral MD
+32 water molecules with 32 beads. The native driver evaluated 6364 beads/s,
+versus 439 for four i-PI clients sharing the GPU (SI Table S12).
+14.5×
+Ring-polymer contraction
+MACE on all 32 beads with the added D3 term approximated on four con-
+figurations. The step took 38 ms, versus 140 ms with full D3 (SI Table S13).
+3.67–3.69×
+Multi-GPU MD
+One 6.655-million-atom SrTiO3 cell. A Langevin step took 0.809 s on 30
+GPUs and 23.96 s on one, giving 98.7% parallel efficiency (SI Table S9).
+29.6×
+5
+From force calls to simulations
+TurboMACE can evaluate several configurations in one call, whether they are structures undergoing independent
+relaxations or beads at the same step of a path-integral trajectory. For a single large cell, the native driver can instead
+distribute each force evaluation across several NVIDIA GPUs by assigning one spatial region to each device.
+5.1
+Relaxing many small structures
+In a batch of relaxations, some cells converge dozens of steps before others. TorchSim supports in-flight batching for
+relaxation.40 The native TurboMACE driver likewise replaces a converged cell with a new candidate. The next force
+call evaluates the new candidate alongside the unfinished cells, returning an energy and a set of forces for each cell. To
+measure how batch size affects force evaluation, we timed single-precision TurboMACE calls for 60-atom SrTiO3 cells
+with their neighbour graphs already built. On one 80 GB A100, aggregate throughput rose from 108,000 atom-steps/s
+for one cell to 465,000 atom-steps/s for a batch of 64 (Figure 5).
+We held the TurboMACE force engine fixed to test whether the choice of relaxation driver affected the screening
+result. The native driver and TorchSim used MACE-OMAT-0 medium and double-precision limited-memory Broyden–
+Fletcher–Goldfarb–Shanno (L-BFGS) optimisation41;42 for variable-cell relaxations of the same 256 structures (2–24
+atoms per cell). All relaxations reached the force threshold of 0.01 eV/Å. Independent rescoring with double-precision
+mace-torch showed that the drivers agreed on the lowest energy per atom found for each of the five compositions.
+8
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+1
+8
+64
+256
+1024
+Structures per batch
+103
+104
+105
+Atom-steps/s
+a  60 atoms per structure
+TurboMACE
+MACE + cuEq 0.13
+MACE + OpenEq 0.8
+1
+8
+64
+256
+1024
+Structures per batch
+103
+104
+105
+Atom-steps/s
+b  180 atoms per structure
+TurboMACE
+MACE + cuEq 0.13
+MACE + OpenEq 0.8
+Figure 5: Throughput on prepared graphs as independent SrTiO3 cells are added to a batch. Each cell contains 60 or
+180 atoms. Rates count all atoms in a float32 MACE-OMAT-0 medium call on one A100 80 GB. SI Section S1.2 gives
+the per-cell reference checks.
+Where different candidates ranked first, their energies were within 0.01 meV/atom of each other. With TorchSim’s
+default L-BFGS settings, the two drivers gave final energies more than 1 meV/atom apart for eight TiO2 starting
+structures. Matching the L-BFGS settings reduced that count to four, while the largest difference changed little, from
+74 to 72 meV/atom (SI, Section S6.4).
+After warm-up on one 40 GB A100, relaxing all 256 structures took 0.68 s with the native driver and 3.6–4.4 s across
+the TorchSim settings. In this run, TorchSim spent 162 s of its 164 s setup time probing GPU memory to choose a batch
+size. With the L-BFGS settings matched and all 256 structures assigned to one batch, TorchSim took 2.0 s to set up,
+compared with 2.25 s for the native driver (SI, Table S10).
+We next held the optimiser fixed and changed the force engine to test the energy ordering of three ZnS polymorphs.
+TurboMACE and mace-torch used the same MACE-OMAT-0 medium weights and the same starting structure for
+each polymorph. We used ASE’s double-precision Broyden–Fletcher–Goldfarb–Shanno optimiser43–46 to relax the
+atomic positions and cell at zero external pressure, then rescored all six relaxed structures with a separate double-
+precision mace-torch calculator. Zincblende had the lowest energy in both sets of relaxed structures. Wurtzite lay
+2.60 meV/atom above zincblende and rocksalt 296.32 meV/atom above it (SI, Table S11).
+5.2
+Batching the beads of a path integral
+Path-integral molecular dynamics accounts for nuclear quantum effects at thermal equilibrium by representing each
+nucleus as a ring of replicas, or beads, coupled by harmonic springs.47;48 At each imaginary-time slice, the beads from
+all nuclei form one configuration of the whole system. In the uncontracted benchmark below, each simulation step
+requires one MACE force evaluation per configuration. These evaluations are independent because each uses only the
+coordinates of its own slice. i-PI49;50 sends individual configurations through sockets to one or more force clients. The
+native TurboMACE driver evaluates all bead configurations in one call.
+We compared the drivers over 400 steps of a 32-bead trajectory for 32 water molecules on one 80 GB A100. Both used
+TurboMACE to evaluate the MACE-OFF23 small checkpoint3 in double precision. The native driver delivered 6,364
+bead evaluations/s, compared with 394 for i-PI with one TurboMACE client and 439 with four clients sharing the GPU.
+The reported native rate is the fastest of three warm runs. For i-PI, we divided the total number of force requests by
+the active time of the longest-running client. The native driver achieved 14.5× the bead throughput of the fastest i-PI
+configuration tested (SI, Table S12).
+Ring-polymer contraction approximates a slowly varying contribution to the energy by evaluating it on fewer configura-
+tions.51 We evaluated MACE-OFF23 small in single precision on all 32 beads and Grimme’s third-generation dispersion
+correction (D3) with Becke–Johnson damping36;37 on four configurations reconstructed from the lowest-frequency
+ring-polymer modes. The standard MACE-OFF23 checkpoint was trained on dispersion-inclusive reference data.3
+Adding D3 can therefore double-count dispersion. We use this composite potential to benchmark the contraction
+9
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+algorithm. Its use here does not establish a calibrated water model. We timed eight trajectories of 32 water molecules at
+300 K on one 40 GB A100. Across two 400-step runs, contracting D3 from 32 configurations to four reduced the time
+per step from about 140 to 38 ms, a 3.67–3.69-fold speedup. In separate paired trajectories, the centroid-virial estimate52
+of the nuclear kinetic energy increased by 0.141±0.138 meV per molecule relative to full D3 (95% confidence interval).
+The interval for the potential-energy difference included zero, as did the intervals for differences in the radial distribution
+functions after adjustment across bins (SI, Table S13).
+5.3
+Molecular dynamics in LAMMPS
+LAMMPS integrates the equations of motion.53 Our TurboMACE pair style loads the exported model and supplies the
+energies and forces. For a 40,000-atom SrTiO3 cell on one 80 GB A100, each engine ran six interleaved 100-step NVE
+simulations with MACE-OMAT-0 medium in single precision. TurboMACE delivered 1.94× the throughput of the
+Symmetrix-XL 0.2.0 capacity profile (Table 1). Peak GPU memory was about 13.6 GB for TurboMACE and 3.9 GB for
+Symmetrix-XL.
+In a separate test with Symmetrix-XL 0.2.0, we compared single-precision forces from both engines against double-
+precision mace-torch on the same randomly displaced 40,000-atom cell. The largest absolute difference in any force
+component was 4.8 × 10−6 eV/Å for TurboMACE and 4.9 × 10−5 eV/Å for Symmetrix-XL. On common snapshots
+taken after neighbour-list rebuilds, single-precision TurboMACE again gave the smaller maximum difference, this time
+relative to double-precision TurboMACE. In NVE runs from the ideal and randomly displaced cells, both engines kept
+the total energy within 3.6 × 10−5 eV/atom of its initial value over 500 steps of 1 fs. We also tested mace-million30
+and the LAMMPS ML-IAP interface54;55 for machine-learning interatomic potentials. SI Section S6.2 gives those
+measurements, the rebuild counts, and the results at 975,560 atoms.
+5.4
+Sharing one trajectory across GPUs
+DistMLIP distributes existing message-passing potentials, including MACE, by partitioning the graph across GPUs
+within one node.56 The native TurboMACE driver divides a single periodic cell into spatial domains, one per GPU.
+Atoms near a domain boundary can have neighbours on another GPU. During the forward pass, neighbouring GPUs
+exchange boundary-atom features at each interaction layer, as in SevenNet.57 To calculate forces, the reverse pass sends
+the energy gradients with respect to those features back to the GPUs that own the atoms, as in the parallel scheme of
+Xia and Jiang.58 Exchanging features at each layer limits the width of the copied region around each domain to one
+interaction cutoff plus the neighbour-list skin, the margin that lets the list be reused as atoms move.
+We measured strong scaling by holding the SrTiO3 cell size fixed as we increased the number of GPUs. The tests ran
+on Sulis, with three 40 GB A100 GPUs per node and 100 Gb/s InfiniBand between nodes. For 6,655,000 atoms, the
+mean time per Langevin step fell from 23.96 s on one GPU to 0.809 s on 30 GPUs, giving 98.7% parallel efficiency
+(Figure 6a). At 2.03 million atoms, efficiency on 30 GPUs fell to 90.4%. For 344,605 atoms, increasing the GPU count
+from 27 to 30 barely changed the mean step time (54.8 to 54.7 ms). With about 11,500 atoms per GPU, the wait for
+boundary data averaged 16.5 ms, or 30% of the step.
+For the weak-scaling tests, we held the number of atoms per GPU approximately constant as we increased the cell size
+and GPU count together. At a target of one million atoms per GPU, throughput per device on 30 GPUs was 87.3%
+of the single-GPU value (Figure 6b). A separate capacity probe with host offload completed two MD steps at 270.05
+million atoms across the same ten nodes. The smallest cell that failed under these settings contained 292.06 million
+atoms. SI Section S6.3 gives the timings and run lengths for each scaling test.
+6
+Discussion and conclusions
+Most performance comparisons used MACE-OMAT-0 medium on SrTiO3. The water benchmarks extend the timings
+to a second chemistry, while the eight-element perovskite shows how additional element pairs increase the memory
+required for radial tables. Agreement between implementations tests numerical fidelity to a checkpoint. Assessing
+the checkpoint’s suitability for a material or observable requires independent physical validation.59 Across trained
+potentials, Fu and co-workers found that errors on held-out structures tracked errors in predicted physical properties
+more closely for models that passed an MD energy-conservation test.60
+In single-precision LAMMPS runs with 40,000 SrTiO3 atoms on one A100, TurboMACE delivered 1.94× the
+throughput of the Symmetrix-XL 0.2.0 capacity profile over complete NVE steps. When the native TurboMACE driver
+distributes a trajectory across GPUs, each device can compute interactions for interior atoms while exchanging boundary
+data. At 345,000 atoms, increasing the GPU count from 27 to 30 barely shortened the step. On 30 GPUs, waiting for
+10
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+1
+6
+12
+18
+24
+30
+Number of GPUs
+40
+60
+80
+100
+Parallel efficiency (%)
+a   Fixed total atom count
+6,655,000 atoms
+2,026,120 atoms
+344,605 atoms
+1
+6
+12
+18
+24
+30
+Number of GPUs
+40
+60
+80
+100
+b   Fixed atoms per GPU (approx.)
+1 million atoms/GPU
+170,000 atoms/GPU
+Figure 6: Scaling of a single SrTiO3 trajectory on Sulis. (a) At fixed cell size, parallel efficiency is the single-GPU step
+time divided by the product of the GPU count and the measured step time. (b) With the number of atoms per GPU held
+approximately constant, efficiency is the per-GPU throughput relative to that on one GPU, using the actual atom count
+of each supercell. The dashed line marks ideal scaling. Timings include neighbour-list rebuilds after warm-up. The
+2,026,120-atom series uses a single run at each measured count up to nine GPUs and the mean of two runs thereafter.
+The other series use three runs per point, except for two runs at 6,655,000 atoms on 24 GPUs.
+boundary data took nearly a third of each step on average. For the 6.66-million-atom cell, the mean Langevin step with
+the same trained potential fell from nearly 24 seconds on one GPU to below one second on 30 GPUs across ten nodes.
+Author contributions
+Oskar G. Soulas: Conceptualization, Methodology, Software, Data curation, Formal analysis, Investigation, Validation,
+Visualization, Writing – original draft, and Writing – review & editing.
+Louie Slocombe: Methodology, Software, Data curation, Formal analysis, Investigation, Validation, Visualization, and
+Writing – review & editing.
+George E. H. Smith: Methodology, Software, Data curation, Formal analysis, Investigation, Validation, Visualization,
+and Writing – review & editing.
+David O. Scanlon: Software, Formal analysis, Investigation, Validation, Writing – review & editing, Supervision,
+Project administration, and Funding acquisition.
+Conflicts of interest
+There are no conflicts to declare.
+Data availability
+The TurboMACE source code is available at https://github.com/SMTG-Bham/TurboMACE under the MIT licence,
+with third-party licences retained. A tagged Zenodo deposit of the code, supporting data and benchmark records is
+planned.
+Supporting information
+The Supporting Information presents the interaction equations, benchmark protocols and results, errors by checkpoint,
+and measurements from successive stages of engine development. Section S5 summarises the supported models and
+workflows and their device restrictions.
+11
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+Acknowledgements
+We performed most calculations on the University of Birmingham’s BlueBEAR high-performance computing service,
+which supports the University’s research community. See http://www.birmingham.ac.uk/bear for more details.
+We ran the scaling benchmarks on the Sulis GPU cluster at the University of Warwick. Sulis is funded by EPSRC grant
+EP/T022108/1 and the HPC Midlands+ consortium.
+The authors used GPT-6/6.2 Astra (OpenAI), Claude Opus 5.5 (Anthropic), and Fable 5.1/5.2 (Anthropic) for drafting,
+software checks and plotting, and used Grammarly for language editing. The authors reviewed and edited the text and
+take full responsibility for the published article.
+References
+1 J. Behler and M. Parrinello, Phys. Rev. Lett., 2007, 98, 146401, DOI: 10.1103/PhysRevLett.98.146401.
+2 A. P. Bartók, M. C. Payne, R. Kondor and G. Csányi, Phys. Rev. Lett., 2010, 104, 136403, DOI:
+10.1103/PhysRevLett.104.136403.
+3 D. P. Kovács, J. H. Moore, N. J. Browning, I. Batatia, J. T. Horton, Y. Pu, V. Kapil, W. C. Witt, I.-B. Magd˘au, D. J.
+Cole and G. Csányi, J. Am. Chem. Soc., 2025, 147, 17598–17611, DOI: 10.1021/jacs.4c07099.
+4 J. Riebesell, R. E. A. Goodall, P. Benner, Y. Chiang, B. Deng, G. Ceder, M. Asta, A. A. Lee, A. Jain and K. A.
+Persson, Nat. Mach. Intell., 2025, 7, 836–847, DOI: 10.1038/s42256-025-01055-1.
+5 B. Deng, P. Zhong, K. Jun, J. Riebesell, K. Han, C. J. Bartel and G. Ceder, Nat. Mach. Intell., 2023, 5, 1031–1041,
+DOI: 10.1038/s42256-023-00716-3.
+6 I. Batatia, P. Benner, Y. Chiang, A. M. Elena, D. P. Kovács, J. Riebesell, X. R. Advincula, M. Asta, M. Avaylon,
+W. J. Baldwin, F. Berger, N. Bernstein, A. Bhowmik, F. Bigi, S. M. Blau, V. C˘arare, M. Ceriotti, S. Chong, J. P.
+Darby, S. De, F. Della Pia, V. L. Deringer, R. Elijošius, Z. El-Machachi, E. Fako, F. Falcioni, A. C. Ferrari, J. L. A.
+Gardner, M. J. Gawkowski, A. Genreith-Schriever, J. George, R. E. A. Goodall, J. Grandel, C. P. Grey, P. Grigorev,
+S. Han, W. Handley, H. H. Heenen, K. Hermansson, C. H. Ho, S. Hofmann, C. Holm, J. Jaafar, K. S. Jakob,
+H. Jung, V. Kapil, A. D. Kaplan, N. Karimitari, J. R. Kermode, P. Kourtis, N. Kroupa, J. Kullgren, M. C. Kuner,
+D. Kuryla, G. Liepuoniute, C. Lin, J. T. Margraf, I.-B. Magd˘au, A. Michaelides, J. H. Moore, A. A. Naik, S. P.
+Niblett, S. W. Norwood, N. O’Neill, C. Ortner, K. A. Persson, K. Reuter, A. S. Rosen, L. A. M. Rosset, L. L.
+Schaaf, C. Schran, B. X. Shi, E. Sivonxay, T. K. Stenczel, C. Sutton, V. Svahn, T. D. Swinburne, J. Tilly, C. van der
+Oord, S. Vargas, E. Varga-Umbrich, T. Vegge, M. Vondrák, Y. Wang, W. C. Witt, T. Wolf, F. Zills and G. Csányi, J.
+Chem. Phys., 2025, 163, 184110, DOI: 10.1063/5.0297006.
+7 S. Batzner, A. Musaelian, L. Sun, M. Geiger, J. P. Mailoa, M. Kornbluth, N. Molinari, T. E. Smidt and B. Kozinsky,
+Nat. Commun., 2022, 13, 2453, DOI: 10.1038/s41467-022-29939-5.
+8 I. Batatia, D. P. Kovács, G. N. C. Simm, C. Ortner and G. Csányi, Advances in Neural Information Processing
+Systems, 2022, pp. 11423–11436, https://papers.nips.cc/paper_files/paper/2022/hash/4a36c3c51
+af11ed9f34615b81edb5bbc-Abstract-Conference.html, DOI: 10.52202/068431-0830.
+9 I. Batatia, S. Batzner, D. P. Kovács, A. Musaelian, G. N. C. Simm, R. Drautz, C. Ortner, B. Kozinsky and G. Csányi,
+Nat. Mach. Intell., 2025, 7, 56–67, DOI: 10.1038/s42256-024-00956-x.
+10 K. Han, H. Cong, B. Deng and A. Barati Farimani, Proceedings of the 43rd International Conference on Machine
+Learning, 2026, pp. 39672–39690, https://proceedings.mlr.press/v306/han26g.html.
+11 X. Lian and A. Pasquarello, J. Chem. Theory Comput., 2026, 22, 8730–8739, DOI: 10.1021/acs.jctc.6c00917.
+12 NVIDIA Corporation, cuEquivariance, https://github.com/NVIDIA/cuEquivariance, GitHub repository.
+Accessed 8 December 2026.
+13 Symmetrix developers, Symmetrix, https://github.com/wcwitt/symmetrix, GitHub repository. Accessed 8
+December 2026.
+14 L. Fu, Z. Feng, Y. Li, H. Du, X. He, J. Wu, K. Bao, Y. Zhang, Z. Deng, Z. Lu and B. Zhu, Train for Accuracy,
+Execute at Scale: Architecture-Preserving Inference for Equivariant Atomistic Foundation Models, arXiv preprint
+arXiv:2610.01036, 2026, DOI: 10.48550/arXiv.2610.01036.
+15 B. J. Morgan, hofmann, Version 0.21.1, Zenodo, 2026, Accessed 8 December 2026, DOI:
+10.5281/zenodo.22238713.
+16 R. Drautz, Phys. Rev. B, 2019, 99, 014104, DOI: 10.1103/PhysRevB.99.014104.
+12
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+17 G. Dusson, M. Bachmayr, G. Csányi, R. Drautz, S. Etter, C. van der Oord and C. Ortner, J. Comput. Phys., 2022,
+454, 110946, DOI: 10.1016/j.jcp.2022.110946.
+18 J. F. Ziegler, J. P. Biersack and U. Littmark, The Stopping and Range of Ions in Solids, Pergamon, New York, 1985,
+vol. 1.
+19 A. Paszke, S. Gross, F. Massa, A. Lerer, J. Bradbury, G. Chanan, T. Killeen, Z. Lin, N. Gimelshein, L. Antiga,
+A. Desmaison, A. Kopf, E. Yang, Z. DeVito, M. Raison, A. Tejani, S. Chilamkurthy, B. Steiner, L. Fang, J. Bai and
+S. Chintala, Advances in Neural Information Processing Systems, 2019, pp. 7994–8005, https://proceedings.
+neurips.cc/paper_files/paper/2019/hash/bdbca288fee7f92f2bfa9f7012727740-Abstract.html.
+20 M. Geiger and T. Smidt, e3nn: Euclidean Neural Networks, arXiv preprint arXiv:2207.09453, 2022, DOI:
+10.48550/arXiv.2207.09453.
+21 D. Lu, W. Jiang, Y. Chen, L. Zhang, W. Jia, H. Wang and M. Chen, J. Chem. Theory Comput., 2022, 18, 5559–5567,
+DOI: 10.1021/acs.jctc.2c00102.
+22 J. Yoo and S. Ju, Accelerating Equivariant Interatomic Potentials for Molecular Dynamics through Radial
+tabulation and Kernel Fusion, arXiv preprint arXiv:2611.31865, 2026, https://arxiv.org/abs/2611.31865.
+23 N. C. Holle, fastatomstruct 2.3.0: MACECalculator,
+https://ag-salinga.zivgitlabpages.uni-muenster.de/fastatomstruct/calculators/mace.html,
+2026, https://pypi.org/project/fastatomstruct/2.3.0/, Software documentation. Version 2.3.0
+released 19 November 2026. Accessed 8 December 2026.
+24 V. Bharadwaj, A. Glover, A. Buluç and J. Demmel, 2025 Proceedings of the Conference on Applied and
+Computational Discrete Algorithms (ACDA), 2025, pp. 32–46, DOI: 10.1137/1.9781611979084.3.
+25 S. Y. Lee, H. Kim, Y. Park, D. Jeong, S. Han, Y. Park and J. W. Lee, Proceedings of the 42nd International
+Conference on Machine Learning, 2025, pp. 33143–33156,
+https://proceedings.mlr.press/v267/lee25l.html.
+26 S. Luo, T. Chen and A. S. Krishnapriyan, The Twelfth International Conference on Learning Representations, 2024,
+pp. 5148–5183, https://proceedings.iclr.cc/paper_files/paper/2024/hash/6b61c278e483954fee
+502b49fe71cd14-Abstract-Conference.html.
+27 C. W. Tan, M. L. Descoteaux, M. Kotak, G. de Miranda Nascimento, S. R. Kavanagh, L. Zichi, M. Wang, A. Saluja,
+Y. R. Hu, T. Smidt, A. Johansson, W. C. Witt, B. Kozinsky and A. Musaelian, Digital Discovery, 2026, 5,
+1558–1567, DOI: 10.1039/D5DD00423C.
+28 Y. Lysogorskiy, C. van der Oord, A. Bochkarev, S. Menon, M. Rinaldi, T. Hammerschmidt, M. Mrovec,
+A. Thompson, G. Csányi, C. Ortner and R. Drautz, npj Comput. Mater., 2021, 7, 97, DOI:
+10.1038/s41524-021-00559-9.
+29 V. Chorošajev and C. Bény, Sobek: Streaming Equivariant Tensor Product Convolutions, arXiv preprint
+arXiv:2607.18074, 2026, DOI: 10.48550/arXiv.2607.18074.
+30 X. Liu, Y. Wang and L. Shen, Foundation-Model Supervision of Distilled Potentials for Million-Atom Molecular
+Dynamics, arXiv preprint arXiv:2610.23371, 2026, DOI: 10.48550/arXiv.2610.23371.
+31 T. Chen, B. Xu, C. Zhang and C. Guestrin, Training Deep Nets with Sublinear Memory Cost, arXiv preprint
+arXiv:1604.06174, 2016, DOI: 10.48550/arXiv.1604.06174.
+32 M. Rhu, N. Gimelshein, J. Clemons, A. Zulfiqar and S. W. Keckler, 2016 49th Annual IEEE/ACM International
+Symposium on Microarchitecture (MICRO), 2016, pp. 1–13, DOI: 10.1109/MICRO.2016.7783721.
+33 ACEsuit, MACE foundation models, https://github.com/ACEsuit/mace-foundations, GitHub repository.
+Accessed 8 December 2026.
+34 L. Barros-Luque, M. Shuaibi, X. Fu, B. M. Wood, M. Dzamba, M. Gao, A. Rizvi, M. Uyttendaele, C. L. Zitnick
+and Z. W. Ulissi, Nat. Comput. Sci., 2026, 6, 642–652, DOI: 10.1038/s43588-026-00996-w.
+35 A. H. Larsen, J. J. Mortensen, J. Blomqvist, I. E. Castelli, R. Christensen, M. Dułak, J. Friis, M. N. Groves,
+B. Hammer, C. Hargus, E. D. Hermes, P. C. Jennings, P. B. Jensen, J. Kermode, J. R. Kitchin, E. L. Kolsbjerg,
+J. Kubal, K. Kaasbjerg, S. Lysgaard, J. B. Maronsson, T. Maxson, T. Olsen, L. Pastewka, A. Peterson, C. Rostgaard,
+J. Schiøtz, O. Schütt, M. Strange, K. S. Thygesen, T. Vegge, L. Vilhelmsen, M. Walter, Z. Zeng and K. W. Jacobsen,
+J. Phys.: Condens. Matter, 2017, 29, 273002, DOI: 10.1088/1361-648X/aa680e.
+36 S. Grimme, J. Antony, S. Ehrlich and H. Krieg, J. Chem. Phys., 2010, 132, 154104, DOI: 10.1063/1.3382344.
+37 S. Grimme, S. Ehrlich and L. Goerigk, J. Comput. Chem., 2011, 32, 1456–1465, DOI: 10.1002/jcc.21759.
+13
+
+
+TurboMACE: fast and memory-efficient inference for MACE
+A PREPRINT
+38 E. Caldeweyher, S. Ehlert, A. Hansen, H. Neugebauer, S. Spicher, C. Bannwarth and S. Grimme, J. Chem. Phys.,
+2019, 150, 154122, DOI: 10.1063/1.5090222.
+39 E. Caldeweyher, J.-M. Mewes, S. Ehlert and S. Grimme, Phys. Chem. Chem. Phys., 2020, 22, 8499–8512, DOI:
+10.1039/D0CP00502A.
+40 O. Cohen, J. Riebesell, R. Goodall, A. Kolluru, S. Falletta, J. Krause, J. Colindres, G. Ceder and A. S. Gangan, AI
+for Science, 2025, 1, 025003, DOI: 10.1088/3050-287X/ae1799.
+41 J. Nocedal, Math. Comput., 1980, 35, 773–782, DOI: 10.1090/s0025-5718-1980-0572855-7.
+42 D. C. Liu and J. Nocedal, Math. Program., 1989, 45, 503–528, DOI: 10.1007/BF01589116.
+43 C. G. Broyden, J. Inst. Math. Its Appl., 1970, 6, 222–231, DOI: 10.1093/imamat/6.3.222.
+44 R. Fletcher, Comput. J., 1970, 13, 317–322, DOI: 10.1093/comjnl/13.3.317.
+45 D. Goldfarb, Math. Comput., 1970, 24, 23–26, DOI: 10.1090/s0025-5718-1970-0258249-6.
+46 D. F. Shanno, Math. Comput., 1970, 24, 647–656, DOI: 10.1090/s0025-5718-1970-0274029-x.
+47 D. Chandler and P. G. Wolynes, J. Chem. Phys., 1981, 74, 4078–4095, DOI: 10.1063/1.441588.
+48 M. Parrinello and A. Rahman, J. Chem. Phys., 1984, 80, 860–867, DOI: 10.1063/1.446740.
+49 M. Ceriotti, J. More and D. E. Manolopoulos, Comput. Phys. Commun., 2014, 185, 1019–1026, DOI:
+10.1016/j.cpc.2013.10.027.
+50 Y. Litman, V. Kapil, Y. M. Y. Feldman, D. Tisi, T. Beguši´c, K. Fidanyan, G. Fraux, J. Higer, M. Kellner, T. E. Li,
+E. S. Pós, E. Stocco, G. Trenins, B. Hirshberg, M. Rossi and M. Ceriotti, J. Chem. Phys., 2024, 161, 062504, DOI:
+10.1063/5.0215869.
+51 T. E. Markland and D. E. Manolopoulos, J. Chem. Phys., 2008, 129, 024105, DOI: 10.1063/1.2953308.
+52 T. M. Yamamoto, J. Chem. Phys., 2005, 123, 104101, DOI: 10.1063/1.2013257.
+53 A. P. Thompson, H. M. Aktulga, R. Berger, D. S. Bolintineanu, W. M. Brown, P. S. Crozier, P. J. in ’t Veld,
+A. Kohlmeyer, S. G. Moore, T. D. Nguyen, R. Shan, M. J. Stevens, J. Tranchida, C. Trott and S. J. Plimpton,
+Comput. Phys. Commun., 2022, 271, 108171, DOI: 10.1016/j.cpc.2021.108171.
+54 LAMMPS developers, pair_style mliap command, https://docs.lammps.org/pair_mliap.html,
+Documentation. Accessed 8 December 2026.
+55 ACEsuit, MACE in LAMMPS with ML-IAP,
+https://mace-docs.readthedocs.io/en/latest/guide/lammps_mliap.html, Accessed 9 December
+2026.
+56 K. Han, B. Deng, A. Barati Farimani and G. Ceder, The Fourteenth International Conference on Learning
+Representations, 2026, https://proceedings.iclr.cc/paper_files/paper/2026/file/4fabfb6a9079
+e58fc9ebef209fbc3047-Paper-Conference.pdf, DistMLIP: A Distributed Inference Platform for Machine
+Learning Interatomic Potentials.
+57 Y. Park, J. Kim, S. Hwang and S. Han, J. Chem. Theory Comput., 2024, 20, 4857–4868, DOI:
+10.1021/acs.jctc.4c00190.
+58 J. Xia and B. Jiang, JACS Au, 2026, 6, 3239–3248, DOI: 10.1021/jacsau.6c00210.
+59 J. D. Morrow, J. L. A. Gardner and V. L. Deringer, J. Chem. Phys., 2023, 158, 121501, DOI: 10.1063/5.0139611.
+60 X. Fu, B. M. Wood, L. Barroso-Luque, D. S. Levine, M. Gao, M. Dzamba and C. L. Zitnick, Proceedings of the
+42nd International Conference on Machine Learning, 2025, pp. 17875–17893,
+https://proceedings.mlr.press/v267/fu25h.html.
+14
+
+
+Supporting Information
+TurboMACE: Fast and Memory-Efficient Inference for MACE
+Interatomic Potentials
+Oskar G. Soulas∗,
+Louie Slocombe,
+George E. H. Smith,
+David O. Scanlon
+School of Chemistry, University of Birmingham,
+Birmingham B15 2TT, United Kingdom
+∗Corresponding author: ogs353@bham.ac.uk
+Contents
+S1
+Timing a force evaluation
+S1
+S2
+Single-GPU capacity and memory
+S2
+S3
+Accuracy against the reference checkpoints
+S3
+S4
+Interaction equations and kernel timings
+S4
+S5
+Models, devices, and interfaces
+S5
+S6
+Simulation benchmarks
+S6
+References
+S8
+S1
+Timing a force evaluation
+With the neighbour graph already built, we timed only the evaluation of energy, forces, and stress. The complete
+calculator call also includes neighbour construction and input and output transfers. A molecular dynamics (MD) step
+adds integration and neighbour-list updates. Table S1 compares all three timings at the same system size.
+S1.1
+Single-cell timings and force checks
+We used MACE-OMAT-0 medium1 on cubic SrTiO3 (a = 3.905 Å, five atoms per unit cell). For single force calls, we
+displaced atoms from their ideal sites with Gaussian noise (standard deviation 0.02 Å, seed 1). The LAMMPS2 runs
+started from the ideal crystal with velocities drawn at 300 K. All three timing comparisons used float32 on an NVIDIA
+A100-SXM4-80GB.
+Table S1: Median timings at 40,000 atoms. We interleaved the engines within each round. The prepared-graph runs
+spanned six jobs on three nodes. The calculator and LAMMPS loop measurements each came from one job. Both
+Symmetrix-XL 0.2.0 comparisons use the capacity profile, the faster profile at this size.
+Work timed
+Comparator
+Rounds
+TurboMACE
+Comparator
+Ratio
+Prepared graph
+mace-torch + cuEquivariance 3
+21
+73.10 ms
+436.6 ms
+5.97×
+Native call / ASE calculator
+Symmetrix-XL
+3
+78.22 ms
+157.6 ms
+2.01×
+100-step LAMMPS loop
+Symmetrix-XL
+6
+7.872 s
+15.295 s
+1.94×
+We used CUDA events to time calls on prepared graphs. For wall-clock timings of native and Atomic Simulation
+Environment (ASE)4 calculator calls, we synchronised the device before and after each call. LAMMPS loop timings
+began after setup. Timing both engines through ASE gave 76.39 ms for TurboMACE and 157.60 ms for Symmetrix-XL
+at 40,000 atoms. Section S6.2 gives the trajectory checks.
+The size sweeps report median times after warm-up. The protocol used three warm-up calls and one pilot before
+15–50 timed calls. For sizes repeated across processes, the archive gives the median of the process medians, the full
+range of timed calls, and the total sample count. Throughput counts all atoms in a call and uses the unrounded timing.
+The accompanying single-cell and batch records give all sizes, failures, and contributing runs (T1 and B1).
+S1
+
+
+TurboMACE
+Supporting Information
+For routine checks against float64 mace-torch, a timing passed if the errors in total energy per atom, force
+components, and stress components all met their limits. The float32 limits were 10−3 eV/atom, 5×10−3 eV/Å, and
+5×10−4 eV/Å3, respectively. The float64 limit was 10−6 in each of these units. The reference generally covered single
+cells up to 3000 atoms. Table S2 gives the force errors at every checked size in the float64 calculator sweep.
+Table S2: Largest absolute force-component error (eV/Å) against float64 mace-torch in the float64 calculator sweep.
+The reference check used the first round.
+Atoms
+TurboMACE
+Symmetrix-XL capacity
+Symmetrix-XL speed
+40
+6.88×10−7
+4.22×10−5
+4.22×10−5
+135
+7.05×10−7
+4.16×10−5
+4.16×10−5
+320
+7.35×10−7
+4.20×10−5
+4.20×10−5
+1080
+7.85×10−7
+4.52×10−5
+4.52×10−5
+At 40,000 atoms, we checked two configurations separately against CPU float64 mace-torch. On an A100 40 GB,
+the float32 TurboMACE prepared-graph call gave a maximum force-component error of 5.3×10−6 eV/Å on the starting
+cell and 5.5×10−6 eV/Å after neighbour-list rebuilds. The largest absolute differences in energy per atom and stress
+were 0.0009 meV/atom and 5×10−6 GPa. Float32 mace-torch with cuEquivariance differed from the same reference
+by up to 1.9×10−4 eV/Å and 0.5 meV/atom.
+For water with MACE-MPA-0 medium1;5, float32 TurboMACE reached 447,000 and 445,000 atom-steps/s on
+prepared graphs of 192,000 and 648,000 atoms, respectively. The water molecules occupied a grid with 3.1 Å spacing,
+random rotations, and 0.02 Å displacements. Table S3 gives the separate startup cost for SrTiO3.
+Table S3: Seconds to load the model and complete its first evaluation at 40,000 atoms on one A100 80 GB. We measured
+each entry once in a fresh process with an empty (cold) or populated (warm) kernel cache in job 63953229.
+Float32
+Float64
+Engine
+Cold
+Warm
+Cold
+Warm
+TurboMACE
+1.48
+0.40
+1.92
+0.44
+Symmetrix-XL 0.2.0, capacity profile
+5.29
+2.69
+6.29
+3.71
+S1.2
+Independent structures in a batch
+Each batch contained 1, 8, 64, 256, or 1024 independent SrTiO3 cells of 60 or 180 atoms (2×2×3 or 3×3×4 unit
+cells). Cell i used displacement seed 1 +i, starting at i = 0. For the 60-atom cell, one float32 TurboMACE call on
+a prepared graph took 0.556 ms. A batch of 64 took 8.253 ms in total. Throughput rose from 108,000 to 465,000
+atom-steps/s.
+Most multi-structure timings lack independent reference forces. In separate tests on a 40 GB A100, we checked
+every cell against float64 mace-torch in batches of 64 for both cell sizes. The largest errors were 4.1×10−6 eV/Å in
+force, 1.1×10−3 meV/atom in energy, and 8.6×10−6 GPa in stress.
+S2
+Single-GPU capacity and memory
+We defined capacity as the largest SrTiO3 cell to complete three consecutive energy, force, and stress evaluations on
+one A100 80 GB. The calculator probes perturbed the coordinates between calls. The tiled Symmetrix-XL LAMMPS
+probes evaluated the initial ideal cell and two MD steps with energy and pressure output at each step. The search
+tolerances were 3% for TurboMACE and 5% for the comparators. Table S4 reports the largest cell that passed each test.
+Section S6.1 gives the lengths of the sustained trajectories.
+At the float32 TurboMACE limit, the third call took 118.974 s. The next cell (26,187,875 atoms) exhausted device
+memory. Peak device usage was 52 kB/atom at the untiled limit and 3.3 kB/atom at the tiled limit, with a further
+2.56 kB/atom on the host for tiled inputs. These values depend on the chosen schedule. At moderate sizes (1080 to
+196,520 atoms), where the engine could retain edge gradients, the fitted device-memory slope was 221 kB/atom.
+For tiled Symmetrix-XL, we enabled fixed-workspace tiling in the capacity profile. The next larger cubic LAMMPS
+cells (9,079,240 atoms in float32 and 5,624,320 in float64) failed to allocate a Kokkos communication buffer. Through
+ASE, every larger float32 cell tested aborted with a CUDA illegal-address error, beginning at 4,286,875 atoms with
+36.3 GB in use. Fu and co-workers reported 11,240,455 atoms with an initial evaluation and one timed step.7 Our
+LAMMPS installation also reached 8,857,805 atoms under that protocol. In a separate test, mace-million8 completed
+five steps with 4,423,680 atoms and exhausted device memory at 5,306,040.
+S2
+
+
+TurboMACE
+Supporting Information
+Table S4: Largest cells to complete three consecutive calls with MACE-OMAT-0 medium. Memory is peak device
+usage in decimal GB, including runtime allocations. For LAMMPS we report sampled peaks. The tiled TurboMACE
+runs also used 65.89 GB (float32) and 66.79 GB (float64) of pinned host memory for layer inputs. The tiled ASE search
+covered float32 only.
+Float32
+Float64
+Engine and configuration
+Atoms
+Device GB
+Atoms
+Device GB
+TurboMACE, tiled with host offload
+25,738,940
+84.23
+13,045,140
+83.90
+TurboMACE, untiled
+1,595,280
+82.48
+847,000
+83.04
+Symmetrix-XL 0.2.0, tiled LAMMPS
+8,857,805
+83.79
+5,463,635
+83.96
+Symmetrix-XL 0.2.0, tiled ASE
+4,152,920
+34.78
+—
+—
+Symmetrix-XL 0.2.0, untiled ASE, speed
+1,352,000
+83.32
+541,440
+84.34
+Symmetrix-XL 0.2.0, untiled ASE, capacity
+1,080,000
+84.57
+445,500
+84.56
+mace-torch + cuEquivariance
+60,835
+83.63
+29,160
+80.42
+mace-torch + OpenEquivariance 6
+34,295
+82.80
+16,875
+81.45
+S2.1
+Where tiling saves memory
+Table S5: Internal GPU storage for a 135,000-atom SrTiO3 cell on an A100 at successive stages of development. Each
+measurement used single-precision MACE-OMAT-0 medium for energy, forces, and stress. Fixed process allocations
+are excluded.
+Execution stage
+kB per atom
+Keep all intermediate values and gradients
+219
+Reuse storage after the last read of each atomic feature or gradient
+85
+Allocate the shared buffer to the exact size required
+72
+Tile the receivers and evaluate each readout in the layer that supplies it
+16.0
+Compute edge geometry and accumulate forces and virials per tile
+11.2
+Compact the neighbour and sender lists and reuse the tile workspace
+8.3
+For a fixed cell size, smaller tiles increased the time per call. On a 400,000-atom cell, a float32 call took 1.02 s
+untiled. With roughly 32,000 rows per tile, the call took 1.35 s when the engine retained intermediate values and 1.73 s
+when it recomputed them. Reducing the tile to about 1000 rows with recomputation raised the time to 2.35 s.
+S3
+Accuracy against the reference checkpoints
+S3.1
+Trained checkpoints on CPU and CUDA
+Every force component met its tolerance across 80 tests of MACE-MP-0 medium5 and MACE-OMAT-0 medium.
+Energy and stress were more sensitive to the radial approximation and the device (Table S6). Each checkpoint used its
+default head. The test set comprised strained SrTiO3 (135 atoms), rutile TiO2 (72), a non-periodic cluster (40), a short
+triclinic cell (5), and an isolated O atom. We tested each geometry on an Intel Ice Lake CPU and a 40 GB A100 in both
+precisions with direct and tabulated radial functions. The spline tests required the tables to fit in memory at a tolerance
+of 10−7. We used CPU float64 mace-torch as the reference and checked stress for the three fully periodic cells.
+Table S6: Absolute error limits and number of geometries meeting every applicable limit (out of five). E is the
+total-energy error per atom (eV/atom), NE the largest atomic-energy error (eV), and F and S the largest force and stress
+component errors (eV/Å and eV/Å3). Each pair lists the number of passing geometries for MP-0, then OMAT-0.
+Error limit
+Geometries passing
+Mode
+E
+NE
+F
+S
+CPU
+A100
+Float64 direct
+10−10
+5×10−9
+10−9
+10−10
+5 / 5
+5 / 5
+Float64 spline
+5×10−10
+5×10−9
+10−6
+10−8
+3 / 2
+3 / 2
+Float32 direct
+5×10−7
+10−5
+10−5
+5×10−8
+2 / 2
+2 / 2
+Float32 spline
+5×10−7
+10−5
+10−5
+5×10−8
+2 / 3
+5 / 5
+S3
+
+
+TurboMACE
+Supporting Information
+Direct float64 evaluation passed on every geometry. With float64 splines, the same five model–geometry combina-
+tions exceeded a limit on both devices. For MP-0, the exceptions were atomic energy on strained SrTiO3 (5.13×10−9 eV)
+and stress in the short cell (1.76×10−8 eV/Å3). For OMAT-0, total energy exceeded its limit on strained SrTiO3, rutile,
+and the short cell, reaching 1.14×10−9 eV/atom on rutile. The largest float64 spline force error was 8.8×10−7 eV/Å.
+All six float32 failures on CUDA involved stress on periodic geometries with direct radial evaluation. The largest
+stress error was 9.88×10−8 eV/Å3 with direct radials and 2.8×10−8 eV/Å3 with splines. Eleven float32 CPU cases
+exceeded an energy or stress limit. The largest energy error was 8.19×10−7 eV/atom for isolated O with MP-0. The
+qualification records include the arrays and the hashes for the geometries and checkpoints.
+S3.2
+Earlier comparisons by checkpoint
+The earlier OFF23 and OMAT-0 comparisons are recorded in docs/workflow/accuracy.md at 9bd35151. The
+OFF23 tests covered a water box, periodic organic structures, and a non-periodic cluster. The OMAT-0 tests covered
+displaced and strained SrTiO3, rutile, and a cluster. Table S7 shows how enabling the global TensorFloat-32 (TF32)
+option changed errors for each checkpoint.
+Table S7: Maximum absolute errors against float64 mace-torch. Units are as in Table S6. The float64 spline tolerance
+was 10−7. Float64 CPU and CUDA results agreed to the digits shown. Single-precision values are for CUDA on an
+A100. Dashes denote unreported values.
+Model
+Mode
+E
+NE
+F
+S
+OFF23 small
+Float64 spline
+1.7×10−11
+8.0×10−10
+2.6×10−7
+1.2×10−9
+OFF23 medium
+Float64 spline
+4.4×10−12
+4.4×10−10
+1.8×10−7
+5.4×10−10
+OMAT-0 medium
+Float64 spline
+9.2×10−11
+5.5×10−10
+1.7×10−7
+1.8×10−9
+MPA-0 medium
+Float64
+1.3×10−10
+—
+1.4×10−7
+—
+OFF23 small
+Float32
+4.8×10−8
+1.9×10−6
+2.1×10−6
+2.4×10−9
+OFF23 medium
+Float32
+8.7×10−8
+1.2×10−6
+1.7×10−6
+2.2×10−9
+OMAT-0 medium
+Float32
+1.1×10−7
+1.8×10−6
+2.8×10−6
+1.0×10−8
+MPA-0 medium
+Float32
+4.2×10−8
+—
+2.4×10−6
+—
+OFF23 small
+Float32 + TF32
+8.0×10−5
+1.6×10−3
+3.2×10−3
+2.3×10−6
+OFF23 medium
+Float32 + TF32
+6.9×10−5
+9.2×10−4
+2.4×10−3
+3.3×10−6
+OMAT-0 medium
+Float32 + TF32
+4.6×10−4
+2.1×10−3
+3.3×10−3
+3.6×10−5
+S4
+Interaction equations and kernel timings
+S4.1
+Energy and forces in a residual interaction block
+In MACE,9 the features h(t)
+i
+of atom i at layer t transform as irreducible representations of O(3). The medium
+checkpoints examined here use 128 scalar and 128 vector channels. For each receiver i, the interaction gathers messages
+from neighbours j within the cutoff into a one-particle basis
+A(t)
+i,kl3m3
+= ∑
+l1m1,l2m2
+Cl3m3
+l1m1,l2m2 ∑
+j∈N (i)
+R(t)
+kl1l2l3
+(ri j)Y m1
+l1
+(ˆri j)∑
+˜k
+W (t)
+k˜kl2
+h(t)
+j,˜kl2m2
+,
+(S1)
+where C denotes Clebsch–Gordan coefficients, Y real spherical harmonics of the edge direction, and W a learned
+channel map. The radial network takes a basis expansion of the distance ri j and supplies a weight R(t) for each channel
+and coupling path. The symmetric contraction at the receiver forms products of degree ν,
+B(t)
+i,ηνkLM = ∑
+lm
+C LM
+ην,lm
+ν
+∏
+ξ=1
+A(t)
+i,klξ mξ
+,
+(S2)
+with fixed generalised Clebsch–Gordan coefficients C . The medium checkpoints considered here use terms up to
+correlation order three. With species-dependent weights, the message m(t)
+i
+= ∑ν,ην W (t)
+ην,ziB(t)
+i,ην updates the features
+through
+h(t+1)
+i
+= U(t)
+(︂
+m(t)
+i
+)︂
++W (t)
+res h(t)
+i
+(S3)
+Layer readouts give Ei = ∑t Rt(h(t)
+i ), with a per-element scale and shift. Checkpoints that enable pair repulsion add a
+Ziegler–Biersack–Littmark term.10 Position derivatives of the total energy give forces Fi = −∇iE, and strain derivatives
+give the virial and stress.
+S4
+
+
+TurboMACE
+Supporting Information
+S4.2
+Radial interpolation and its limits
+For a fixed element pair, each tabulated radial weight depends only on distance. A cubic Hermite polynomial on each
+interval matches the values R(ri),R(ri+1) and slopes R′(ri),R′(ri+1) at its endpoints. Forward-mode differentiation of
+the radial network supplies the slopes. The force calculation differentiates the same polynomial used for the energy.
+Attention blocks whose weights depend on evolving atomic features require direct evaluation.
+The builder divides [0.4Å,rmax] into 128 segments. Within each segment, it selects the coarsest candidate grid that
+meets the tolerance for both values and slopes in every column. It checks the quarter points and midpoint of each
+interval and normalises errors by the corresponding column maximum over the radial range. The tolerance applies at
+those sample points. The force checks in Section S3.1 measure how interpolation propagates through the whole model.
+At a tolerance of 10−7, tabulation reduced the 1080-atom SrTiO3 float32 call from 6.11 to 3.01 ms (three rounds
+of 50 calls on prepared graphs, A100 80 GB). In an earlier eight-element perovskite test, the float32 tables required
+5227 MiB at that tolerance, exceeding the 4 GiB budget and triggering direct evaluation. At 10−5, the tables fitted within
+the budget. The call time fell from 13.76 to 6.80 ms, with a maximum force difference of 1.48×10−5 eV/Å from native
+float64 direct evaluation. The eight-element study predates the three-element repeat. Its build revision was not recorded.
+S4.3
+Kernel timings by architecture
+Kernel changes had their largest effect when the corresponding operator dominated the force call. Following a branch
+of the symmetric contraction to completion reduced the float64 call time from 52.4 to 11.5 ms for the 2560-atom model
+of correlation order four. For the density block in MACE-MPA-0, fusing the density sum changed the float32 call from
+4.19 to 4.13 ms. Both comparisons timed complete energy, force, and stress calls, alternating the baseline and modified
+builds on a reserved A100 80 GB. On 16 pinned Ice Lake cores, storing exact radial weights once per edge reduced a
+float32 MACE-OMAT-0 call on 320 atoms from 1530 to 55.8 ms.
+S4.4
+CPU throughput
+On 16 pinned Ice Lake cores, we compared both engines through ASE using MACE-OMAT-0 medium and 15 calls per
+size and precision. For 10,000 atoms, median float32 times were 523 ms for TurboMACE and 563 ms for Symmetrix-XL
+0.1.1 (capacity profile). In float64, the times were 958 and 1154 ms. At 40 atoms, Symmetrix-XL was faster in both
+precisions.
+S5
+Models, devices, and interfaces
+Table S8: Workflows in the source at 492422ab. Host denotes CPU execution for a GPU model. MPI denotes the
+Message Passing Interface. A dash marks an unavailable or inapplicable path.
+Calculation
+CPU
+NVIDIA CUDA
+Apple Metal
+Local network, exact or tabulated radi-
+als
+float32/64
+float32/64
+float32
+Polar network
+Yes
+Yes
+Host polar terms
+D3(BJ) 11;12, D4 13;14 corrections
+Yes
+Device
+Host
+Sum of potentials, fixed-charge solver
+Yes
+Single device
+—
+ASE and position autograd
+Yes
+Yes
+Yes
+TorchSim
+Yes
+Yes
+Yes
+Classical MD, relaxation
+Yes
+Yes
+Host or device state
+Path-integral MD
+Yes
+Yes
+Host state
+Vibrations, phonons
+Yes
+Yes
+Yes
+Independent GPU batches
+—
+Yes
+—
+Python spatial domains
+—
+Fully periodic
+—
+LAMMPS pair style
+Yes
+Yes, also Kokkos
+One MPI rank
+Table S8 lists the device requirements for each workflow. The audited exporter wrote one output head per file.
+Revision 70e53218 added multiple heads in one file for MACE and ScaleShiftMACE. CPU and CUDA float32 local
+networks retain double precision for edge geometry, spherical harmonics, and final energy, force, and virial sums. The
+native path-integral driver requires a non-polar model, unconstrained atoms, and fixed cell vectors in an isolated or fully
+periodic system. Integrators, optimisers, and interface settings are listed in reproducibility/engine-workflows
+.md.
+S5
+
+
+TurboMACE
+Supporting Information
+S5.1
+Exporter coverage
+Across 24 architectures with random weights, the PyTorch15 evaluation of the exported operations agreed with
+mace-torch to a relative error of about 10−15. The tests included residual, density-normalised, non-linear, attention,
+and agnostic blocks, one- and three-layer networks, correlation orders two to four, and scalar and higher-angular-order
+features. We also varied radial bases and distance transforms, multi-head readouts, and charge and spin embeddings
+across the test set. For the trained MP-0 and OMAT-0 checkpoints in Section S3.1, the PyTorch export agreed with the
+reference to within 2×10−14 in each reported quantity.
+S5.2
+Agreement across execution paths
+On a 134-atom synthetic batch, building the neighbour graph on the GPU, regenerating edges, or toggling CUDA graph
+replay produced outputs bitwise identical to those of the respective controls. Receiver tiling changed the reduction order.
+Relative to the default untiled path, the largest relative force differences were 1.2×10−15 in float64 and 5.2×10−7 in
+float32. Splines used tolerances of 10−10 and 10−7, respectively. In the separate comparison of two- and eight-rank
+domain decomposition with whole-cell mace-torch, the maximum relative force differences were 4.0×10−10 (float64)
+and 7.3×10−7 (float32).
+S6
+Simulation benchmarks
+S6.1
+Energy conservation and trajectory length
+Three 135-atom SrTiO3 replicas started at 300 K and ran for 30 ps at constant particle number, volume, and total
+energy (NVE), with a 1 fs step. With float32 MACE-OMAT-0 medium on an A100, the energy drift was at most 2×
+10−5 meV/atom/ps when selected linear layers used three TF32 products (TM_LIN_TC=1), and 1×10−5 meV/atom/ps for
+the cuBLAS float32 control (TM_LIN_TC=0). The standard deviation of the conserved energy was about 0.002 meV/atom
+for both. This test applies to the selected linear layers. Long-trajectory drift with global TF32 enabled remains
+unmeasured.
+At 19,721,560 atoms, two consecutive constant-temperature runs in one process each completed 100 steps on one
+GPU. They took 6498 and 6426 s and rebuilt the neighbour list nine and eight times, respectively. At 25,738,940 atoms,
+the test covered three force calls. Independent float64 mace-torch checks extend to 40,000 atoms. A separate internal
+check replicated a 135-atom cell to 1.08–25 million atoms, preserving each atom’s environment. The largest float32
+force-component differences from the parent cell stayed near 4×10−6 eV/Å.
+S6.2
+LAMMPS throughput and force agreement
+For the 40,000-atom timing in Table S1, each engine ran six interleaved 100-step NVE loops with a 0.5 Å neighbour
+skin. Half-second memory samples gave peaks of 13.55–13.64 GB for TurboMACE, 3.92 GB for the Symmetrix-XL
+capacity profile, and 3.59 GB for its speed profile. The speed profile took 17.780 s per loop. In the preceding three-run
+comparison at 975,560 atoms, median throughput over 20-step loops was 518,000 atom-steps/s for TurboMACE and
+254,000 for Symmetrix-XL. In its patched LAMMPS environment, mace-million reached 99,000 atom-steps/s at
+40,000 atoms (three runs) and 114,000 at 975,560 (one run). The untuned ML-IAP interface16;17 with mace-torch
+exhausted memory at 40,000 atoms on an A100 80 GB.
+On the randomly displaced 40,000-atom starting structure, maximum force-component errors against CPU float64
+mace-torch were 4.8 × 10−6 eV/Å for float32 TurboMACE and 4.9 × 10−5 eV/Å for float32 Symmetrix-XL. For
+snapshots after rebuilds and at steps 100 and 500, the reference was float64 TurboMACE. Maximum errors were then at
+most 6.2×10−6 eV/Å for float32 TurboMACE and 5.4–6.1×10−5 eV/Å for float32 Symmetrix-XL. Over 500 NVE
+steps of 1 fs, both engines in both precisions recorded 26 rebuilds from displaced positions and 23 from ideal positions,
+with no dangerous builds. The maximum total-energy excursion was 2.2×10−5 eV/atom from the displaced start and
+3.6×10−5 eV/atom from the ideal one.
+S6.3
+One trajectory across GPU nodes
+On Sulis, each GPU owned one spatial domain of a fully periodic SrTiO3 cell. Each node held three PCIe-connected
+A100 40 GB GPUs. NCCL exchanged boundary features and gradients over PCIe or 100 Gb/s InfiniBand while
+the GPUs computed interior interactions. GPU remote direct memory access was disabled. All runs used float32
+MACE-OMAT-0 medium, initial displacements of 0.02 Å, a 2 fs Langevin step, and a 0.5 Å neighbour skin.
+We measured the elapsed time from step 10 to the last logged step, including neighbour-list rebuilds. Table S9 gives
+the endpoints of each series. The 2,026,120-atom curve used one run each on 1, 3, 6, and 9 GPUs and two each on 12,
+18, 24, and 30. The other curves used three runs per point, except at 6,655,000 atoms on 24 GPUs (two). The larger
+fixed cells recomputed layer outputs in 32,768-row tiles. The million-atoms-per-GPU series retained tile outputs. The
+smaller cells ran untiled.
+S6
+
+
+TurboMACE
+Supporting Information
+Table S9: Mean Langevin step time on Sulis. Efficiency is throughput per GPU relative to one GPU, using the actual
+atom count at each endpoint. The first three rows keep the cell fixed. The last two increase its size with GPU count.
+Cell size
+Timed steps
+1 GPU (ms)
+30 GPUs (ms)
+Efficiency
+344,605 atoms
+30
+753.4
+54.7
+45.9%
+2,026,120 atoms
+10
+7170
+264.3
+90.4%
+6,655,000 atoms
+20–30a
+23,958
+809.1
+98.7%
+∼170,000 atoms/GPU
+30
+355.6
+434.1
+85.9%
+∼1 million atoms/GPU
+30
+2661
+3141
+87.3%
+a20 steps on one to three GPUs, 30 steps at higher counts.
+With 344,605 atoms on 30 GPUs, waiting for boundary data took 16.5 ms of the 54.7 ms step. In separate capacity
+probes, every rank had to initialise and complete two MD steps. On 30 GPUs, the largest cells to complete both steps
+contained 12.03 million atoms untiled, 179.69 million with tiled recomputation, and 270.05 million with host offload.
+The next larger cells tested failed at 13.43, 201.77, and 292.06 million atoms, respectively. The Sulis archive gives
+individual step timings and build settings for each GPU count.
+S6.4
+Relaxing a batch of candidate structures
+To isolate the effect of the relaxation driver, we held the force engine fixed. The batch contained 256 strained and
+displaced cells of NaCl, Si, Cu, MgO, and fluorite TiO2 (2–24 atoms per cell, 1886 atoms in total). Strains and
+atomic displacements were drawn with standard deviations of 0.03 and 0.08 Å, respectively (seed 0). Both float64
+limited-memory BFGS (L-BFGS) drivers18;19 reached the force threshold of fmax = 0.01 eV/Å for every variable-cell
+relaxation within 1500 steps. The matched TorchSim20 settings used the native driver’s step limit (0.2 Å), history length
+(20), and initial curvature (70). TorchSim checked convergence every five steps.
+Table S10: Seconds to set up and relax all 256 cells with TurboMACE on one A100 40 GB. Warm times are medians of
+alternating runs (five native, two per TorchSim 0.5.2 setting). We timed the automatic batch-size probe once.
+Driver
+Load
+First call
+Warm-up
+Probe
+Setup
+Warm
+turbomace.relax
+1.31
+0.06
+0.88
+–
+2.25
+0.68
+TorchSim, default, auto batch
+0.37
+0.60
+0.99
+161.9
+163.9
+4.41
+TorchSim, matched, auto batch
+0.37
+0.60
+0.99
+161.9
+163.9
+3.95
+TorchSim, matched, one batch
+0.37
+0.60
+0.99
+–
+2.0
+3.61
+On independent rescoring with float64 mace-torch, the lowest energies from the two drivers agreed within
+0.01 meV/atom for each composition. With TorchSim’s default settings, eight pairs of TiO2 endpoints differed by more
+than 1 meV/atom (maximum 74 meV/atom). Matching the optimiser settings reduced the count to four (maximum
+72 meV/atom).
+S6.5
+Ranking ZnS polymorphs
+To isolate the effect of the force engine, we held the optimiser fixed. ASE 3.29.0 generated primitive zincblende
+(a = 5.42 Å), wurtzite (a = 3.82, c = 6.25 Å), and rocksalt (a = 5.10 Å) cells. Both engines started from identical
+random displacements (0.02 Å, seed 174) and used float64 MACE-OMAT-0 medium. ASE’s Broyden–Fletcher–
+Goldfarb–Shanno (BFGS) optimiser21–24 with FrechetCellFilter25 relaxed all cell and atomic degrees of freedom
+at zero external pressure to a maximum generalised force of 0.001 eV/Å. TurboMACE used Zn and S radial tables at
+10−7.
+Table S11: ZnS endpoints rescored with an independent float64 mace-torch calculator. Column headings identify the
+engine used during relaxation. Both energy columns use the reference-relaxed zincblende structure as zero. The largest
+atomic force norm on rescoring was below 5.7×10−4 eV/Å.
+BFGS steps
+∆E (meV/atom)
+Start
+mace-torch
+TurboMACE
+mace-torch
+TurboMACE
+Zincblende
+11
+11
+0.00
+0.00
+Wurtzite
+26
+26
+2.60
+2.60
+Rocksalt
+11
+11
+296.32
+296.32
+S7
+
+
+TurboMACE
+Supporting Information
+S6.6
+Bead batching in water
+The bead-batching benchmark held the water model fixed and changed how the driver requested forces. i-PI 3.3.126;27
+sent each bead to a socket client. The native driver evaluated the beads together. On the same GPU, batching gave 14.5×
+the rate of the fastest i-PI configuration tested for a single trajectory (Table S12). We initialised the water molecules on
+a grid at a density of 1 g/cm3 and used a local path-integral Langevin thermostat (PILE-L)28 with a 100 fs centroid time
+constant.
+Table S12: Path-integral force throughput for 32 water molecules (96 atoms) in a periodic box with 32 beads.
+Both drivers used MACE-OFF23 small in float64 on one A100 80 GB PCIe GPU and ran 400 steps of 0.25 fs
+with PILE-L at 300 K from a grid-initialised box. i-PI requested forces for each bead from a socket client. The
+native driver evaluated all beads of all walkers in one batched call. Rates are in bead evaluations per second. The
+eight-walker row gives aggregate throughput. Each other row gives the throughput for one trajectory.
+Forces
+Walkers
+Rate
+Rate calculation
+i-PI 3.3.1, 1 TurboMACE CUDA client
+1
+394
+12,832 requests / 32.6 s (longest client)
+i-PI 3.3.1, 4 TurboMACE CUDA clients
+1
+439
+12,832 requests / 29.2 s (longest client)
+i-PI 3.3.1, 4 TurboMACE CPU clients, 2
+threads each
+1
+224
+12,832 requests / 57.2 s (longest client)
+Native driver, CUDA
+1
+6,364
+1 × 32 × 400 / 2.011 s (fastest of 3)
+Native driver, CUDA
+8
+8,563
+8 × 32 × 400 / 11.958 s (fastest of 3)
+S6.7
+Contracting the dispersion correction in water
+In a second water test, we evaluated MACE-OFF23 small29 on all 32 beads. We evaluated the added D3 dispersion
+correction with Becke–Johnson damping and PBE parameters11;12 on configurations reconstructed from the lowest-
+frequency ring-polymer modes.30 The checkpoint was trained on dispersion-inclusive reference data, so adding D3 can
+count dispersion twice. The reference for contraction error is full-bead evaluation of this composite potential.
+Timing and equilibrium sampling used separate runs (Table S13). We paired walkers by identifier, random
+stream, and initial box. Evaluating D3 on four beads increased the centroid-virial estimate31 of the kinetic energy by
+0.141±0.138 meV/molecule. The 95% interval for the potential-energy difference included zero, as did the intervals for
+differences in the O–O, O–H, and H–H radial distribution functions (RDFs) after correction for multiple comparisons
+across bins.
+Table S13: Contraction of D3(BJ)/PBE for 32 water molecules at 300 K. Eight walkers used float32 MACE-OFF23
+small on all 32 beads and a 2 Å dispersion skin. The two timings per entry are independent 400-step runs on
+an idle A100 40 GB. Each speed-up uses the full-D3 time in the same run. Equilibrium observables come from
+separate 2 ps trajectories after 2 ps of classical equilibration. The first 0.5 ps of each trajectory was discarded.
+Energy differences are paired means in meV/molecule with 95% t-interval half-widths over eight walkers. The
+8- and 1-bead configurations use later builds paired with the full-D3 reference. RDF counts are pointwise and
+Bonferroni-adjusted.
+D3 beads
+ms/step
+Speed-up
+∆V
+∆Kcv
+RDF bins
+32
+139.93 / 139.94
+1.00 / 1.00
+reference
+reference
+–
+16
+–
+–
+−1.31±1.75
++0.085±0.094
+7 / 0 of 102
+8
+–
+–
++1.17±2.13
++0.101±0.100
+18 / 0 of 103
+4
+38.10 / 37.96
+3.67 / 3.69
+−0.25±0.98
++0.141±0.138
+1 / 0 of 103
+1
+24.05 / 23.87
+5.82 / 5.86
++0.41±1.06
++0.257±0.213
+4 / 0 of 103
+S6.8
+Finite-displacement phonons
+Phonon frequencies depend on differences between forces at nearby displacements. A cubic Hermite interpolant has a
+continuous first derivative, but its second derivative can jump at a knot. We therefore compared two- and four-point
+finite differences with float64 direct radials as the reference, varying displacement, precision, radial settings, and
+supercell size for Si, MgO, and solid CO2. The CUDA series covered 0.02 to 0.00005 Å and included a 512-atom Si
+cell. ASE supplied the mass weighting, eigendecomposition, and periodic phonon analysis.
+References
+1 ACEsuit, MACE foundation models, https://github.com/ACEsuit/mace-foundations, GitHub repository.
+Accessed 8 December 2026.
+S8
+
+
+TurboMACE
+Supporting Information
+2 A. P. Thompson, H. M. Aktulga, R. Berger, D. S. Bolintineanu, W. M. Brown, P. S. Crozier, P. J. in ’t Veld,
+A. Kohlmeyer, S. G. Moore, T. D. Nguyen, R. Shan, M. J. Stevens, J. Tranchida, C. Trott and S. J. Plimpton,
+Comput. Phys. Commun., 2022, 271, 108171, DOI: 10.1016/j.cpc.2021.108171.
+3 NVIDIA Corporation, cuEquivariance, https://github.com/NVIDIA/cuEquivariance, GitHub repository.
+Accessed 8 December 2026.
+4 A. H. Larsen, J. J. Mortensen, J. Blomqvist, I. E. Castelli, R. Christensen, M. Dułak, J. Friis, M. N. Groves,
+B. Hammer, C. Hargus, E. D. Hermes, P. C. Jennings, P. B. Jensen, J. Kermode, J. R. Kitchin, E. L. Kolsbjerg,
+J. Kubal, K. Kaasbjerg, S. Lysgaard, J. B. Maronsson, T. Maxson, T. Olsen, L. Pastewka, A. Peterson, C. Rostgaard,
+J. Schiøtz, O. Schütt, M. Strange, K. S. Thygesen, T. Vegge, L. Vilhelmsen, M. Walter, Z. Zeng and K. W. Jacobsen,
+J. Phys.: Condens. Matter, 2017, 29, 273002, DOI: 10.1088/1361-648X/aa680e.
+5 I. Batatia, P. Benner, Y. Chiang, A. M. Elena, D. P. Kovács, J. Riebesell, X. R. Advincula, M. Asta, M. Avaylon,
+W. J. Baldwin, F. Berger, N. Bernstein, A. Bhowmik, F. Bigi, S. M. Blau, V. C˘arare, M. Ceriotti, S. Chong, J. P.
+Darby, S. De, F. Della Pia, V. L. Deringer, R. Elijošius, Z. El-Machachi, E. Fako, F. Falcioni, A. C. Ferrari, J. L. A.
+Gardner, M. J. Gawkowski, A. Genreith-Schriever, J. George, R. E. A. Goodall, J. Grandel, C. P. Grey, P. Grigorev,
+S. Han, W. Handley, H. H. Heenen, K. Hermansson, C. H. Ho, S. Hofmann, C. Holm, J. Jaafar, K. S. Jakob,
+H. Jung, V. Kapil, A. D. Kaplan, N. Karimitari, J. R. Kermode, P. Kourtis, N. Kroupa, J. Kullgren, M. C. Kuner,
+D. Kuryla, G. Liepuoniute, C. Lin, J. T. Margraf, I.-B. Magd˘au, A. Michaelides, J. H. Moore, A. A. Naik, S. P.
+Niblett, S. W. Norwood, N. O’Neill, C. Ortner, K. A. Persson, K. Reuter, A. S. Rosen, L. A. M. Rosset, L. L.
+Schaaf, C. Schran, B. X. Shi, E. Sivonxay, T. K. Stenczel, C. Sutton, V. Svahn, T. D. Swinburne, J. Tilly, C. van der
+Oord, S. Vargas, E. Varga-Umbrich, T. Vegge, M. Vondrák, Y. Wang, W. C. Witt, T. Wolf, F. Zills and G. Csányi, J.
+Chem. Phys., 2025, 163, 184110, DOI: 10.1063/5.0297006.
+6 V. Bharadwaj, A. Glover, A. Buluç and J. Demmel, 2025 Proceedings of the Conference on Applied and
+Computational Discrete Algorithms (ACDA), 2025, pp. 32–46, DOI: 10.1137/1.9781611979084.3.
+7 L. Fu, Z. Feng, Y. Li, H. Du, X. He, J. Wu, K. Bao, Y. Zhang, Z. Deng, Z. Lu and B. Zhu, Train for Accuracy,
+Execute at Scale: Architecture-Preserving Inference for Equivariant Atomistic Foundation Models, arXiv preprint
+arXiv:2610.01036, 2026, DOI: 10.48550/arXiv.2610.01036.
+8 X. Liu, Y. Wang and L. Shen, Foundation-Model Supervision of Distilled Potentials for Million-Atom Molecular
+Dynamics, arXiv preprint arXiv:2610.23371, 2026, DOI: 10.48550/arXiv.2610.23371.
+9 I. Batatia, D. P. Kovács, G. N. C. Simm, C. Ortner and G. Csányi, Advances in Neural Information Processing
+Systems, 2022, pp. 11423–11436, https://papers.nips.cc/paper_files/paper/2022/hash/4a36c3c51
+af11ed9f34615b81edb5bbc-Abstract-Conference.html, DOI: 10.52202/068431-0830.
+10 J. F. Ziegler, J. P. Biersack and U. Littmark, The Stopping and Range of Ions in Solids, Pergamon, New York, 1985,
+vol. 1.
+11 S. Grimme, J. Antony, S. Ehrlich and H. Krieg, J. Chem. Phys., 2010, 132, 154104, DOI: 10.1063/1.3382344.
+12 S. Grimme, S. Ehrlich and L. Goerigk, J. Comput. Chem., 2011, 32, 1456–1465, DOI: 10.1002/jcc.21759.
+13 E. Caldeweyher, S. Ehlert, A. Hansen, H. Neugebauer, S. Spicher, C. Bannwarth and S. Grimme, J. Chem. Phys.,
+2019, 150, 154122, DOI: 10.1063/1.5090222.
+14 E. Caldeweyher, J.-M. Mewes, S. Ehlert and S. Grimme, Phys. Chem. Chem. Phys., 2020, 22, 8499–8512, DOI:
+10.1039/D0CP00502A.
+15 A. Paszke, S. Gross, F. Massa, A. Lerer, J. Bradbury, G. Chanan, T. Killeen, Z. Lin, N. Gimelshein, L. Antiga,
+A. Desmaison, A. Kopf, E. Yang, Z. DeVito, M. Raison, A. Tejani, S. Chilamkurthy, B. Steiner, L. Fang, J. Bai and
+S. Chintala, Advances in Neural Information Processing Systems, 2019, pp. 7994–8005, https://proceedings.
+neurips.cc/paper_files/paper/2019/hash/bdbca288fee7f92f2bfa9f7012727740-Abstract.html.
+16 LAMMPS developers, pair_style mliap command, https://docs.lammps.org/pair_mliap.html,
+Documentation. Accessed 8 December 2026.
+17 ACEsuit, MACE in LAMMPS with ML-IAP,
+https://mace-docs.readthedocs.io/en/latest/guide/lammps_mliap.html, Accessed 9 December
+2026.
+18 J. Nocedal, Math. Comput., 1980, 35, 773–782, DOI: 10.1090/s0025-5718-1980-0572855-7.
+19 D. C. Liu and J. Nocedal, Math. Program., 1989, 45, 503–528, DOI: 10.1007/BF01589116.
+20 O. Cohen, J. Riebesell, R. Goodall, A. Kolluru, S. Falletta, J. Krause, J. Colindres, G. Ceder and A. S. Gangan, AI
+for Science, 2025, 1, 025003, DOI: 10.1088/3050-287X/ae1799.
+21 C. G. Broyden, J. Inst. Math. Its Appl., 1970, 6, 222–231, DOI: 10.1093/imamat/6.3.222.
+22 R. Fletcher, Comput. J., 1970, 13, 317–322, DOI: 10.1093/comjnl/13.3.317.
+23 D. Goldfarb, Math. Comput., 1970, 24, 23–26, DOI: 10.1090/s0025-5718-1970-0258249-6.
+24 D. F. Shanno, Math. Comput., 1970, 24, 647–656, DOI: 10.1090/s0025-5718-1970-0274029-x.
+S9
+
+
+TurboMACE
+Supporting Information
+25 ASE developers, ASE filters: FrechetCellFilter, https://ase.gitlab.io/ase/ase/filters.html, Accessed
+9 December 2026.
+26 M. Ceriotti, J. More and D. E. Manolopoulos, Comput. Phys. Commun., 2014, 185, 1019–1026, DOI:
+10.1016/j.cpc.2013.10.027.
+27 Y. Litman, V. Kapil, Y. M. Y. Feldman, D. Tisi, T. Beguši´c, K. Fidanyan, G. Fraux, J. Higer, M. Kellner, T. E. Li,
+E. S. Pós, E. Stocco, G. Trenins, B. Hirshberg, M. Rossi and M. Ceriotti, J. Chem. Phys., 2024, 161, 062504, DOI:
+10.1063/5.0215869.
+28 M. Ceriotti, M. Parrinello, T. E. Markland and D. E. Manolopoulos, J. Chem. Phys., 2010, 133, 124104, DOI:
+10.1063/1.3489925.
+29 D. P. Kovács, J. H. Moore, N. J. Browning, I. Batatia, J. T. Horton, Y. Pu, V. Kapil, W. C. Witt, I.-B. Magd˘au, D. J.
+Cole and G. Csányi, J. Am. Chem. Soc., 2025, 147, 17598–17611, DOI: 10.1021/jacs.4c07099.
+30 T. E. Markland and D. E. Manolopoulos, J. Chem. Phys., 2008, 129, 024105, DOI: 10.1063/1.2953308.
+31 T. M. Yamamoto, J. Chem. Phys., 2005, 123, 104101, DOI: 10.1063/1.2013257.
+S10
